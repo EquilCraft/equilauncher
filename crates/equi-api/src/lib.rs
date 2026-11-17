@@ -1,6 +1,7 @@
 //! Wire types of the launcher API (`docs/openapi.yaml`) shared by the
 //! launcher, the demo backend and tests.
 
+pub mod client;
 mod secret;
 pub mod wire;
 pub mod yggdrasil;
