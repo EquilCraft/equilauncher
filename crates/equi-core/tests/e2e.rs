@@ -25,7 +25,7 @@ use equi_core::data_dir::Layout;
 use equi_core::download::Progress;
 use equi_core::game::{GameOutputLine, OutputStream};
 use equi_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
-use equi_core::sync::{ModSelection, SyncReport};
+use equi_core::sync::{ModSelection, SyncError, SyncReport};
 use equi_format::platform::Platform;
 use equi_format::sign::SecretKey;
 use equi_publisher::publish::{MojangUrls, PublishOptions, publish};
@@ -261,9 +261,23 @@ impl Env {
     /// without it the default URLs are used, which a profile without an
     /// `asset_index` never contacts.
     async fn with_mojang(profile: &str, mojang: Option<MojangUrls>) -> Self {
+        Self::build(profile, mojang, false).await
+    }
+
+    /// Two profiles, `main` and `second`, on the same runtime `java17`.
+    async fn two_profiles() -> Self {
+        Self::build(PROFILE, None, true).await
+    }
+
+    async fn build(profile: &str, mojang: Option<MojangUrls>, second: bool) -> Self {
         let repo = FixtureRepo::new();
         repo.write("main/profile.toml", profile.as_bytes());
+        if second {
+            repo.write("second/profile.toml", profile.as_bytes());
+            repo.write("second/client/libraries/lib.jar", b"library");
+        }
         repo.write("runtimes/java17/bin/java", STUB_JAVA.as_bytes());
+        repo.write("runtimes/java17/lib/modules", b"java modules");
         repo.set_mode("runtimes/java17/bin/java", 0o755);
         let storage = tempfile::tempdir().unwrap();
         let key = signing_key();
@@ -310,6 +324,20 @@ impl Env {
         self.data.path().join("clients/main")
     }
 
+    fn java_dir(&self) -> PathBuf {
+        self.data.path().join("java")
+    }
+
+    fn modules(&self) -> PathBuf {
+        self.java_dir().join("runtimes/java17/lib/modules")
+    }
+
+    /// Publishes a changed Java runtime file.
+    async fn republish_java(&self, content: &[u8]) {
+        self.repo.write("runtimes/java17/lib/modules", content);
+        self.republish().await;
+    }
+
     /// Makes the stub keep running until `stop` is written to the game dir.
     fn set_wait_mode(&self) {
         fs::create_dir_all(self.game_dir()).unwrap();
@@ -337,6 +365,13 @@ impl Env {
         let mut profiles = self.api.profiles(&token).await.unwrap();
         assert_eq!(profiles.len(), 1);
         profiles.remove(0)
+    }
+
+    /// The profile `id` among several.
+    async fn profile_by_id(&self, account: &ActiveAccount, id: &str) -> ProfileInfo {
+        let token = account.access_token().await.unwrap();
+        let profiles = self.api.profiles(&token).await.unwrap();
+        profiles.into_iter().find(|p| p.id == id).unwrap()
     }
 }
 
@@ -770,4 +805,112 @@ async fn strict_resources_keep_the_map_to_resources_copies() {
     assert_eq!(second.sync.deleted, 1);
     assert!(!stray.exists());
     check_copies();
+}
+
+/// Waits until the alt copy's stub of `account` wrote its arguments.
+async fn wait_for_alt_of(env: &Env, username: &str) -> PathBuf {
+    let args_in_alt = || {
+        alt_dir(env)
+            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
+            .unwrap_or_default()
+    };
+    for _ in 0..500 {
+        if args_in_alt().lines().any(|l| l == username) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        args_in_alt().lines().any(|l| l == username),
+        "{}",
+        args_in_alt()
+    );
+    alt_dir(env).unwrap()
+}
+
+#[tokio::test]
+async fn a_runtime_used_by_another_profile_is_not_changed() {
+    let env = Env::two_profiles().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let main = env.profile_by_id(&steve, "main").await;
+    let second = env.profile_by_id(&alex, "second").await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &main);
+    wait_for(&env.game_dir().join("started")).await;
+
+    // The same runtime, unchanged: both profiles play at the same time.
+    let other = env.instance();
+    let outcome = other.play(&alex, request(&second), events()).await.unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+
+    env.republish_java(b"java modules v2").await;
+    let java_before = snapshot(&env.java_dir());
+    let err = other
+        .play(&alex, request(&second), events())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, InstanceError::Sync(SyncError::RuntimeBusy { .. })),
+        "{err:?}"
+    );
+    assert_eq!(snapshot(&env.java_dir()), java_before);
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+
+    let outcome = other.play(&alex, request(&second), events()).await.unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(fs::read(env.modules()).unwrap(), b"java modules v2");
+}
+
+#[tokio::test]
+async fn a_runtime_used_by_an_alt_copy_is_not_changed() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+    let second = Arc::new(env.instance());
+    let alt_play = spawn_play(&second, &alex, &profile);
+    let alt = wait_for_alt_of(&env, "Alex").await;
+
+    // Steve's game ends; only Alex's alt copy still uses the runtime.
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.tampered, None);
+
+    env.republish_java(b"java modules v2").await;
+    let java_before = snapshot(&env.java_dir());
+    let err = first
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, InstanceError::Sync(SyncError::RuntimeBusy { .. })),
+        "{err:?}"
+    );
+    assert_eq!(snapshot(&env.java_dir()), java_before);
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert_eq!(alt_dir(&env), None);
+
+    let outcome = first
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(fs::read(env.modules()).unwrap(), b"java modules v2");
 }

@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 
-use equi_format::paths::ProfileId;
+use equi_format::paths::{ProfileId, RelPath};
 
 use crate::data_dir::Layout;
 
@@ -20,7 +20,7 @@ pub enum LockError {
     },
 }
 
-/// An exclusive lock; released when dropped.
+/// A held lock, shared or exclusive; released when dropped.
 #[derive(Debug)]
 pub struct FileLock {
     _file: File,
@@ -95,4 +95,36 @@ pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileL
 /// profiles (`assets`, `java`).
 pub async fn lock_named(layout: &Layout, name: &str) -> Result<FileLock, LockError> {
     lock_path_async(&layout.locks().join(format!("{name}.lock"))).await
+}
+
+/// The lock file of the Java runtime `dir`: `<data>/locks/java/<dir>.lock`.
+fn runtime_lock_path(layout: &Layout, dir: &RelPath) -> std::path::PathBuf {
+    let mut path = dir.to_path(&layout.locks().join("java")).into_os_string();
+    path.push(".lock");
+    path.into()
+}
+
+/// Waits for a shared lock on the Java runtime `dir`. A game holds it for as
+/// long as it runs on that runtime; it conflicts with the exclusive
+/// [`try_lock_runtime`] only.
+pub async fn lock_runtime_shared(layout: &Layout, dir: &RelPath) -> Result<FileLock, LockError> {
+    let path = runtime_lock_path(layout, dir);
+    let for_error = path.clone();
+    tokio::task::spawn_blocking(move || {
+        let file = open(&path)?;
+        file.lock_shared()
+            .map_err(|source| LockError::Io { path, source })?;
+        Ok(FileLock { _file: file })
+    })
+    .await
+    .map_err(|e| LockError::Io {
+        path: for_error,
+        source: io::Error::other(e),
+    })?
+}
+
+/// Takes the exclusive lock on the Java runtime `dir` if no game and no other
+/// sync holds it. Take it only while holding `lock_named(layout, "java")`.
+pub fn try_lock_runtime(layout: &Layout, dir: &RelPath) -> Result<Option<FileLock>, LockError> {
+    try_lock_path(&runtime_lock_path(layout, dir))
 }

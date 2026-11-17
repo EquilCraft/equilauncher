@@ -21,7 +21,7 @@ use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
 use crate::game::{self, GameError, GameExit, GameOutputLine, SessionKeeper};
 use crate::launch::{LaunchContext, LaunchError, build_command};
-use crate::locks::{LockError, lock_sync, try_lock_run};
+use crate::locks::{FileLock, LockError, lock_runtime_shared, lock_sync, try_lock_run};
 use crate::sync::{
     ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
 };
@@ -123,6 +123,8 @@ struct Prepared {
     alt: Option<alt::AltCopy>,
     sync: SyncReport,
     warnings: Vec<AltWarning>,
+    /// Shared lock on the Java runtime, held until the game has ended.
+    runtime: Option<FileLock>,
 }
 
 pub struct Instance {
@@ -208,6 +210,7 @@ impl Instance {
             alt,
             sync,
             warnings,
+            runtime,
         } = prepared;
         let result = self
             .launch(account, &req, &manifest, run, events.output)
@@ -217,6 +220,7 @@ impl Instance {
         {
             tracing::warn!("removing the alt copy failed: {error}");
         }
+        drop(runtime);
         drop(run_lock);
         let exit = result?;
         if exit.tampered.is_some() {
@@ -263,7 +267,7 @@ impl Instance {
             mode,
             keep,
         };
-        let sync = sync_profile(job.dl, &self.layout, &request, job.progress).await?;
+        let synced = sync_profile(job.dl, &self.layout, &request, job.progress).await?;
         let assets = assets.map(|a| a.info);
         let watch = watch_set(&self.layout, job.manifest, self.platform, job.game_dir);
         let guard = TamperGuard::start(&watch)?;
@@ -276,8 +280,9 @@ impl Instance {
                 guard,
             },
             alt: None,
-            sync,
+            sync: synced.report,
             warnings: Vec::new(),
+            runtime: synced.runtime,
         })
     }
 
@@ -287,6 +292,11 @@ impl Instance {
     /// ones. The fetched manifest still decides `linked`, the assets, the
     /// watch set and the launch.
     async fn prepare_alt(&self, job: &Job<'_>) -> Result<Prepared, InstanceError> {
+        // The runtime the alt uses must not change while it runs.
+        let runtime = match job.manifest.launch.for_platform(self.platform).java {
+            Some(java) => Some(lock_runtime_shared(&self.layout, &java.dir).await?),
+            None => None,
+        };
         let copy = alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?;
         let dir = copy.dir.clone();
         let warnings = copy.warnings.clone();
@@ -310,6 +320,7 @@ impl Instance {
                 alt: Some(copy),
                 sync: SyncReport::default(),
                 warnings,
+                runtime,
             }),
             Err(error) => {
                 if let Err(cleanup) = copy.remove() {

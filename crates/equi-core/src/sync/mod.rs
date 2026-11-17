@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use equi_format::FormatError;
 use equi_format::manifest::Manifest;
-use equi_format::paths::ProfileId;
+use equi_format::paths::{ProfileId, RelPath};
 use equi_format::platform::Platform;
 use equi_format::signed_ref::VerifyError;
 use tokio::sync::watch;
@@ -21,7 +21,7 @@ pub use manifest::fetch_manifest;
 
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
-use crate::locks::{LockError, lock_named};
+use crate::locks::{FileLock, LockError, lock_named, lock_runtime_shared, try_lock_runtime};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -43,6 +43,10 @@ pub enum SyncError {
     AssetIndex { reason: String },
     #[error(transparent)]
     Lock(#[from] LockError),
+    #[error(
+        "the Java runtime {dir} is used by a running game and needs changes: close the games that use it, then play again"
+    )]
+    RuntimeBusy { dir: RelPath },
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
 }
@@ -95,20 +99,64 @@ pub struct SyncRequest<'a> {
     pub keep: &'a [PathBuf],
 }
 
-/// Brings the client directory and the Java runtime to `req.manifest`. Holds
-/// the shared `java` lock for the call; the caller holds the profile sync lock.
+/// What [`sync_profile`] did and what it still holds.
+#[derive(Debug)]
+pub struct SyncOutcome {
+    pub report: SyncReport,
+    /// The shared lock on the Java runtime of the platform (`None` without
+    /// Java). The game holds it until it has ended, so no sync changes the
+    /// runtime under it.
+    pub runtime: Option<FileLock>,
+}
+
+/// Every runtime directory the manifest names, each once.
+fn runtime_dirs(manifest: &Manifest) -> Vec<RelPath> {
+    let mut dirs: Vec<RelPath> = Vec::new();
+    let named = manifest.launch.java.iter().chain(
+        manifest
+            .launch
+            .platforms
+            .iter()
+            .filter_map(|p| p.java.as_ref()),
+    );
+    for java in named {
+        if !dirs.contains(&java.dir) {
+            dirs.push(java.dir.clone());
+        }
+    }
+    dirs
+}
+
+/// Brings the client directory and the Java runtime to `req.manifest`; the
+/// caller holds the profile sync lock.
+///
+/// Under the `java` lock it tries to lock every runtime of the manifest
+/// exclusively. A runtime it cannot lock is used by a running game: it is only
+/// checked, and the sync fails with [`SyncError::RuntimeBusy`] if it would
+/// have to change.
 pub async fn sync_profile(
     dl: &Downloader,
     layout: &Layout,
     req: &SyncRequest<'_>,
     progress: &watch::Sender<Progress>,
-) -> Result<SyncReport, SyncError> {
+) -> Result<SyncOutcome, SyncError> {
     let _java_lock = lock_named(layout, "java").await?;
+    let mut exclusive = Vec::new();
+    let mut frozen = Vec::new();
+    for dir in runtime_dirs(req.manifest) {
+        match try_lock_runtime(layout, &dir)? {
+            Some(lock) => exclusive.push(lock),
+            None => {
+                let path = dir.to_path(&layout.java_root());
+                frozen.push((dir, path));
+            }
+        }
+    }
     let expected = plan::expected(req.manifest, layout, req.platform, req.selection);
     let roots = plan::extra_roots(req.manifest, layout, req.platform);
     let (mode, keep) = (req.mode, req.keep.to_vec());
     let prepared =
-        tokio::task::spawn_blocking(move || plan::prepare(&expected, &roots, &keep, mode))
+        tokio::task::spawn_blocking(move || plan::prepare(&expected, &roots, &keep, &frozen, mode))
             .await
             .map_err(|e| SyncError::Io {
                 path: layout.root().to_owned(),
@@ -116,9 +164,18 @@ pub async fn sync_profile(
             })??;
     let downloaded = prepared.items.len();
     dl.download_all(prepared.items, progress).await?;
-    Ok(SyncReport {
-        hashed: prepared.hashed,
-        downloaded,
-        deleted: prepared.deleted,
+    // Our own exclusive handle would block the shared lock on the same file.
+    drop(exclusive);
+    let runtime = match req.manifest.launch.for_platform(req.platform).java {
+        Some(java) => Some(lock_runtime_shared(layout, &java.dir).await?),
+        None => None,
+    };
+    Ok(SyncOutcome {
+        report: SyncReport {
+            hashed: prepared.hashed,
+            downloaded,
+            deleted: prepared.deleted,
+        },
+        runtime,
     })
 }

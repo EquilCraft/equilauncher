@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use equi_format::manifest::{Category, FileEntry, FileRoot, Manifest};
+use equi_format::paths::RelPath;
 use equi_format::platform::Platform;
 use rayon::prelude::*;
 use walkdir::WalkDir;
@@ -80,12 +81,15 @@ pub(super) fn extra_roots(
     roots
 }
 
-/// Deletes the extras, then finds the files that must be downloaded. The
-/// `keep` paths are never deleted as extras.
+/// Finds the extras and the files that must be downloaded, then deletes the
+/// extras. The `keep` paths are never deleted as extras. A `frozen` runtime
+/// (its `dir` and its path) must not change: if it has an extra or a file to
+/// download, nothing is deleted and the result is `RuntimeBusy`.
 pub(super) fn prepare(
     expected: &[Expected],
     roots: &[(PathBuf, PathBuf)],
     keep: &[PathBuf],
+    frozen: &[(RelPath, PathBuf)],
     mode: VerifyMode,
 ) -> Result<Prepared, SyncError> {
     let keep: HashSet<&Path> = expected
@@ -93,16 +97,30 @@ pub(super) fn prepare(
         .map(|e| e.dest.as_path())
         .chain(keep.iter().map(PathBuf::as_path))
         .collect();
-    let deleted = delete_extras(roots, &keep)?;
+    let extras = find_extras(roots, &keep)?;
     let checked = expected
         .par_iter()
         .map(|e| check(e, mode))
         .collect::<Result<Vec<_>, _>>()?;
-    let hashed = checked.iter().filter(|(_, hashed)| *hashed).count();
-    let items = expected
+    let busy = |path: &Path| {
+        frozen
+            .iter()
+            .find(|(_, dir)| path.starts_with(dir))
+            .map(|(dir, _)| SyncError::RuntimeBusy { dir: dir.clone() })
+    };
+    if let Some(error) = extras.iter().find_map(|path| busy(path)) {
+        return Err(error);
+    }
+    let needs_download = expected
         .iter()
         .zip(&checked)
-        .filter(|(_, (download, _))| *download)
+        .filter(|(_, (download, _))| *download);
+    if let Some(error) = needs_download.clone().find_map(|(e, _)| busy(&e.dest)) {
+        return Err(error);
+    }
+    let deleted = remove_extras(extras)?;
+    let hashed = checked.iter().filter(|(_, hashed)| *hashed).count();
+    let items = needs_download
         .map(|(e, _)| DownloadItem {
             hash: e.entry.hash,
             size: e.entry.size,
@@ -141,7 +159,11 @@ fn check(e: &Expected, mode: VerifyMode) -> Result<(bool, bool), SyncError> {
     Ok((hash != e.entry.hash, true))
 }
 
-fn delete_extras(roots: &[(PathBuf, PathBuf)], keep: &HashSet<&Path>) -> Result<usize, SyncError> {
+/// The files and links under `roots` that are not in `keep`.
+fn find_extras(
+    roots: &[(PathBuf, PathBuf)],
+    keep: &HashSet<&Path>,
+) -> Result<BTreeSet<PathBuf>, SyncError> {
     let mut extras = BTreeSet::new();
     for (root, base) in roots {
         if behind_link(root, base) {
@@ -171,6 +193,10 @@ fn delete_extras(roots: &[(PathBuf, PathBuf)], keep: &HashSet<&Path>) -> Result<
             }
         }
     }
+    Ok(extras)
+}
+
+fn remove_extras(extras: BTreeSet<PathBuf>) -> Result<usize, SyncError> {
     let mut deleted = 0;
     for path in extras {
         match remove(&path) {

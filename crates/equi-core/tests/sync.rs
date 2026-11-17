@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use equi_core::data_dir::Layout;
 use equi_core::download::{Downloader, Progress};
+use equi_core::locks::{lock_runtime_shared, try_lock_runtime};
 use equi_core::sync::{
-    ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
+    ModSelection, SyncError, SyncOutcome, SyncReport, SyncRequest, VerifyMode, fetch_manifest,
+    sync_profile,
 };
-use equi_format::manifest::Manifest;
-use equi_format::paths::ProfileId;
+use equi_format::manifest::{FileRoot, Manifest};
+use equi_format::paths::{ProfileId, RelPath};
 use equi_format::platform::{Arch, Os, Platform};
 use equi_format::sign::SecretKey;
 use equi_publisher::publish::{PublishOptions, publish};
@@ -129,17 +131,39 @@ impl Env {
         mode: VerifyMode,
         keep: &[PathBuf],
     ) -> SyncReport {
+        self.try_sync(&self.manifest, selection, mode, keep)
+            .await
+            .unwrap()
+            .report
+    }
+
+    /// The sync of `manifest` with its error and the runtime lock.
+    async fn try_sync(
+        &self,
+        manifest: &Manifest,
+        selection: &ModSelection,
+        mode: VerifyMode,
+        keep: &[PathBuf],
+    ) -> Result<SyncOutcome, SyncError> {
         let (tx, _rx) = watch::channel(Progress::default());
         let request = SyncRequest {
-            manifest: &self.manifest,
+            manifest,
             platform: LINUX,
             selection,
             mode,
             keep,
         };
-        sync_profile(&self.dl, &self.layout, &request, &tx)
-            .await
-            .unwrap()
+        sync_profile(&self.dl, &self.layout, &request, &tx).await
+    }
+
+    async fn try_full(&self) -> Result<SyncOutcome, SyncError> {
+        self.try_sync(
+            &self.manifest,
+            &ModSelection::defaults(&self.manifest),
+            VerifyMode::Full,
+            &[],
+        )
+        .await
     }
 
     async fn full(&self) -> SyncReport {
@@ -455,4 +479,126 @@ async fn ref_of_another_profile_is_rejected() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+fn java17() -> RelPath {
+    RelPath::new("runtimes/java17").unwrap()
+}
+
+fn assert_busy(result: Result<SyncOutcome, SyncError>) {
+    match result {
+        Err(SyncError::RuntimeBusy { dir }) => assert_eq!(dir, java17()),
+        other => panic!("expected RuntimeBusy, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_busy_runtime_that_needs_a_change_fails_and_nothing_is_deleted() {
+    let env = Env::new().await;
+    env.full().await;
+    let modules = env.java("runtimes/java17/lib/modules");
+    fs::write(&modules, b"JAVA MODULES").unwrap();
+    let extra = env.client("mods/extra_mod.jar");
+    write(&extra, b"x");
+
+    let _game = lock_runtime_shared(&env.layout, &java17()).await.unwrap();
+    assert_busy(env.try_full().await);
+    assert_eq!(fs::read(&modules).unwrap(), b"JAVA MODULES");
+    assert!(extra.exists());
+}
+
+#[tokio::test]
+async fn a_busy_runtime_with_an_extra_file_fails() {
+    let env = Env::new().await;
+    env.full().await;
+    let extra = env.java("runtimes/java17/extra.txt");
+    write(&extra, b"x");
+    let extra_in_client = env.client("mods/extra_mod.jar");
+    write(&extra_in_client, b"x");
+
+    let _game = lock_runtime_shared(&env.layout, &java17()).await.unwrap();
+    assert_busy(env.try_full().await);
+    assert!(extra.exists());
+    assert!(extra_in_client.exists());
+}
+
+#[tokio::test]
+async fn a_busy_runtime_that_is_intact_syncs_the_client() {
+    let env = Env::new().await;
+    env.full().await;
+    fs::write(env.client("libraries/lib.jar"), b"LIBRARY").unwrap();
+
+    let _game = lock_runtime_shared(&env.layout, &java17()).await.unwrap();
+    let outcome = env.try_full().await.unwrap();
+    assert_eq!(outcome.report.downloaded, 1);
+    assert_eq!(
+        fs::read(env.client("libraries/lib.jar")).unwrap(),
+        b"library"
+    );
+}
+
+#[tokio::test]
+async fn the_sync_repairs_everything_once_the_runtime_is_free() {
+    let env = Env::new().await;
+    env.full().await;
+    let modules = env.java("runtimes/java17/lib/modules");
+    fs::write(&modules, b"JAVA MODULES").unwrap();
+    let extra = env.client("mods/extra_mod.jar");
+    write(&extra, b"x");
+    write(&env.java("runtimes/java17/extra.txt"), b"x");
+
+    let game = lock_runtime_shared(&env.layout, &java17()).await.unwrap();
+    assert_busy(env.try_full().await);
+    drop(game);
+
+    let outcome = env.try_full().await.unwrap();
+    assert_eq!(outcome.report.downloaded, 1);
+    assert_eq!(outcome.report.deleted, 2);
+    assert_eq!(fs::read(&modules).unwrap(), b"java modules");
+    assert!(!extra.exists());
+    assert!(!env.java("runtimes/java17/extra.txt").exists());
+}
+
+#[tokio::test]
+async fn a_shared_lock_on_another_runtime_blocks_nothing() {
+    let env = Env::new().await;
+    env.full().await;
+    fs::write(env.java("runtimes/java17/lib/modules"), b"JAVA MODULES").unwrap();
+
+    let other = RelPath::new("runtimes/java21").unwrap();
+    let _game = lock_runtime_shared(&env.layout, &other).await.unwrap();
+    let outcome = env.try_full().await.unwrap();
+    assert_eq!(outcome.report.downloaded, 1);
+}
+
+#[tokio::test]
+async fn the_finished_sync_holds_its_runtime_until_dropped() {
+    let env = Env::new().await;
+    let outcome = env.try_full().await.unwrap();
+    assert!(outcome.runtime.is_some());
+    assert!(
+        try_lock_runtime(&env.layout, &java17()).unwrap().is_none(),
+        "a game on the runtime blocks exclusive locks"
+    );
+    drop(outcome);
+    assert!(try_lock_runtime(&env.layout, &java17()).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_profile_without_java_holds_no_runtime() {
+    let env = Env::new().await;
+    let mut manifest = env.manifest.clone();
+    manifest.launch.java = None;
+    manifest.files.retain(|f| f.root == FileRoot::Client);
+    let outcome = env
+        .try_sync(
+            &manifest,
+            &ModSelection::defaults(&manifest),
+            VerifyMode::Full,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(outcome.runtime.is_none());
+    assert!(try_lock_runtime(&env.layout, &java17()).unwrap().is_some());
 }
