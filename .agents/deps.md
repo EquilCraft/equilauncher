@@ -1,0 +1,64 @@
+# Deps
+
+Rules:
+- Use the latest stable version of every library.
+- On an update, change every occurrence in one commit: root `[workspace.dependencies]`, `prestarter/Cargo.toml` and this file.
+- Libraries marked P are also used in prestarter/. They must have the same version and features in both workspaces.
+- After an update, run the checks in both workspaces.
+- Only well-established crates: high download counts, or a major official maintainer.
+- The Zed crates share one rev. On a bump:
+  - re-copy Zed's `[patch.crates-io]` entries for crates that are in our graph;
+  - keep the toolchain at or above Zed's.
+- The prestarter stays a separate workspace, because GPUI's pins (e.g. `unicode-properties =0.1.3`) conflict with egui.
+
+Rust 1.99.1 (Zed needs ≥1.98.1)
+
+Zed `github.com/zed-industries/zed`, rev `e8bc16acee5ae1937600d571d441c4b5d7b0d288` (v1.28.1): gpui, gpui_platform, gpui_tokio
+
+Patches, `github.com/zed-industries/<name>`:
+- async-process 0b6d6713570af61806e1e5cb40e0f757cb93fd9d
+- async-task 015845a19fc31752c02367567d3b8900a406f9da
+- calloop 3759371fee14c40066d64777e2a36b6ffcc22590
+- khronos-egl 42214b36347b108fd9630ca6254b96dde59e04fe
+
+crates.io:
+```
+anyhow 1.0.104 P
+axum 0.8.9
+base64 0.23.1
+blake3 1.8.7 P
+clap 4.6.8 P
+dirs 7.0.0 P
+ed25519-dalek 3.0.0
+eframe 0.37.0 (prestarter only)
+fluent-bundle 0.16.0
+futures 0.3.34
+getrandom 0.4.3
+image 0.25.10
+keyring 4.2.0
+ksni 0.3.7 (linux, freebsd)
+notify 8.2.2
+object_store 0.14.2
+open 5.4.5
+rayon 1.12.0
+reflink-copy 0.1.33
+reqwest 0.13.5 P
+serde 1.0.229
+serde_json 1.0.154
+sysinfo 0.40.4
+thiserror 2.0.21
+time 0.3.55
+tokio 1.54.1 P
+toml 1.2.1
+tower-http 0.7.1
+tracing 0.1.44 P
+tracing-appender 0.2.5 P
+tracing-subscriber 0.3.23 P
+tray-icon 0.26.1 (windows, macos)
+unic-langid 0.9.6
+url 2.5.8
+uuid 1.29.3
+walkdir 2.5.0
+insta 1.49.0 (dev)
+tempfile 3.27.0 (dev)
+```

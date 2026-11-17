@@ -1,0 +1,325 @@
+# equilauncher Roadmap
+
+Ordered steps from an empty repository to the first complete release.
+
+- The design was approved on 2026-11-17. This file says **in which order** to
+  build it; the rules and invariants are in `AGENTS.md`.
+- Before a milestone starts, write its implementation plan and get the
+  author's approval. Large milestones (M4, M6) may get one plan per step.
+- A milestone starts only when its dependencies are done, and is done only
+  when every "Done when" item holds and CI is green.
+- Any deviation from the design or from an approved plan: stop and ask the
+  author.
+
+## Status
+
+| Milestone | State |
+|---|---|
+| Design | done (2026-11-17) |
+| M0 Workspace foundation | next |
+| M1 – M11 | not started |
+
+---
+
+## M0 — Workspace foundation
+
+**Depends on:** —
+
+- Replace the `cargo new` stub with a Cargo virtual workspace. Proposed
+  crates (final names are fixed in the M0 plan):
+  - `crates/equi-format` — profile, manifest, release manifest, storage
+    layout, BLAKE3 hashing, Ed25519 signatures, placeholder substitution;
+  - `crates/equi-api` — wire types of the launcher API and of the optional
+    Yggdrasil section, HTTP client;
+  - `crates/equi-core` — headless launcher logic;
+  - `crates/equi-ui` — GPUI views;
+  - `crates/equilauncher` — public library facade and plugin API, plus the
+    plugin-free demo binary;
+  - `prestarter/` — prestarter binary, a separate Cargo workspace;
+  - `crates/equi-publisher` — publisher binary (`publish`,
+    `publish-launcher`, `keygen`, `serve --memory`);
+  - `docs/` — `openapi.yaml`, plus the spec and guides in mirrored
+    `docs/en/` and `docs/ru/` trees;
+  - `templates/` — launcher template and client repository template.
+- `rust-toolchain.toml` (pinned stable), `rustfmt.toml`, clippy settings,
+  `LICENSE` (GPL-3.0), README stub.
+- Our CI: `fmt`, `clippy -D warnings`, tests on Linux, Windows, macOS.
+- Shared conventions: error types, logging setup (file logging only when
+  enabled).
+
+**Done when:** `cargo build`, `cargo test`, `cargo clippy` for the whole
+workspace are green in CI on all three OSes.
+
+## M1 — Formats and spec draft
+
+**Depends on:** M0
+
+- **Profile format** (in the client repository): Java per OS/arch, main
+  class, ordered classpath, optional module path, JVM and game args with
+  placeholders, natives dir, working dir, per-OS/arch sections, Mojang asset
+  index id, `strict` list, `linked` list (default `["config"]`, may be empty,
+  `*` = whole directory), optional mod groups, optional auth JVM argument.
+- **Manifest:** files (path, BLAKE3, size, category, OS/arch filter, optional
+  group), launch description, asset index reference, detached Ed25519
+  signature. Decide rollback protection (e.g. sequence number).
+- **Release manifest:** project build id; launcher and prestarter artifacts
+  per OS/arch, including the Linux AppImage variant of the launcher.
+- **Storage layout:** content-addressed objects, stable manifest paths.
+- Streaming BLAKE3, Ed25519 sign/verify against a key list, placeholder
+  substitution.
+- **Spec draft (English), OpenAPI 3.1:** meta (spec version, required
+  launcher build, release manifest location, storage locations, project
+  info, public key for the demo binary's trust-on-first-use); login with
+  steps `form` / `image` / `external`; refresh; logout; account (username,
+  UUID, skin URL); profiles; game sessions create / extend / revoke; one
+  error format; spec-version handshake; optional Yggdrasil section marked
+  "needed for authlib-injector or a patched authlib".
+
+**Done when:** round-trip and golden-file tests for every format; tampered
+signature/hash tests fail verification as expected; the OpenAPI document
+lints clean.
+
+## M2 — Publisher: `publish` and `keygen`
+
+**Depends on:** M1
+
+- Read a client repository holding one or more profiles; re-hash **every**
+  file on every run.
+- Download Mojang assets for the profile's asset index (the only thing ever
+  fetched from Mojang) and treat them as published objects.
+- Upload only missing objects. Storage targets: local directory,
+  S3-compatible.
+- Build and sign manifests; upload manifests last (atomic switch); optional
+  webhook after success.
+- `keygen` for Ed25519 key pairs.
+
+**Done when:** a fixture client publishes into a temp storage; a second run
+uploads nothing; the M1 verification code accepts the result; a tampered
+object or manifest is rejected.
+
+## M3 — Demo backend: `serve --memory`
+
+**Depends on:** M1, M2
+
+- The launcher API from the spec, in memory; accepts any login and password;
+  a test switch to require an extra login step, so the step UI can be
+  exercised.
+- Profiles and storage served from a local directory produced by `publish`.
+- Game sessions with TTL, extend and revoke.
+- Optional Yggdrasil section, so a local Minecraft server with
+  authlib-injector accepts clients.
+- Binds to localhost by default; prints a clear "not for production"
+  warning.
+
+**Done when:** a scripted flow (login → profiles → session create / extend /
+revoke) passes against it; it is used as the backend of all later
+integration tests.
+
+## M4 — Launcher core (headless)
+
+**Depends on:** M1, M2, M3. Each step may get its own plan.
+
+1. **API client and accounts** — login steps; tokens: a long-lived refresh
+   token per account in the OS secret store (fallback: file readable only by
+   the user, with a notice), a short-lived launcher API access token, a
+   per-launch game token; `max_accounts` (default 3); switching on the fly
+   without affecting running games.
+2. **Data directory and instances** — default `%APPDATA%\<project_name>` on
+   Windows, `~/.<project_name>` elsewhere; pointer file at the default
+   location when moved; moving data; inter-process lock for profile sync;
+   several launcher instances at once.
+3. **Downloads and sync** — `parallel_downloads` (default 10) async tasks;
+   progress events (bytes, speed); hashing while streaming; `strict` / `once`
+   rules; extras deleted only inside strict paths; Java directory always
+   strict; optional mod groups (disabled group files inside strict paths are
+   deleted); assets shared per index with `virtual` / `map_to_resources`;
+   retries and resume.
+4. **Verification state and watchers** — verify on Play for the selected
+   profile only; "verified" state tied to the optional-mod selection; OS
+   change notifications on strict paths and Java; skip re-hashing when
+   nothing changed; kill the game on modification during play.
+5. **Launch and game session** — command line purely from the profile
+   (per-OS sections, placeholders including values the backend returns for
+   the game session, `${max_memory}`, auth JVM argument when not `None`;
+   natives are never extracted); clear `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`;
+   spawn; capture game output for debug mode; game session create, extend
+   while the game runs, revoke on exit.
+6. **Alt copies** — an alt is a second or third account on a profile that is
+   already running; folders from `linked` become directory links (support
+   detected first, copy fallback with a warning); the rest is copied with
+   copy-on-write clones where supported, else a normal copy; deleted on game
+   exit without following links; leftovers removed at the next start.
+
+**Done when:** headless end-to-end tests against `serve --memory` pass,
+using a stub "java" that records its arguments; real clients (1.7.10 Forge
+and a current Fabric or NeoForge) start through a dev harness.
+
+## M5 — GUI design (with the author)
+
+**Depends on:** M4
+
+- Design session with the author, with mockups: login and its steps,
+  account switcher, server (profile) list with optional mods, Play and
+  progress (bytes, speed), settings (debug console, data directory, RAM
+  slider, tray), error display, prestarter update window, tray menu.
+
+**Done when:** the author approves the GUI design.
+
+## M6 — GUI implementation and demo binary
+
+**Depends on:** M5
+
+- GPUI pinned exactly. Screens as designed in M5. UI in Russian and English.
+- Tray: by default the launcher hides to the tray while the game runs and
+  when its window is closed; in tray mode it keeps no window and stays near
+  idle; a setting disables hiding.
+- Debug mode: live game output in the GUI (the launcher writes no game
+  logs).
+- RAM slider: upper bound `min(ram_cap_gb, physical RAM − ram_reserve_gb)`
+  (defaults 24 and 4), lower bound 1 GB, default 4 GB, fixed at the lower
+  bound if the upper bound is below it; value stored per profile.
+- Account skin with disk cache; backend errors shown verbatim.
+- Play disabled until the prestarter reports its check finished (stubbed
+  until M7).
+- Demo binary: asks for the backend URL, pins the key on first use, shows a
+  permanent demo badge, no prestarter, no self-update.
+- Measure idle CPU/RAM in tray mode.
+
+**Done when:** the demo binary plus `serve --memory` give the full flow
+(login → choose server → Play → game → exit) on Windows, Linux and macOS.
+
+## M7 — Prestarter, self-update, release pipeline
+
+**Depends on:** M2, M6
+
+- Prestarter: small UI (toolkit chosen in the M7 plan), compiled-in config.
+- First run: download the launcher into the data directory with a progress
+  bar, then start it.
+- Normal run: start the launcher immediately, check in the background
+  (required build from the backend, launcher BLAKE3 vs signed release
+  manifest). No update → exit. Update → close the launcher, progress bar,
+  write the new file at the same path with the same name, delete the old
+  one, start it, exit.
+- Windows: rename the old file aside while other instances run; delete it
+  later.
+- Linux: plain launcher binary by default; on a system conflict switch to
+  the launcher AppImage and remember it.
+- Launcher started directly → starts the prestarter and exits (not the demo
+  binary).
+- Launcher updates the prestarter after it has exited; skips with a notice
+  if its location is not writable.
+- Prestarter ↔ launcher signalling: "check finished", "close for update".
+- `--debug` flag: prestarter and launcher write their own logs to files in
+  the data directory.
+- Publisher `publish-launcher`: upload artifacts, sign the release manifest.
+
+**Done when:** an update from build N to N+1 works end to end on Windows,
+Linux (plain binary and AppImage), macOS and FreeBSD.
+
+## M8 — Plugin API and templates
+
+**Depends on:** M6, M7
+
+- `Launcher::new().plugin(..).run()`; plugin trait with hooks: start,
+  login, profile list, pre-launch (command line, environment), game exit and
+  crash; adding and replacing screens; internals deliberately exposed. One
+  example plugin.
+- Launcher template repository: `launcher.toml` (backend URL,
+  `project_name`, public keys, `max_accounts`, `parallel_downloads`,
+  `ram_cap_gb`, `ram_reserve_gb`, tray default, languages); `build.rs`
+  embedding and build id; GitHub and Gitea Actions building every target
+  (Windows, macOS, Linux x86_64/aarch64, FreeBSD): the launcher as plain
+  binaries plus a Linux AppImage, the prestarter as `.exe`, `.app`, Linux
+  AppImage and plain binaries; optional code signing via secrets; then
+  `publish-launcher`.
+- Client repository template: example profiles (1.7.10 and the latest
+  version) whose default JVM args include `-XX:+DisableAttachMechanism`;
+  workflow on push and `workflow_dispatch` running `publish`.
+
+**Done when:** following only the docs, a new project goes from the
+templates to its own working, branded launcher against `serve --memory`.
+
+## M9 — Platform hardening and compatibility matrix
+
+**Depends on:** M7, M8
+
+- FreeBSD builds in CI; tray (StatusNotifierItem) on Linux and FreeBSD;
+  secret-store fallbacks; links and copy-on-write per filesystem.
+- Verify the expectation that files downloaded by the prestarter carry no
+  Mark-of-the-Web / quarantine, so only the prestarter needs signing.
+- Apple Silicon.
+- Minecraft matrix: 1.7.10 (Forge with LWJGL2, and with an LWJGL3
+  replacement), 1.12.2 Forge, 1.16.5, 1.20.1 Forge and Fabric, latest
+  NeoForge and Fabric; each with the Java version it needs.
+- Performance budget (numbers agreed with the author): startup time, idle
+  RAM in tray, sync throughput.
+
+**Done when:** the matrix passes and the budget is met.
+
+## M10 — Documentation in English and Russian
+
+**Depends on:** M8 (the spec part may start after M3)
+
+- Spec (OpenAPI and formats) in English and Russian.
+- Guides: implementing a backend; client repository and publishing
+  (including storage and CDN caching guidance for manifests); launcher
+  template and branding; writing plugins.
+- README.
+
+**Done when:** the author has reviewed them, and the Russian and English
+versions match.
+
+## M11 — Release 1.0
+
+**Depends on:** M9, M10
+
+- One version for the launcher library and the publisher; spec version
+  frozen for the release.
+- Changelog; releases of the publisher, the demo binary and the templates.
+
+---
+
+## Open technical decisions
+
+Settle each in its milestone's plan. Ask the author if the choice changes
+behaviour.
+
+- **M0:**
+  - final crate names;
+  - GPUI dependency source. crates.io `gpui` 0.2.2 is from October 2025.
+    The options are a git pin to a Zed commit, or the `gpui-pre` crates
+    that `gpui-component` uses. Either way, pin exactly.
+- **M1:** manifest encoding (JSON by default), signature file format,
+  rollback protection.
+- **M4:**
+  - crates for the HTTP client, file watcher and secret store;
+  - how async I/O integrates with GPUI's executor;
+  - resume, retry and timeout policy.
+- **M6:** tray crate, logging and crash report UI.
+- **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
+  launcher signalling.
+- **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
+  runners).
+
+## Known risks
+
+- GPUI is pre-1.0 and changes often. Expect pinning and occasional
+  migration work.
+- Tray availability on Linux and FreeBSD desktops varies, which is why the
+  "don't hide to tray" setting exists.
+- Old clients (1.7.10, LWJGL2) on macOS aarch64 and FreeBSD depend entirely
+  on what the admin ships, e.g. an LWJGL3 replacement.
+- Losing the Ed25519 private key means shipping a new launcher build with a
+  new public key.
+- Self-update relies on its part of the spec never changing: the required
+  build, the release manifest and the signature format. If it ever changes,
+  old launchers cannot update themselves and players reinstall by hand.
+- Expected but unverified until M9: files the prestarter downloads itself
+  carry no Mark-of-the-Web or quarantine flag, so only the prestarter needs
+  code signing.
+
+## Later (not part of 1.0)
+
+- Reference production backend, as an example only.
+- Lua as a second, limited plugin tier.
+- HTTP/3 support.
