@@ -37,6 +37,10 @@ pub enum SyncError {
     Rollback { seen: u64, got: u64 },
     #[error("state file {path}: {reason}")]
     State { path: PathBuf, reason: String },
+    #[error("asset {sha1} is not in the published asset list")]
+    AssetMissing { sha1: String },
+    #[error("invalid asset data: {reason}")]
+    AssetIndex { reason: String },
     #[error(transparent)]
     Lock(#[from] LockError),
     #[error("{path}: {source}")]
