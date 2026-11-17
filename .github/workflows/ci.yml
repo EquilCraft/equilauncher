@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            prestarter -> target
+
+      - name: Install GPUI system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
+            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev
+
+      - name: Format (root)
+        run: cargo fmt --all --check
+      - name: Clippy (root)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test (root)
+        run: cargo test --workspace
+
+      - name: Format (prestarter)
+        working-directory: prestarter
+        run: cargo fmt --all --check
+      - name: Clippy (prestarter)
+        working-directory: prestarter
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test (prestarter)
+        working-directory: prestarter
+        run: cargo test

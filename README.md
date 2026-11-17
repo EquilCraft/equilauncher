@@ -1,0 +1,38 @@
+# equilauncher
+
+A light, reliable Minecraft launcher for server projects, a replacement for
+GravitLauncher. It is built per project in Rust with GPUI; each project's own
+backend implements our HTTP+JSON spec, and game files are served from static
+storage and verified through signed manifests and BLAKE3 hashes.
+
+## Status
+
+Pre-alpha, see [ROADMAP.md](ROADMAP.md). Russian documentation comes in M10.
+
+## Layout
+
+```
+crates/equi-format     profile, manifests, storage layout, hashing, signatures, placeholders
+crates/equi-api        launcher API + Yggdrasil wire types, HTTP client
+crates/equi-core       headless: accounts, sync, verify, launch, sessions, alts
+crates/equi-ui         GPUI views
+crates/equilauncher    public lib + plugin API, demo bin
+crates/equi-publisher  publish, publish-launcher, keygen, serve --memory
+prestarter/            separate workspace
+docs/openapi.yaml, docs/en/, docs/ru/   spec + third-party guides, mirrored
+templates/             launcher and client repo templates
+```
+
+## Checks
+
+Run in the repository root and in `prestarter/`:
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings   # prestarter/: no --workspace
+cargo test --workspace                                  # prestarter/: no --workspace
+```
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).

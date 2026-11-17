@@ -62,3 +62,9 @@ walkdir 2.5.0
 insta 1.49.0 (dev)
 tempfile 3.27.0 (dev)
 ```
+
+CI tools (GitHub Actions):
+```
+actions/checkout v5
+Swatinem/rust-cache v2
+```

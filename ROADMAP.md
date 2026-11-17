@@ -16,8 +16,9 @@ Ordered steps from an empty repository to the first complete release.
 | Milestone | State |
 |---|---|
 | Design | done (2026-11-17) |
-| M0 Workspace foundation | next |
-| M1 – M11 | not started |
+| M0 Workspace foundation | implemented, CI pending |
+| M1 Formats and spec draft | next |
+| M2 – M11 | not started |
 
 ---
 
