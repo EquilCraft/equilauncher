@@ -2,4 +2,5 @@
 
 pub mod keygen;
 pub mod publish;
+pub mod serve;
 pub mod storage;

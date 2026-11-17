@@ -1,10 +1,13 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use equi_publisher::keygen::{SIGNING_KEY_ENV, generate_key_file, load_signing_key};
 use equi_publisher::publish::{MojangUrls, PublishOptions, publish};
+use equi_publisher::serve::{ExtraStep, ServeOptions, spawn};
 use equi_publisher::storage::open_store;
 use tracing_subscriber::EnvFilter;
 use url::Url;
@@ -44,6 +47,25 @@ enum Command {
         /// Test hook: replaces the Mojang asset objects base URL.
         #[arg(long, hide = true, value_name = "URL")]
         mojang_resources: Option<String>,
+    },
+    /// Runs the in-memory demo backend over a published storage directory.
+    Serve {
+        /// Required: the demo backend accepts any password and keeps its
+        /// state in memory.
+        #[arg(long, required = true)]
+        memory: bool,
+        /// A storage directory made by `publish`.
+        #[arg(long)]
+        storage: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        bind: SocketAddr,
+        /// One more login step after the username and password.
+        #[arg(long, value_enum)]
+        extra_step: Option<ExtraStep>,
+        #[arg(long, default_value_t = 900, value_name = "SECONDS")]
+        access_ttl_secs: u64,
+        #[arg(long, default_value_t = 300, value_name = "SECONDS")]
+        session_ttl_secs: u64,
     },
 }
 
@@ -110,6 +132,30 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{}: sequence {} ({state})", profile.id, profile.sequence);
             }
             println!("uploaded {}, skipped {}", report.uploaded, report.skipped);
+        }
+        Command::Serve {
+            memory: _,
+            storage,
+            bind,
+            extra_step,
+            access_ttl_secs,
+            session_ttl_secs,
+        } => {
+            eprintln!("demo backend: accepts any password, not for production");
+            let server = spawn(ServeOptions {
+                storage_dir: storage,
+                bind,
+                extra_step,
+                access_ttl: Duration::from_secs(access_ttl_secs),
+                session_ttl: Duration::from_secs(session_ttl_secs),
+            })
+            .await
+            .context("cannot start the demo backend")?;
+            println!("listening on {}", server.base_url);
+            tokio::signal::ctrl_c()
+                .await
+                .context("cannot wait for Ctrl-C")?;
+            server.shutdown().await;
         }
     }
     Ok(())
