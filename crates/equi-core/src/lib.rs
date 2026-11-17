@@ -4,4 +4,5 @@ pub mod accounts;
 mod atomic;
 pub mod config;
 pub mod data_dir;
+pub mod download;
 pub mod locks;
