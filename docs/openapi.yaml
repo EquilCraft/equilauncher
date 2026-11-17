@@ -1,0 +1,1152 @@
+openapi: 3.1.0
+info:
+  title: equilauncher launcher API
+  version: "1"
+  summary: HTTP+JSON API between an equilauncher build and a project backend.
+  description: |
+    This document is the source of truth for the API that a project backend
+    implements for equilauncher. The `version` above is the **spec version**.
+    It is separate from the product version, and the launcher and the backend
+    must agree on it exactly.
+
+    ## Conventions
+
+    - Every launcher request carries the header `Equi-Spec-Version: 1`. A
+      backend that does not speak that version answers `400` with the error
+      code `spec_version_mismatch`.
+    - All durations are in seconds.
+    - Operations marked with `bearerAuth` need
+      `Authorization: Bearer <access_token>`, where the access token comes
+      from `POST /auth/login` or `POST /auth/refresh`.
+    - Every failure of a launcher operation uses the one `Error` format. The
+      `message` is shown to the player verbatim, so write it for a player.
+    - Hashes are BLAKE3 in lowercase hex. Keys and signatures are Ed25519 in
+      standard base64.
+
+    ## Login flow
+
+    1. The launcher calls `POST /auth/login` the first time without `flow`,
+       with whatever `values` it has (for the first step: the player's
+       fields).
+    2. The backend answers either `done` (with tokens and the account) or
+       `step`: one more step the player has to complete. A step carries an
+       opaque `flow` identifier.
+    3. The launcher renders the step generically, then repeats
+       `POST /auth/login` with that `flow` and the entered `values` keyed by
+       field id.
+    4. Step type `external`: the launcher opens `url` in the system browser,
+       then repeats the call with that `flow` and empty `values` every
+       `poll_interval` seconds, until the backend answers `done` or another
+       step.
+
+    ## Tokens
+
+    The refresh token is long-lived and stored by the launcher. The access
+    token is short-lived and authorizes the launcher API. A refresh token may
+    rotate: whenever `POST /auth/refresh` returns a `refresh_token`, the
+    launcher stores the returned one and drops the old one.
+
+    A launcher operation answering `401` with the error code `unauthorized`
+    means the access token expired: the launcher refreshes it, then retries
+    the operation once.
+
+    ## Game sessions
+
+    A game session is created when the game is launched
+    (`POST /sessions`), extended every `extend_interval` seconds while the
+    game process runs (`POST /sessions/{id}/extend`), and deleted when the
+    game exits (`DELETE /sessions/{id}`). If the launcher is killed, the game
+    token lives until `expires_in` runs out. The `values` of the created
+    session become extra profile placeholders: `${name}` in the profile is
+    replaced with `values.name`. Built-in placeholders win over them.
+
+    ## Storage and signatures
+
+    The backend never serves client files. It tells the launcher where
+    static storage is (`storage` in `GET /meta`) and where each profile's
+    manifest reference is (`manifest_url` in `GET /profiles`). Both point to
+    signed data: the launcher trusts only keys compiled into it and verifies
+    every signature and BLAKE3 hash itself.
+  license:
+    name: GPL-3.0-only
+    identifier: GPL-3.0-only
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local demo backend (`equi-publisher serve --memory`).
+tags:
+  - name: meta
+    description: Backend and project information, read before anything else.
+  - name: auth
+    description: Login, token refresh and logout.
+  - name: account
+    description: The signed-in account.
+  - name: profiles
+    description: The list of game profiles the player can start.
+  - name: sessions
+    description: Per-launch game sessions and their game tokens.
+  - name: yggdrasil
+    description: Optional. Needed for authlib-injector or a patched authlib.
+security: []
+paths:
+  /meta:
+    get:
+      operationId: getMeta
+      summary: Read backend metadata
+      description: |
+        Returns the spec version the backend speaks, the project name, the
+        storage base URLs, and the launcher requirement. The launcher calls
+        it with its compiled-in backend URL; every other URL it uses comes
+        from the backend.
+      tags: [meta]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      responses:
+        "200":
+          description: Backend metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Meta"
+              example:
+                spec_version: 1
+                project:
+                  name: Example
+                storage:
+                  - https://cdn.example.org/storage/
+                launcher:
+                  required_build: 42
+                  release_url: https://cdn.example.org/storage/launcher/current.json
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /auth/login:
+    post:
+      operationId: login
+      summary: Log in, one step at a time
+      description: |
+        Starts or continues a login flow. The first call has no `flow`. The
+        backend answers `done`, or `step` with one more step to complete.
+        Repeat the call with the returned `flow` and the entered `values`.
+        For an `external` step, repeat it with empty `values` every
+        `poll_interval` seconds, until `done` or another step.
+
+        A refused login (wrong password, banned account, ...) is answered
+        with `forbidden`; the message is shown to the player.
+      tags: [auth]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              values:
+                username: Steve
+                password: hunter2
+      responses:
+        "200":
+          description: The login is complete, or one more step is needed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+              examples:
+                done:
+                  summary: Logged in
+                  value:
+                    status: done
+                    tokens:
+                      access_token: eyJhbGciOi...
+                      expires_in: 900
+                      refresh_token: r1-4f9c...
+                    account:
+                      uuid: 8667ba71-b85a-4004-af54-457a9734eed7
+                      username: Steve
+                form:
+                  summary: A code field is required
+                  value:
+                    status: step
+                    flow: f-81b2
+                    step:
+                      type: form
+                      title: Two-factor authentication
+                      message: Enter the code from your authenticator app.
+                      fields:
+                        - id: code
+                          type: code
+                          label: Code
+                external:
+                  summary: Continue in the browser
+                  value:
+                    status: step
+                    flow: f-77a0
+                    step:
+                      type: external
+                      title: Log in with Discord
+                      url: https://backend.example.org/oauth/start?flow=f-77a0
+                      poll_interval: 2
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /auth/refresh:
+    post:
+      operationId: refreshTokens
+      summary: Get a new access token
+      description: |
+        Exchanges a refresh token for a new access token. The refresh token
+        may rotate: when the response carries a `refresh_token`, the launcher
+        stores it and drops the old one. A refresh token the backend no
+        longer accepts is answered with `forbidden`, and the player has to
+        log in again.
+      tags: [auth]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+            example:
+              refresh_token: r1-4f9c...
+      responses:
+        "200":
+          description: New tokens.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tokens"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Invalidate a refresh token
+      description: |
+        Called when the player removes an account from the launcher. The
+        backend invalidates the given refresh token.
+      tags: [auth]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutRequest"
+            example:
+              refresh_token: r1-4f9c...
+      responses:
+        "204":
+          description: Logged out.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /account:
+    get:
+      operationId: getAccount
+      summary: Read the signed-in account
+      description: Returns the account the access token belongs to.
+      tags: [account]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      responses:
+        "200":
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /profiles:
+    get:
+      operationId: listProfiles
+      summary: List game profiles
+      description: |
+        Returns the profiles the player can start. Each profile points, with
+        `manifest_url`, to a signed reference to its manifest in storage.
+      tags: [profiles]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      responses:
+        "200":
+          description: The profile list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileList"
+              example:
+                profiles:
+                  - id: main
+                    name: Main server
+                    description: Survival, 1.20.1
+                    manifest_url: https://cdn.example.org/storage/profiles/main/current.json
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /sessions:
+    post:
+      operationId: createSession
+      summary: Create a game session
+      description: |
+        Called when the game is launched. Returns the game token the game
+        uses to authenticate, and how long and how often to keep the session
+        alive. The `values` become extra profile placeholders (for example
+        `auth_url`, the root URL of the optional Yggdrasil section).
+      tags: [sessions]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+            example:
+              profile_id: main
+      responses:
+        "200":
+          description: The new game session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+              example:
+                id: s-3d51
+                game_token: g-9a7e...
+                expires_in: 120
+                extend_interval: 60
+                values:
+                  auth_url: http://127.0.0.1:8080/yggdrasil
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /sessions/{id}/extend:
+    post:
+      operationId: extendSession
+      summary: Extend a game session
+      description: |
+        Called every `extend_interval` seconds while the game process runs.
+        The session lives for another `expires_in` seconds.
+      tags: [sessions]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: The session was extended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionExtension"
+              example:
+                expires_in: 120
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /sessions/{id}:
+    delete:
+      operationId: deleteSession
+      summary: Delete a game session
+      description: Called when the game exits. The game token stops working.
+      tags: [sessions]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SpecVersion"
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "204":
+          description: The session was deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /yggdrasil:
+    get:
+      operationId: yggdrasilMetadata
+      summary: Read Yggdrasil API metadata
+      description: |
+        The metadata document authlib-injector reads from the API root. The
+        root URL of this section is what the game learns through the session
+        `values` (for example `auth_url`). A backend answers both `/yggdrasil`
+        and `/yggdrasil/`, because clients may add a trailing slash.
+      tags: [yggdrasil]
+      security: []
+      responses:
+        "200":
+          description: API metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/YggdrasilMetadata"
+              example:
+                meta:
+                  serverName: Example
+                  implementationName: equilauncher demo backend
+                  implementationVersion: "1"
+                skinDomains:
+                  - cdn.example.org
+                signaturePublickey: "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n"
+        "404":
+          $ref: "#/components/responses/YggdrasilError"
+        "500":
+          $ref: "#/components/responses/YggdrasilError"
+  /yggdrasil/sessionserver/session/minecraft/join:
+    post:
+      operationId: yggdrasilJoin
+      summary: Announce a join to a game server
+      description: |
+        Called by the game client when it connects to a server. `accessToken`
+        is the game token from the game session. The backend remembers the
+        `serverId` for this player so `hasJoined` can confirm it.
+      tags: [yggdrasil]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/YggdrasilJoinRequest"
+            example:
+              accessToken: g-9a7e...
+              selectedProfile: 8667ba71b85a4004af54457a9734eed7
+              serverId: 3a5f0c5e1d
+      responses:
+        "204":
+          description: The join was recorded.
+        "403":
+          $ref: "#/components/responses/YggdrasilError"
+        "500":
+          $ref: "#/components/responses/YggdrasilError"
+  /yggdrasil/sessionserver/session/minecraft/hasJoined:
+    get:
+      operationId: yggdrasilHasJoined
+      summary: Check that a player joined a game server
+      description: |
+        Called by the game server. Answers `200` with the player's profile if
+        the player announced a join with the same `serverId`, otherwise `204`.
+      tags: [yggdrasil]
+      security: []
+      parameters:
+        - name: username
+          in: query
+          required: true
+          description: The player's username.
+          schema:
+            type: string
+        - name: serverId
+          in: query
+          required: true
+          description: The server id the client sent to `join`.
+          schema:
+            type: string
+        - name: ip
+          in: query
+          required: false
+          description: The client's IP address, when the server checks it.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The player joined. The profile includes textures.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/YggdrasilProfile"
+        "204":
+          description: The player did not join.
+        "400":
+          $ref: "#/components/responses/YggdrasilError"
+        "500":
+          $ref: "#/components/responses/YggdrasilError"
+  /yggdrasil/sessionserver/session/minecraft/profile/{uuid}:
+    get:
+      operationId: yggdrasilProfile
+      summary: Read a player profile
+      description: Returns the profile of a player, with textures.
+      tags: [yggdrasil]
+      security: []
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          description: The player UUID, without dashes.
+          schema:
+            type: string
+        - name: unsigned
+          in: query
+          required: false
+          description: |
+            When `false`, the textures property is signed. When omitted or
+            `true`, it is not.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/YggdrasilProfile"
+        "204":
+          description: No such player.
+        "400":
+          $ref: "#/components/responses/YggdrasilError"
+        "500":
+          $ref: "#/components/responses/YggdrasilError"
+  /yggdrasil/api/profiles/minecraft:
+    post:
+      operationId: yggdrasilProfilesByName
+      summary: Look up profiles by username
+      description: |
+        Takes a list of usernames and returns the profiles that exist. Names
+        without a profile are left out.
+      tags: [yggdrasil]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              description: Usernames to look up.
+              items:
+                type: string
+            example:
+              - Steve
+              - Alex
+      responses:
+        "200":
+          description: The matching profiles, without properties.
+          content:
+            application/json:
+              schema:
+                type: array
+                description: Profiles found.
+                items:
+                  $ref: "#/components/schemas/YggdrasilProfileRef"
+        "400":
+          $ref: "#/components/responses/YggdrasilError"
+        "500":
+          $ref: "#/components/responses/YggdrasilError"
+  /yggdrasil/minecraftservices/player/certificates:
+    post:
+      operationId: yggdrasilCertificates
+      summary: Issue a player key pair certificate
+      description: |
+        Used by game versions 1.19 and later for chat signing. The game
+        authenticates with its game token as a bearer token.
+      tags: [yggdrasil]
+      security:
+        - gameTokenAuth: []
+      responses:
+        "200":
+          description: The certificate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/YggdrasilCertificates"
+        "401":
+          $ref: "#/components/responses/YggdrasilError"
+        "500":
+          $ref: "#/components/responses/YggdrasilError"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        The launcher API access token: `Authorization: Bearer <access_token>`.
+    gameTokenAuth:
+      type: http
+      scheme: bearer
+      description: |
+        The game token of a game session: `Authorization: Bearer <game_token>`.
+        Used by the game, not by the launcher.
+  parameters:
+    SpecVersion:
+      name: Equi-Spec-Version
+      in: header
+      required: true
+      description: |
+        The spec version the launcher speaks. A backend that does not speak
+        exactly this version answers `400` with `spec_version_mismatch`.
+      schema:
+        type: string
+        enum: ["1"]
+    SessionId:
+      name: id
+      in: path
+      required: true
+      description: The game session id returned by `POST /sessions`.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: |
+        The request is malformed (`invalid_request`), or the spec version
+        does not match (`spec_version_mismatch`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            invalid_request:
+              value:
+                error:
+                  code: invalid_request
+                  message: The field "profile_id" is missing.
+            spec_version_mismatch:
+              value:
+                error:
+                  code: spec_version_mismatch
+                  message: This backend speaks spec version 2; update the launcher.
+    Unauthorized:
+      description: |
+        The access token is missing, invalid or expired (`unauthorized`). The
+        launcher refreshes the tokens and retries the operation once.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: unauthorized
+              message: The access token has expired.
+    Forbidden:
+      description: |
+        The backend refuses the request (`forbidden`): wrong password, a
+        banned account, a profile the player may not start, a refresh token
+        that is no longer valid.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: forbidden
+              message: Wrong username or password.
+    NotFound:
+      description: The profile or the game session does not exist (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: not_found
+              message: Unknown profile.
+    Internal:
+      description: The backend failed (`internal`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: internal
+              message: The backend failed. Try again later.
+    YggdrasilError:
+      description: |
+        A failure in the Yggdrasil section. It uses the Yggdrasil error format,
+        not `Error`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/YggdrasilErrorBody"
+          example:
+            error: ForbiddenOperationException
+            errorMessage: Invalid token.
+  schemas:
+    Error:
+      type: object
+      description: |
+        The one error format of the launcher API. The launcher shows
+        `message` to the player verbatim.
+      required: [error]
+      properties:
+        error:
+          type: object
+          description: The failure.
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: |
+                Machine-readable code.
+
+                - `invalid_request`: the request is malformed.
+                - `unauthorized`: the access token is missing or expired; the
+                  launcher refreshes it, then retries.
+                - `forbidden`: the backend refuses the request.
+                - `not_found`: the profile or session does not exist.
+                - `spec_version_mismatch`: the `Equi-Spec-Version` header does
+                  not match the backend's spec version.
+                - `internal`: the backend failed.
+              enum:
+                - invalid_request
+                - unauthorized
+                - forbidden
+                - not_found
+                - spec_version_mismatch
+                - internal
+            message:
+              type: string
+              description: Text for the player, shown verbatim.
+    Meta:
+      type: object
+      description: Backend and project information.
+      required: [spec_version, project, storage]
+      properties:
+        spec_version:
+          type: integer
+          description: The spec version the backend speaks. It must equal the launcher's.
+          const: 1
+        project:
+          type: object
+          description: The project.
+          required: [name]
+          properties:
+            name:
+              type: string
+              description: The project name.
+        storage:
+          type: array
+          description: |
+            Base URLs of static storage, tried in order. An object lives at
+            `<base>/objects/<2 hex>/<hash>`, where `<2 hex>` is the first two
+            characters of the BLAKE3 hash.
+          minItems: 1
+          items:
+            type: string
+            format: uri
+        public_key:
+          type: string
+          description: |
+            Ed25519 public key, base64. Only for builds that trust on first
+            use (the demo binary). Builds with compiled-in keys ignore it.
+        launcher:
+          type: object
+          description: The launcher requirement.
+          required: [required_build, release_url]
+          properties:
+            required_build:
+              type: integer
+              format: int64
+              description: The build id of the launcher the project requires.
+            release_url:
+              type: string
+              format: uri
+              description: URL of the SignedRef to the release manifest.
+    LoginRequest:
+      type: object
+      description: One call of the login flow.
+      required: [values]
+      properties:
+        flow:
+          type: string
+          description: |
+            The `flow` of the previous step. Omit it on the first call.
+        values:
+          type: object
+          description: |
+            Entered field values keyed by field id. Empty when polling an
+            `external` step.
+          additionalProperties:
+            type: string
+    LoginResponse:
+      description: |
+        Either the next step or the end of the login. Discriminated by
+        `status`.
+      oneOf:
+        - $ref: "#/components/schemas/LoginStep"
+        - $ref: "#/components/schemas/LoginDone"
+      discriminator:
+        propertyName: status
+        mapping:
+          step: "#/components/schemas/LoginStep"
+          done: "#/components/schemas/LoginDone"
+    LoginStep:
+      type: object
+      description: One more step to complete.
+      required: [status, flow, step]
+      properties:
+        status:
+          type: string
+          description: Always `step`.
+          const: step
+        flow:
+          type: string
+          description: |
+            Opaque flow identifier, sent back with the next call.
+        step:
+          $ref: "#/components/schemas/Step"
+    LoginDone:
+      type: object
+      description: The login is complete.
+      required: [status, tokens, account]
+      properties:
+        status:
+          type: string
+          description: Always `done`.
+          const: done
+        tokens:
+          $ref: "#/components/schemas/Tokens"
+        account:
+          $ref: "#/components/schemas/Account"
+    Step:
+      type: object
+      description: |
+        A login step. The launcher renders it generically.
+
+        - `form`: show `fields`.
+        - `image`: show `image` above the fields (an image captcha).
+        - `external`: open `url` in the system browser, then repeat the login
+          call with empty `values` every `poll_interval` seconds.
+      required: [type]
+      properties:
+        type:
+          type: string
+          description: The kind of step.
+          enum: [form, image, external]
+        title:
+          type: string
+          description: Heading of the step.
+        message:
+          type: string
+          description: Text shown with the step.
+        fields:
+          type: array
+          description: Fields to fill in. Empty or absent for `external`.
+          items:
+            $ref: "#/components/schemas/Field"
+        image:
+          type: object
+          description: The image of an `image` step.
+          required: [media_type, data]
+          properties:
+            media_type:
+              type: string
+              description: Media type of the image, for example `image/png`.
+            data:
+              type: string
+              description: The image bytes, base64.
+        url:
+          type: string
+          format: uri
+          description: The URL to open in the browser; for `external`.
+        poll_interval:
+          type: number
+          description: Seconds between polls; for `external`.
+    Field:
+      type: object
+      description: One input of a form.
+      required: [id, type, label]
+      properties:
+        id:
+          type: string
+          description: The key of the value in `values`.
+        type:
+          type: string
+          description: The kind of input.
+          enum: [text, password, code]
+        label:
+          type: string
+          description: The label shown to the player.
+    Tokens:
+      type: object
+      description: The tokens of an account.
+      required: [access_token, expires_in, refresh_token]
+      properties:
+        access_token:
+          type: string
+          description: Short-lived token for the launcher API.
+        expires_in:
+          type: integer
+          format: int64
+          description: Seconds until the access token expires.
+        refresh_token:
+          type: string
+          description: |
+            Long-lived token. It may differ from the one sent to
+            `POST /auth/refresh`; the launcher stores the returned one.
+    RefreshRequest:
+      type: object
+      description: A refresh request.
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          description: The stored refresh token.
+    LogoutRequest:
+      type: object
+      description: A logout request.
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          description: The refresh token to invalidate.
+    Account:
+      type: object
+      description: An account.
+      required: [uuid, username]
+      properties:
+        uuid:
+          type: string
+          format: uuid
+          description: The player UUID.
+        username:
+          type: string
+          description: The player name.
+        skin_url:
+          type: string
+          format: uri
+          description: URL of the skin image.
+    ProfileList:
+      type: object
+      description: The profiles the player can start.
+      required: [profiles]
+      properties:
+        profiles:
+          type: array
+          description: The profiles.
+          items:
+            $ref: "#/components/schemas/ProfileInfo"
+    ProfileInfo:
+      type: object
+      description: One profile in the list.
+      required: [id, name, manifest_url]
+      properties:
+        id:
+          type: string
+          description: The profile id; the directory name in the client repository.
+        name:
+          type: string
+          description: Display name.
+        description:
+          type: string
+          description: Short description.
+        manifest_url:
+          type: string
+          format: uri
+          description: |
+            URL of the SignedRef to the profile manifest
+            (`profiles/<id>/current.json` in storage).
+    CreateSessionRequest:
+      type: object
+      description: A request to create a game session.
+      required: [profile_id]
+      properties:
+        profile_id:
+          type: string
+          description: The id of the profile being launched.
+    Session:
+      type: object
+      description: A game session.
+      required: [id, game_token, expires_in, extend_interval, values]
+      properties:
+        id:
+          type: string
+          description: The session id, used to extend and delete it.
+        game_token:
+          type: string
+          description: The per-launch token the game authenticates with.
+        expires_in:
+          type: integer
+          format: int64
+          description: Seconds until the session expires if it is not extended.
+        extend_interval:
+          type: integer
+          format: int64
+          description: |
+            Seconds between extend calls while the game runs. It is shorter
+            than `expires_in`.
+        values:
+          type: object
+          description: |
+            Extra profile placeholders: `${name}` becomes `values.name`.
+            Built-in placeholders win over these.
+          additionalProperties:
+            type: string
+    SessionExtension:
+      type: object
+      description: The result of extending a session.
+      required: [expires_in]
+      properties:
+        expires_in:
+          type: integer
+          format: int64
+          description: Seconds until the session expires if it is not extended again.
+    YggdrasilErrorBody:
+      type: object
+      description: The Yggdrasil error format.
+      required: [error, errorMessage]
+      properties:
+        error:
+          type: string
+          description: Error class, for example `ForbiddenOperationException`.
+        errorMessage:
+          type: string
+          description: Human-readable text.
+    YggdrasilMetadata:
+      type: object
+      description: The API metadata read by authlib-injector.
+      required: [meta, skinDomains, signaturePublickey]
+      properties:
+        meta:
+          type: object
+          description: Server information.
+          required: [serverName]
+          properties:
+            serverName:
+              type: string
+              description: The server name.
+            implementationName:
+              type: string
+              description: The backend implementation.
+            implementationVersion:
+              type: string
+              description: The backend implementation version.
+          additionalProperties: true
+        skinDomains:
+          type: array
+          description: Domains skin and cape textures may be loaded from.
+          items:
+            type: string
+        signaturePublickey:
+          type: string
+          description: PEM public key that verifies signed profile properties.
+    YggdrasilJoinRequest:
+      type: object
+      description: A join announcement.
+      required: [accessToken, selectedProfile, serverId]
+      properties:
+        accessToken:
+          type: string
+          description: The game token.
+        selectedProfile:
+          type: string
+          description: The profile UUID of the player, without dashes.
+        serverId:
+          type: string
+          description: The server id hash computed by the client.
+    YggdrasilProfileRef:
+      type: object
+      description: A profile without properties.
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          description: The UUID, without dashes.
+        name:
+          type: string
+          description: The player name.
+    YggdrasilProfile:
+      type: object
+      description: A profile with its properties.
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          description: The UUID, without dashes.
+        name:
+          type: string
+          description: The player name.
+        properties:
+          type: array
+          description: Profile properties, usually `textures`.
+          items:
+            type: object
+            description: One property.
+            required: [name, value]
+            properties:
+              name:
+                type: string
+                description: The property name.
+              value:
+                type: string
+                description: The property value, base64.
+              signature:
+                type: string
+                description: Signature of the value, base64; only when signed.
+    YggdrasilCertificates:
+      type: object
+      description: A player key pair with Mojang-style signatures.
+      required: [keyPair, publicKeySignature, publicKeySignatureV2, expiresAt, refreshedAfter]
+      properties:
+        keyPair:
+          type: object
+          description: The player's chat key pair.
+          required: [privateKey, publicKey]
+          properties:
+            privateKey:
+              type: string
+              description: PEM private key.
+            publicKey:
+              type: string
+              description: PEM public key.
+        publicKeySignature:
+          type: string
+          description: Signature of the public key, base64.
+        publicKeySignatureV2:
+          type: string
+          description: Signature of the public key for 1.19.1 and later, base64.
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the key pair expires.
+        refreshedAfter:
+          type: string
+          format: date-time
+          description: When the client should ask for a new key pair.

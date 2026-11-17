@@ -67,4 +67,5 @@ CI tools (GitHub Actions):
 ```
 actions/checkout v5
 Swatinem/rust-cache v2
+@redocly/cli 2.79.0 (npx, OpenAPI lint)
 ```

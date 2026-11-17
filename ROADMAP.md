@@ -17,8 +17,9 @@ Ordered steps from an empty repository to the first complete release.
 |---|---|
 | Design | done (2026-11-17) |
 | M0 Workspace foundation | implemented, CI pending |
-| M1 Formats and spec draft | next |
-| M2 – M11 | not started |
+| M1 Formats and spec draft | implemented, CI pending |
+| M2 Publisher: `publish` and `keygen` | next |
+| M3 – M11 | not started |
 
 ---
 
