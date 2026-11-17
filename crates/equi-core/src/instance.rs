@@ -22,22 +22,13 @@ use crate::download::{DownloadError, Downloader, Progress};
 use crate::game::{self, GameError, GameExit, GameOutputLine, SessionKeeper};
 use crate::launch::{LaunchContext, LaunchError, build_command};
 use crate::locks::{LockError, lock_sync, try_lock_run};
-use crate::sync::{
-    ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, is_synced, record_synced,
-    sync_profile,
-};
+use crate::sync::{ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, sync_profile};
 use crate::verify::{TamperGuard, VerifyCache, VerifyError, watch_set};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
     #[error("a game is already running in this launcher")]
     AlreadyRunning,
-    /// The profile runs in the real client with other files than the ones
-    /// this Play needs. Syncing would change files under that game.
-    #[error(
-        "the profile is running with other files than the ones needed now: wait for that game to end, then play again"
-    )]
-    ProfileBusy,
     #[error("invalid profile id: {0}")]
     ProfileId(#[from] PathError),
     /// A backend error; its message is for the player.
@@ -250,7 +241,6 @@ impl Instance {
         };
         // Until the sync has finished nobody may rely on the files.
         self.cache.invalidate(job.id);
-        record_synced(&self.layout, job.id, None).await?;
         // Assets first: the strict files must not wait for them between
         // being verified and being watched.
         let assets = match &job.manifest.assets {
@@ -273,12 +263,6 @@ impl Instance {
         let guard = TamperGuard::start(&watch)?;
         self.cache
             .mark_verified(job.id, job.manifest_hash, job.selection, &watch)?;
-        record_synced(
-            &self.layout,
-            job.id,
-            Some((job.manifest_hash, job.selection)),
-        )
-        .await?;
         Ok(Prepared {
             run: RunSetup {
                 dir: job.game_dir.to_owned(),
@@ -291,14 +275,12 @@ impl Instance {
         })
     }
 
-    /// Makes an alt copy of the running real client without syncing it. That
-    /// only works when the real client already has the files of this manifest
-    /// and selection; otherwise the sync would change files under the running
-    /// game, so the Play is refused.
+    /// Makes an alt copy of the running real client and syncs nothing into
+    /// it: whatever the current manifest or mod selection is, the alt runs the
+    /// files the real client has, so after an admin update it runs the old
+    /// ones. The fetched manifest still decides `linked`, the assets, the
+    /// watch set and the launch.
     async fn prepare_alt(&self, job: &Job<'_>) -> Result<Prepared, InstanceError> {
-        if !is_synced(&self.layout, job.id, job.manifest_hash, job.selection).await? {
-            return Err(InstanceError::ProfileBusy);
-        }
         let copy = alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?;
         let dir = copy.dir.clone();
         let warnings = copy.warnings.clone();

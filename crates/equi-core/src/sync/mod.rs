@@ -17,7 +17,7 @@ use equi_format::platform::Platform;
 use equi_format::signed_ref::VerifyError;
 use tokio::sync::watch;
 
-pub use manifest::{fetch_manifest, is_synced, record_synced};
+pub use manifest::fetch_manifest;
 
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};

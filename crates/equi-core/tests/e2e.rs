@@ -25,7 +25,7 @@ use equi_core::data_dir::Layout;
 use equi_core::download::Progress;
 use equi_core::game::{GameOutputLine, OutputStream};
 use equi_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
-use equi_core::sync::SyncReport;
+use equi_core::sync::{ModSelection, SyncReport};
 use equi_format::platform::Platform;
 use equi_format::sign::SecretKey;
 use equi_publisher::publish::{PublishOptions, publish};
@@ -540,7 +540,7 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
 }
 
 #[tokio::test]
-async fn a_republish_never_changes_the_client_of_a_running_game() {
+async fn a_republish_gives_a_running_game_an_alt_copy_of_its_old_files() {
     let env = Env::new().await;
     let steve = env.log_in("Steve").await;
     let alex = env.log_in("Alex").await;
@@ -557,16 +557,46 @@ async fn a_republish_never_changes_the_client_of_a_running_game() {
         .write("main/client/libraries/lib.jar", b"library v2");
     env.republish().await;
 
-    let second = env.instance();
-    let err = second
-        .play(&alex, request(&profile), events())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, InstanceError::ProfileBusy), "{err:?}");
+    // Alex asks for another mod selection than the real client has.
+    let second = Arc::new(env.instance());
+    let alex_request = PlayRequest {
+        selection: Some(ModSelection(["other".into()].into())),
+        ..request(&profile)
+    };
+    let alt_play = {
+        let second = Arc::clone(&second);
+        let alex = alex.clone();
+        tokio::spawn(async move { second.play(&alex, alex_request, events()).await })
+    };
+    let args_in_alt = || {
+        alt_dir(&env)
+            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
+            .unwrap_or_default()
+    };
+    for _ in 0..500 {
+        if args_in_alt().lines().any(|l| l == "Alex") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        args_in_alt().lines().any(|l| l == "Alex"),
+        "{}",
+        args_in_alt()
+    );
+    let alt = alt_dir(&env).unwrap();
+    // Nothing is synced into the copy: it has the old library.
+    assert_eq!(fs::read(alt.join("libraries/lib.jar")).unwrap(), b"library");
     assert_eq!(snapshot(&env.game_dir()), real_before);
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.sync, SyncReport::default());
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
     assert_eq!(alt_dir(&env), None);
-    // The refused Play started no game session, only Steve's exists.
-    assert_eq!(env.proxy.session_ids().len(), 1);
+    assert_eq!(snapshot(&env.game_dir()), real_before);
 
     // Steve's game was not killed: it ends by itself.
     fs::write(env.game_dir().join("stop"), b"").unwrap();
@@ -575,7 +605,8 @@ async fn a_republish_never_changes_the_client_of_a_running_game() {
     assert_eq!(outcome.exit.tampered, None);
     assert!(outcome.exit.session_ok);
 
-    // Once nobody runs the profile, Alex syncs the new library and plays.
+    // Once nobody runs the profile, Alex plays in the real client, which is
+    // synced to the new library.
     fs::remove_file(env.game_dir().join("wait")).unwrap();
     let outcome = second
         .play(&alex, request(&profile), events())

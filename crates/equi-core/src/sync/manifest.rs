@@ -1,6 +1,5 @@
 //! Fetching a profile manifest: signature, profile id and rollback checks.
 
-use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +11,7 @@ use equi_format::signed_ref::SignedRef;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::{ModSelection, SyncError};
+use super::SyncError;
 use crate::atomic::write_atomic;
 use crate::data_dir::Layout;
 use crate::download::Downloader;
@@ -25,18 +24,8 @@ const MAX_REF_LEN: u64 = 64 * 1024;
 struct State {
     #[serde(default)]
     max_sequence: u64,
-    /// What the real client directory was last brought to; `None` while a
-    /// sync runs or after a failed one.
-    #[serde(default)]
-    synced: Option<Synced>,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Synced {
-    manifest: Blake3Hash,
-    selection: BTreeSet<String>,
 }
 
 /// Fetches and verifies the manifest that `manifest_url` (a signed reference)
@@ -120,56 +109,4 @@ fn check_and_store(path: &Path, sequence: u64) -> Result<(), SyncError> {
         save_state(path, &state)?;
     }
     Ok(())
-}
-
-async fn blocking_state<T: Send + 'static>(
-    path: PathBuf,
-    work: impl FnOnce(&Path) -> Result<T, SyncError> + Send + 'static,
-) -> Result<T, SyncError> {
-    let for_error = path.clone();
-    tokio::task::spawn_blocking(move || work(&path))
-        .await
-        .map_err(|e| SyncError::Io {
-            path: for_error,
-            source: io::Error::other(e),
-        })?
-}
-
-/// Notes what the real client directory of `id` is brought to, or, with
-/// `None`, that it is changing or in an unknown state. Written before a sync
-/// starts (`None`) and after it succeeds. The caller holds the profile sync
-/// lock.
-pub async fn record_synced(
-    layout: &Layout,
-    id: &ProfileId,
-    synced: Option<(&Blake3Hash, &ModSelection)>,
-) -> Result<(), SyncError> {
-    let synced = synced.map(|(manifest, selection)| Synced {
-        manifest: *manifest,
-        selection: selection.0.clone(),
-    });
-    blocking_state(layout.state(id), move |path| {
-        let mut state = load_state(path)?;
-        state.synced = synced;
-        save_state(path, &state)
-    })
-    .await
-}
-
-/// True when the real client directory of `id` was last brought to exactly
-/// this manifest and mod selection by a finished sync.
-pub async fn is_synced(
-    layout: &Layout,
-    id: &ProfileId,
-    manifest: &Blake3Hash,
-    selection: &ModSelection,
-) -> Result<bool, SyncError> {
-    let want = Synced {
-        manifest: *manifest,
-        selection: selection.0.clone(),
-    };
-    blocking_state(layout.state(id), move |path| {
-        Ok(load_state(path)?.synced.as_ref() == Some(&want))
-    })
-    .await
 }

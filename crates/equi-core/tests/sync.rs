@@ -10,10 +10,8 @@ use std::time::Duration;
 use equi_core::data_dir::Layout;
 use equi_core::download::{Downloader, Progress};
 use equi_core::sync::{
-    ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, is_synced, record_synced,
-    sync_profile,
+    ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, sync_profile,
 };
-use equi_format::hash::Blake3Hash;
 use equi_format::manifest::Manifest;
 use equi_format::paths::ProfileId;
 use equi_format::platform::{Arch, Os, Platform};
@@ -430,27 +428,4 @@ async fn ref_of_another_profile_is_rejected() {
         }
         other => panic!("{other:?}"),
     }
-}
-
-#[tokio::test]
-async fn synced_state_is_exact_and_keeps_the_sequence() {
-    let env = Env::new().await;
-    let hash = Blake3Hash([7; 32]);
-    let none = ModSelection::default();
-    let fun = ModSelection(["fun".to_owned()].into());
-    assert!(!is_synced(&env.layout, &env.id, &hash, &none).await.unwrap());
-
-    record_synced(&env.layout, &env.id, Some((&hash, &fun)))
-        .await
-        .unwrap();
-    assert!(is_synced(&env.layout, &env.id, &hash, &fun).await.unwrap());
-    assert!(!is_synced(&env.layout, &env.id, &hash, &none).await.unwrap());
-    let other = Blake3Hash([8; 32]);
-    assert!(!is_synced(&env.layout, &env.id, &other, &fun).await.unwrap());
-
-    record_synced(&env.layout, &env.id, None).await.unwrap();
-    assert!(!is_synced(&env.layout, &env.id, &hash, &fun).await.unwrap());
-    let state: serde_json::Value =
-        serde_json::from_slice(&fs::read(env.layout.state(&env.id)).unwrap()).unwrap();
-    assert_eq!(state["max_sequence"], 1);
 }
