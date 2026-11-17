@@ -3,6 +3,8 @@
 // Each test binary uses a subset of these helpers.
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod backend;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

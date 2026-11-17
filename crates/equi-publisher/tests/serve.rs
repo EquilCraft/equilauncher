@@ -7,107 +7,21 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use equi_api::SPEC_VERSION_HEADER;
 use equi_api::wire::{
-    Account, ErrorBody, LoginResponse, Meta, ProfileList, Step, StepKind, Tokens,
+    Account, CreateSession, ExtendedSession, GameSession, LoginResponse, Meta, ProfileList, Step,
+    StepKind, Tokens,
 };
-use equi_api::{SPEC_VERSION_HEADER, Secret};
 use equi_format::manifest::Manifest;
 use equi_format::sign::PublicKey;
 use equi_format::signed_ref::SignedRef;
 use equi_format::storage::object_key;
-use equi_publisher::serve::{ExtraStep, RunningServer, ServeOptions, spawn};
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
-use serde_json::{Value, json};
+use equi_publisher::serve::ExtraStep;
+use reqwest::{Client, Method, Response, StatusCode};
+use serde_json::json;
+use support::backend::{Backend, error_of, start, start_with};
 use support::{Fixture, key};
 use url::Url;
-
-struct Backend {
-    server: RunningServer,
-    client: Client,
-}
-
-async fn start(storage_dir: std::path::PathBuf, extra_step: Option<ExtraStep>) -> Backend {
-    start_with(storage_dir, extra_step, Duration::from_secs(900)).await
-}
-
-async fn start_with(
-    storage_dir: std::path::PathBuf,
-    extra_step: Option<ExtraStep>,
-    access_ttl: Duration,
-) -> Backend {
-    let server = spawn(ServeOptions {
-        storage_dir,
-        bind: "127.0.0.1:0".parse().unwrap(),
-        extra_step,
-        access_ttl,
-        session_ttl: Duration::from_secs(300),
-    })
-    .await
-    .unwrap();
-    Backend {
-        server,
-        client: Client::new(),
-    }
-}
-
-impl Backend {
-    fn url(&self, path: &str) -> Url {
-        self.server.base_url.join(path).unwrap()
-    }
-
-    /// A launcher request with the spec header.
-    fn req(&self, method: Method, path: &str) -> RequestBuilder {
-        self.client
-            .request(method, self.url(path))
-            .header(SPEC_VERSION_HEADER, "1")
-    }
-
-    async fn login_call(&self, flow: Option<&str>, values: Value) -> Response {
-        let mut body = json!({ "values": values });
-        if let Some(flow) = flow {
-            body["flow"] = json!(flow);
-        }
-        self.req(Method::POST, "auth/login")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-    }
-
-    async fn login_step(&self, flow: Option<&str>, values: Value) -> LoginResponse {
-        let response = self.login_call(flow, values).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        response.json().await.unwrap()
-    }
-
-    /// Runs the first two calls: the form, then the credentials.
-    async fn start_login(&self, username: &str) -> LoginResponse {
-        let LoginResponse::Step { flow, .. } = self.login_step(None, json!({})).await else {
-            panic!("the first call must return a step");
-        };
-        self.login_step(
-            Some(&flow),
-            json!({"username": username, "password": "anything"}),
-        )
-        .await
-    }
-
-    async fn login(&self, username: &str) -> (Tokens, Account) {
-        match self.start_login(username).await {
-            LoginResponse::Done { tokens, account } => (tokens, account),
-            other => panic!("expected done, got {other:?}"),
-        }
-    }
-
-    fn authed(&self, method: Method, path: &str, token: &Secret) -> RequestBuilder {
-        self.req(method, path).bearer_auth(token.expose())
-    }
-}
-
-async fn error_of(response: Response, status: StatusCode) -> equi_api::wire::ErrorDetail {
-    assert_eq!(response.status(), status);
-    response.json::<ErrorBody>().await.unwrap().error
-}
 
 fn step_of(response: LoginResponse) -> (String, Step) {
     match response {
@@ -431,7 +345,13 @@ async fn account_needs_a_valid_token() {
 #[tokio::test]
 async fn an_expired_access_token_is_unauthorized() {
     let dir = tempfile::tempdir().unwrap();
-    let backend = start_with(dir.path().to_owned(), None, Duration::from_millis(100)).await;
+    let backend = start_with(
+        dir.path().to_owned(),
+        None,
+        Duration::from_millis(100),
+        Duration::from_secs(300),
+    )
+    .await;
     let (tokens, _) = backend.login("Steve").await;
     assert_eq!(tokens.expires_in, 0);
 
@@ -645,6 +565,225 @@ async fn logout_after_a_refresh_kills_the_rotated_pair() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+impl Backend {
+    async fn create_session(&self, token: &Tokens, profile_id: &str) -> Response {
+        self.authed(Method::POST, "sessions", &token.access_token)
+            .json(&CreateSession {
+                profile_id: profile_id.to_owned(),
+            })
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn new_session(&self, token: &Tokens, profile_id: &str) -> GameSession {
+        let response = self.create_session(token, profile_id).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json().await.unwrap()
+    }
+
+    async fn extend_session(&self, token: &Tokens, id: &str) -> Response {
+        self.authed(
+            Method::POST,
+            &format!("sessions/{id}/extend"),
+            &token.access_token,
+        )
+        .send()
+        .await
+        .unwrap()
+    }
+
+    async fn delete_session(&self, token: &Tokens, id: &str) -> Response {
+        self.authed(
+            Method::DELETE,
+            &format!("sessions/{id}"),
+            &token.access_token,
+        )
+        .send()
+        .await
+        .unwrap()
+    }
+}
+
+async fn published_backend(session_ttl: Duration) -> (Fixture, Backend) {
+    let fx = Fixture::new();
+    fx.publish().await;
+    let backend = start_with(
+        fx.storage.clone(),
+        None,
+        Duration::from_secs(900),
+        session_ttl,
+    )
+    .await;
+    (fx, backend)
+}
+
+#[tokio::test]
+async fn the_scripted_flow_login_profiles_create_extend_revoke() {
+    let (_fx, backend) = published_backend(Duration::from_secs(300)).await;
+    let (tokens, _) = backend.login("Steve").await;
+
+    let response = backend
+        .authed(Method::GET, "profiles", &tokens.access_token)
+        .send()
+        .await
+        .unwrap();
+    let profiles: ProfileList = response.json().await.unwrap();
+    let profile_id = profiles.profiles[0].id.clone();
+
+    let session = backend.new_session(&tokens, &profile_id).await;
+    assert_eq!(session.expires_in, 300);
+    assert_eq!(session.extend_interval, 100);
+    assert!(!session.id.is_empty());
+    assert!(!session.game_token.expose().is_empty());
+    assert_eq!(
+        session.values.get("auth_url").map(String::as_str),
+        Some(backend.url("yggdrasil").as_str())
+    );
+    assert_eq!(session.values.len(), 1);
+
+    let response = backend.extend_session(&tokens, &session.id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let extended: ExtendedSession = response.json().await.unwrap();
+    assert_eq!(extended.expires_in, 300);
+
+    let response = backend.delete_session(&tokens, &session.id).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = backend.extend_session(&tokens, &session.id).await;
+    assert_eq!(
+        error_of(response, StatusCode::NOT_FOUND).await.code,
+        "not_found"
+    );
+    // Revoking twice is a 404 too.
+    let response = backend.delete_session(&tokens, &session.id).await;
+    assert_eq!(
+        error_of(response, StatusCode::NOT_FOUND).await.code,
+        "not_found"
+    );
+}
+
+#[tokio::test]
+async fn every_session_gets_its_own_id_and_token() {
+    let (_fx, backend) = published_backend(Duration::from_secs(300)).await;
+    let (tokens, _) = backend.login("Steve").await;
+    let first = backend.new_session(&tokens, "alpha").await;
+    let second = backend.new_session(&tokens, "beta").await;
+    assert_ne!(first.id, second.id);
+    assert_ne!(first.game_token, second.game_token);
+    // Revoking one leaves the other alone.
+    backend.delete_session(&tokens, &first.id).await;
+    let response = backend.extend_session(&tokens, &second.id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_extend_interval_is_a_third_of_the_ttl_and_at_least_one_second() {
+    let (_fx, backend) = published_backend(Duration::from_secs(1)).await;
+    let (tokens, _) = backend.login("Steve").await;
+    let session = backend.new_session(&tokens, "alpha").await;
+    assert_eq!((session.expires_in, session.extend_interval), (1, 1));
+}
+
+#[tokio::test]
+async fn a_session_expires_unless_it_is_extended() {
+    let (_fx, backend) = published_backend(Duration::from_secs(1)).await;
+    let (tokens, _) = backend.login("Steve").await;
+
+    let kept = backend.new_session(&tokens, "alpha").await;
+    let lapsed = backend.new_session(&tokens, "alpha").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // Extending resets the expiry to a full TTL from now.
+    assert_eq!(
+        backend.extend_session(&tokens, &kept.id).await.status(),
+        StatusCode::OK
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        backend.extend_session(&tokens, &kept.id).await.status(),
+        StatusCode::OK
+    );
+
+    let response = backend.extend_session(&tokens, &lapsed.id).await;
+    assert_eq!(
+        error_of(response, StatusCode::NOT_FOUND).await.code,
+        "not_found"
+    );
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let response = backend.extend_session(&tokens, &kept.id).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = backend.delete_session(&tokens, &kept.id).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_unknown_profile_is_not_found() {
+    let (_fx, backend) = published_backend(Duration::from_secs(300)).await;
+    let (tokens, _) = backend.login("Steve").await;
+    for id in ["nope", "../alpha", ""] {
+        let response = backend.create_session(&tokens, id).await;
+        let error = error_of(response, StatusCode::NOT_FOUND).await;
+        assert_eq!(error.code, "not_found", "{id:?}");
+    }
+    // Without a body the request is malformed.
+    let response = backend
+        .authed(Method::POST, "sessions", &tokens.access_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        error_of(response, StatusCode::BAD_REQUEST).await.code,
+        "invalid_request"
+    );
+}
+
+#[tokio::test]
+async fn a_session_of_another_account_is_not_found() {
+    let (_fx, backend) = published_backend(Duration::from_secs(300)).await;
+    let (steve, _) = backend.login("Steve").await;
+    let (alex, _) = backend.login("Alex").await;
+    let session = backend.new_session(&steve, "alpha").await;
+
+    let response = backend.extend_session(&alex, &session.id).await;
+    assert_eq!(
+        error_of(response, StatusCode::NOT_FOUND).await.code,
+        "not_found"
+    );
+    let response = backend.delete_session(&alex, &session.id).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // The owner's session is untouched.
+    let response = backend.extend_session(&steve, &session.id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sessions_need_a_token_and_the_spec_header() {
+    let (_fx, backend) = published_backend(Duration::from_secs(300)).await;
+    for (method, path) in [
+        (Method::POST, "sessions"),
+        (Method::POST, "sessions/s-1/extend"),
+        (Method::DELETE, "sessions/s-1"),
+    ] {
+        let response = backend.req(method.clone(), path).send().await.unwrap();
+        assert_eq!(
+            error_of(response, StatusCode::UNAUTHORIZED).await.code,
+            "unauthorized",
+            "{path}"
+        );
+        let response = backend
+            .client
+            .request(method, backend.url(path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            error_of(response, StatusCode::BAD_REQUEST).await.code,
+            "spec_version_mismatch",
+            "{path}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn shutdown_stops_the_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -724,4 +863,16 @@ fn the_cli_requires_memory() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--memory"));
+}
+
+#[test]
+fn the_cli_help_names_the_yggdrasil_limits() {
+    let output = Command::new(env!("CARGO_BIN_EXE_equi-publisher"))
+        .args(["serve", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("enforce-secure-profile=false"), "{help}");
+    assert!(help.contains("certificates"), "{help}");
 }

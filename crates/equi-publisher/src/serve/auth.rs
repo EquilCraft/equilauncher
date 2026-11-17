@@ -74,7 +74,7 @@ impl FromRequestParts<Arc<AppState>> for Authed {
 
 /// Bodies are parsed here, not by an extractor, so a bad one gets the
 /// launcher API error format.
-fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+pub(super) fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body)
         .map_err(|e| ApiError::invalid_request(format!("The request body is not valid: {e}.")))
 }

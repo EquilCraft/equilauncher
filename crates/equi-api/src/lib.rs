@@ -3,6 +3,7 @@
 
 mod secret;
 pub mod wire;
+pub mod yggdrasil;
 
 pub use secret::Secret;
 

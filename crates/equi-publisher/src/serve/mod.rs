@@ -1,10 +1,13 @@
 //! The in-memory demo backend behind `serve --memory`: the launcher API of
-//! `docs/openapi.yaml` over a storage directory made by `publish`. It accepts
-//! any password and keeps everything in memory; it is not for production.
+//! `docs/openapi.yaml` over a storage directory made by `publish`, with game
+//! sessions and a small Yggdrasil section (see the `yggdrasil` module). It accepts any
+//! password and keeps everything in memory; it is not for production.
 
 mod auth;
 mod profiles;
+mod sessions;
 mod state;
+mod yggdrasil;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -16,7 +19,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use equi_api::wire::{ErrorBody, code};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -35,7 +38,7 @@ pub struct ServeOptions {
     /// One more login step after the username and password.
     pub extra_step: Option<ExtraStep>,
     pub access_ttl: Duration,
-    /// Lifetime of a game session; used by the session routes.
+    /// Lifetime of a game session, also the `expires_in` of `extend`.
     pub session_ttl: Duration,
 }
 
@@ -110,6 +113,7 @@ pub async fn spawn(options: ServeOptions) -> Result<RunningServer, ServeError> {
         options.storage_dir,
         options.extra_step,
         options.access_ttl,
+        options.session_ttl,
     ));
     let app = router(state);
 
@@ -138,9 +142,33 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/account", get(auth::account))
         .route("/profiles", get(profiles::list))
+        .route("/sessions", post(sessions::create))
+        .route("/sessions/{id}/extend", post(sessions::extend))
+        .route("/sessions/{id}", delete(sessions::delete))
         .layer(middleware::from_fn(auth::require_spec_version));
+    // Called by authlib, which sends no spec header.
+    let yggdrasil_api = Router::new()
+        .route("/yggdrasil", get(yggdrasil::metadata))
+        .route("/yggdrasil/", get(yggdrasil::metadata))
+        .route(
+            "/yggdrasil/sessionserver/session/minecraft/join",
+            post(yggdrasil::join),
+        )
+        .route(
+            "/yggdrasil/sessionserver/session/minecraft/hasJoined",
+            get(yggdrasil::has_joined),
+        )
+        .route(
+            "/yggdrasil/sessionserver/session/minecraft/profile/{uuid}",
+            get(yggdrasil::profile),
+        )
+        .route(
+            "/yggdrasil/api/profiles/minecraft",
+            post(yggdrasil::profiles_by_name),
+        );
     Router::new()
         .merge(launcher_api)
+        .merge(yggdrasil_api)
         // Opened by the player in a browser, so no spec header.
         .route("/demo/external/{flow}", get(auth::confirm_external))
         .nest_service("/storage", ServeDir::new(&state.storage_dir))

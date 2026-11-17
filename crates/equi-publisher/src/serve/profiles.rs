@@ -16,7 +16,7 @@ use url::Url;
 use super::ApiError;
 use super::state::AppState;
 
-const PROJECT_NAME: &str = "equilauncher demo";
+pub(super) const PROJECT_NAME: &str = "equilauncher demo";
 
 /// The profiles that have a `current.json`, sorted by id.
 async fn published_profiles(storage_dir: &Path) -> io::Result<Vec<ProfileId>> {
@@ -50,6 +50,15 @@ fn ref_path(storage_dir: &Path, id: &ProfileId) -> std::path::PathBuf {
         .join("profiles")
         .join(id.as_str())
         .join("current.json")
+}
+
+/// Whether the profile has a `current.json`.
+pub(super) async fn is_published(storage_dir: &Path, id: &ProfileId) -> io::Result<bool> {
+    match tokio::fs::metadata(ref_path(storage_dir, id)).await {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The key of the first readable `profiles/*/current.json`.

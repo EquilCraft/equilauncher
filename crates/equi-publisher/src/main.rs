@@ -49,6 +49,10 @@ enum Command {
         mojang_resources: Option<String>,
     },
     /// Runs the in-memory demo backend over a published storage directory.
+    ///
+    /// It serves game sessions and a Yggdrasil section for authlib-injector,
+    /// without textures or the certificates endpoint (no RSA support). A
+    /// local Minecraft server must set `enforce-secure-profile=false`.
     Serve {
         /// Required: the demo backend accepts any password and keeps its
         /// state in memory.

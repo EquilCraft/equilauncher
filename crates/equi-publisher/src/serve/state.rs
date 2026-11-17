@@ -11,11 +11,13 @@ use url::Url;
 use uuid::Uuid;
 
 use super::ExtraStep;
+use super::sessions::Sessions;
 
 pub(crate) struct AppState {
     pub base_url: Url,
     pub storage_dir: PathBuf,
     pub extra_step: Option<ExtraStep>,
+    pub sessions: Sessions,
     access_ttl: Duration,
     inner: Mutex<Inner>,
 }
@@ -63,11 +65,13 @@ impl AppState {
         storage_dir: PathBuf,
         extra_step: Option<ExtraStep>,
         access_ttl: Duration,
+        session_ttl: Duration,
     ) -> Self {
         Self {
             base_url,
             storage_dir,
             extra_step,
+            sessions: Sessions::new(session_ttl),
             access_ttl,
             inner: Mutex::default(),
         }
@@ -181,6 +185,23 @@ impl AppState {
         Some(inner.account(&username))
     }
 
+    /// A user that has logged in, by exact username.
+    pub fn user_by_name(&self, username: &str) -> Option<Account> {
+        let mut inner = self.lock();
+        let known = inner.users.contains_key(username);
+        known.then(|| inner.account(username))
+    }
+
+    /// A user that has logged in, by UUID.
+    pub fn user_by_uuid(&self, uuid: Uuid) -> Option<Account> {
+        let mut inner = self.lock();
+        let username = inner
+            .users
+            .iter()
+            .find_map(|(name, known)| (*known == uuid).then(|| name.clone()))?;
+        Some(inner.account(&username))
+    }
+
     /// Kills the access token and the refresh token, and every access token
     /// issued under that refresh token. A refresh token of another account is
     /// left alone.
@@ -236,6 +257,6 @@ fn require_field(values: &BTreeMap<String, String>, id: &'static str) -> Result<
 }
 
 /// 256 random bits, as hex.
-fn random_hex() -> String {
+pub(super) fn random_hex() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }

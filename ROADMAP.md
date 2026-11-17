@@ -19,8 +19,9 @@ Ordered steps from an empty repository to the first complete release.
 | M0 Workspace foundation | implemented, CI pending |
 | M1 Formats and spec draft | implemented, CI pending |
 | M2 Publisher: `publish` and `keygen` | implemented, CI pending |
-| M3 Demo backend: `serve --memory` | next |
-| M4 – M11 | not started |
+| M3 Demo backend: `serve --memory` | implemented, CI pending |
+| M4 Launcher core (headless) | next |
+| M5 – M11 | not started |
 
 ---
 
