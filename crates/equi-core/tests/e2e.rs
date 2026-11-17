@@ -413,24 +413,103 @@ async fn a_second_play_in_one_instance_is_refused() {
     assert!(play.await.unwrap().unwrap().exit.session_ok);
 }
 
+/// Every file under `dir` as relative path and content.
+fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(dir) {
+        let entry = entry.unwrap();
+        if entry.file_type().is_file() {
+            let rel = entry.path().strip_prefix(dir).unwrap();
+            out.insert(
+                rel.to_string_lossy().into_owned(),
+                fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    out
+}
+
+/// The only alt copy directory under `alts/`.
+fn alt_dir(env: &Env) -> Option<PathBuf> {
+    let alts = env.data.path().join("alts");
+    let mut dirs: Vec<_> = fs::read_dir(alts)
+        .ok()?
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    assert!(dirs.len() <= 1, "{dirs:?}");
+    dirs.pop()
+}
+
 #[tokio::test]
-async fn another_instance_cannot_run_the_same_profile() {
+async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     let env = Env::new().await;
     let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
     let profile = env.profile(&steve).await;
     env.set_wait_mode();
 
     let first = Arc::new(env.instance());
     let play = spawn_play(&first, &steve, &profile);
     wait_for(&env.game_dir().join("started")).await;
+    let real_before = snapshot(&env.game_dir());
 
-    let second = env.instance();
-    let err = second
-        .play(&steve, request(&profile), events())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, InstanceError::ProfileRunning), "{err:?}");
+    let second = Arc::new(env.instance());
+    let alt_play = spawn_play(&second, &alex, &profile);
+    // The copy starts with the real args.txt (Steve); wait for Alex's.
+    let args_in_alt = || {
+        alt_dir(&env)
+            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
+            .unwrap_or_default()
+    };
+    for _ in 0..500 {
+        if args_in_alt().lines().any(|l| l == "Alex") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        args_in_alt().lines().any(|l| l == "Alex"),
+        "{}",
+        args_in_alt()
+    );
+    let alt = alt_dir(&env).unwrap();
+    assert!(
+        alt.join("config")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "config is linked"
+    );
+    // The real game still runs for Steve.
+    assert!(
+        fs::read_to_string(env.game_dir().join("args.txt"))
+            .unwrap()
+            .lines()
+            .any(|l| l == "Steve")
+    );
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(outcome.exit.session_ok);
+    assert!(outcome.alt_warnings.is_empty());
+
+    assert!(!alt.exists(), "the copy is deleted after the game");
+    assert_eq!(alt_dir(&env), None);
+    assert!(
+        !env.data
+            .path()
+            .join("alts")
+            .read_dir()
+            .unwrap()
+            .any(|_| true)
+    );
+    assert_eq!(snapshot(&env.game_dir()), real_before);
 
     fs::write(env.game_dir().join("stop"), b"").unwrap();
-    assert!(play.await.unwrap().unwrap().exit.session_ok);
+    let first_outcome = play.await.unwrap().unwrap();
+    assert!(first_outcome.alt_warnings.is_empty());
+    assert!(first_outcome.exit.session_ok);
 }

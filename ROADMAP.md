@@ -20,8 +20,9 @@ Ordered steps from an empty repository to the first complete release.
 | M1 Formats and spec draft | implemented, CI pending |
 | M2 Publisher: `publish` and `keygen` | implemented, CI pending |
 | M3 Demo backend: `serve --memory` | implemented, CI pending |
-| M4 Launcher core (headless) | next |
-| M5 – M11 | not started |
+| M4 Launcher core (headless) | implemented; CI and real-client run pending |
+| M5 GUI design (with the author) | next |
+| M6 – M11 | not started |
 
 ---
 

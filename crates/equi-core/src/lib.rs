@@ -1,6 +1,7 @@
 //! The headless core of equilauncher: accounts, sync, verify and launch.
 
 pub mod accounts;
+pub mod alt;
 pub mod assets;
 mod atomic;
 pub mod config;

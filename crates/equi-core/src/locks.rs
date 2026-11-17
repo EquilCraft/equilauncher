@@ -67,16 +67,24 @@ pub async fn lock_sync(layout: &Layout, profile: &ProfileId) -> Result<FileLock,
     lock_async(layout.locks().join(format!("{profile}.sync.lock"))).await
 }
 
-/// Takes the run lock of a profile (`<id>.run.lock`) if nobody holds it.
-/// Held for as long as the game of that profile runs.
-pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileLock>, LockError> {
-    let path = layout.locks().join(format!("{profile}.run.lock"));
-    let file = open(&path)?;
+/// Takes the exclusive lock on the file `path` (created if missing) if nobody
+/// holds it.
+pub(crate) fn try_lock_path(path: &Path) -> Result<Option<FileLock>, LockError> {
+    let file = open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(FileLock { _file: file })),
         Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(source)) => Err(LockError::Io { path, source }),
+        Err(TryLockError::Error(source)) => Err(LockError::Io {
+            path: path.to_owned(),
+            source,
+        }),
     }
+}
+
+/// Takes the run lock of a profile (`<id>.run.lock`) if nobody holds it.
+/// Held for as long as the game of that profile runs.
+pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileLock>, LockError> {
+    try_lock_path(&layout.locks().join(format!("{profile}.run.lock")))
 }
 
 /// Waits for the exclusive lock `<name>.lock`, for resources shared by all

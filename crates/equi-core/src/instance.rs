@@ -2,16 +2,19 @@
 //! Play. It fetches and verifies the manifest, syncs the profile and its
 //! assets, starts a game session and runs the game.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use equi_api::client::{ApiClient, ClientError};
 use equi_api::wire::ProfileInfo;
+use equi_format::manifest::Manifest;
 use equi_format::paths::{PathError, ProfileId};
 use equi_format::platform::Platform;
 use tokio::sync::{mpsc, watch};
 
 use crate::accounts::{AccountsError, ActiveAccount};
-use crate::assets::sync_assets;
+use crate::alt::{self, AltError, AltWarning};
+use crate::assets::{AssetsInfo, sync_assets};
 use crate::config::CoreConfig;
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
@@ -25,9 +28,6 @@ use crate::verify::{TamperGuard, VerifyCache, VerifyError, watch_set};
 pub enum InstanceError {
     #[error("a game is already running in this launcher")]
     AlreadyRunning,
-    /// Another launcher instance runs this profile.
-    #[error("the profile is already running in another launcher instance")]
-    ProfileRunning,
     #[error("invalid profile id: {0}")]
     ProfileId(#[from] PathError),
     /// A backend error; its message is for the player.
@@ -43,6 +43,8 @@ pub enum InstanceError {
     Verify(#[from] VerifyError),
     #[error(transparent)]
     Lock(#[from] LockError),
+    #[error(transparent)]
+    Alt(#[from] AltError),
     #[error(transparent)]
     Launch(#[from] LaunchError),
     #[error(transparent)]
@@ -69,6 +71,8 @@ pub struct PlayEvents {
 pub struct PlayOutcome {
     pub exit: GameExit,
     pub sync: SyncReport,
+    /// Problems with the alt copy; empty when the game ran in the real client.
+    pub alt_warnings: Vec<AltWarning>,
 }
 
 /// Marks the instance as running a game for as long as it lives.
@@ -105,6 +109,8 @@ impl Instance {
         layout: Layout,
         platform: Platform,
     ) -> Result<Self, InstanceError> {
+        // Copies of games that ended without cleaning up, e.g. after a crash.
+        alt::cleanup_leftovers(&layout)?;
         let api = ApiClient::new(config.backend_url.clone())?;
         Ok(Self {
             config,
@@ -178,9 +184,52 @@ impl Instance {
         let watch = watch_set(&self.layout, &manifest, self.platform, &game_dir);
         self.cache
             .mark_verified(&id, &manifest_hash, &selection, &watch)?;
-        let _run_lock = try_lock_run(&self.layout, &id)?.ok_or(InstanceError::ProfileRunning)?;
+        // Nobody holds the run lock: play in the real client. Otherwise the
+        // profile already runs and this account gets an alt copy, made while
+        // the sync lock still keeps the real client from changing.
+        let run_lock = try_lock_run(&self.layout, &id)?;
+        let alt = match run_lock {
+            Some(_) => None,
+            None => Some(alt::create(&self.layout, &id, &game_dir, &manifest.linked)?),
+        };
         drop(sync_lock);
 
+        let (dir, warnings) = match &alt {
+            Some(copy) => (copy.dir.clone(), copy.warnings.clone()),
+            None => (game_dir, Vec::new()),
+        };
+        let result = self
+            .launch(account, &req, &manifest, assets, &dir, events.output)
+            .await;
+        if let Some(copy) = alt
+            && let Err(error) = copy.remove()
+        {
+            tracing::warn!("removing the alt copy failed: {error}");
+        }
+        drop(run_lock);
+        let exit = result?;
+        if exit.tampered.is_some() {
+            self.cache.invalidate(&id);
+        }
+        Ok(PlayOutcome {
+            exit,
+            sync,
+            alt_warnings: warnings,
+        })
+    }
+
+    /// Starts the game session and the game in `game_dir` and waits for the
+    /// game to end.
+    async fn launch(
+        &self,
+        account: &ActiveAccount,
+        req: &PlayRequest,
+        manifest: &Manifest,
+        assets: Option<AssetsInfo>,
+        game_dir: &Path,
+        output: Option<mpsc::Sender<GameOutputLine>>,
+    ) -> Result<GameExit, InstanceError> {
+        let watch = watch_set(&self.layout, manifest, self.platform, game_dir);
         let guard = TamperGuard::start(&watch)?;
         let session = account
             .authorized(|token| {
@@ -197,7 +246,7 @@ impl Instance {
         };
         let ctx = LaunchContext {
             platform: self.platform,
-            game_dir,
+            game_dir: game_dir.to_owned(),
             java_root: self.layout.java_root(),
             assets,
             username: account.info().username.clone(),
@@ -223,11 +272,6 @@ impl Instance {
                 return Err(error.into());
             }
         };
-
-        let exit = game::run(&spec, guard, keeper, events.output).await?;
-        if exit.tampered.is_some() {
-            self.cache.invalidate(&id);
-        }
-        Ok(PlayOutcome { exit, sync })
+        Ok(game::run(&spec, guard, keeper, output).await?)
     }
 }
