@@ -28,8 +28,9 @@ pub struct Artifact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseManifest {
     pub format: u32,
-    /// The project's own build id, assigned by its CI.
-    pub build: String,
+    /// The project's build number, assigned by its CI; the launcher compares it
+    /// with `Meta.launcher.required_build`.
+    pub build: i64,
     /// Rollback protection: strictly increasing per published release.
     pub sequence: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -37,7 +38,7 @@ pub struct ReleaseManifest {
 }
 
 impl ReleaseManifest {
-    pub fn new(build: String, sequence: u64, artifacts: Vec<Artifact>) -> Self {
+    pub fn new(build: i64, sequence: u64, artifacts: Vec<Artifact>) -> Self {
         Self {
             format: FORMAT_VERSION,
             build,

@@ -784,7 +784,9 @@ components:
             required_build:
               type: integer
               format: int64
-              description: The build id of the launcher the project requires.
+              description: >-
+                The `build` integer of the release manifest that `release_url`
+                points to.
             release_url:
               type: string
               format: uri

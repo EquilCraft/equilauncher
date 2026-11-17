@@ -179,7 +179,7 @@ fn sample_release() -> ReleaseManifest {
         size: data.len() as u64,
     };
     ReleaseManifest::new(
-        "build-42".into(),
+        42,
         3,
         vec![
             artifact(
@@ -613,9 +613,15 @@ fn release_rejects_format_2() {
 
 #[test]
 fn release_rejects_unknown_artifact_kind() {
-    let json = r#"{"format":1,"build":"b","sequence":1,"artifacts":[
+    let json = r#"{"format":1,"build":7,"sequence":1,"artifacts":[
         {"kind":"updater","os":"linux","arch":"x86_64","file_name":"f",
          "hash":"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262","size":0}]}"#;
+    assert!(ReleaseManifest::from_json(json.as_bytes()).is_err());
+}
+
+#[test]
+fn release_rejects_a_string_build() {
+    let json = r#"{"format":1,"build":"42","sequence":1}"#;
     assert!(ReleaseManifest::from_json(json.as_bytes()).is_err());
 }
 
