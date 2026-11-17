@@ -2,3 +2,10 @@
 /docs/superpowers/
 /prestarter/target
 Cargo.lock
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

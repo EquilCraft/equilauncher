@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "equilauncher",
+  "project_id": "ed5946e2-4aaf-4c1a-945b-fa0a5aea6e0e"
+}
