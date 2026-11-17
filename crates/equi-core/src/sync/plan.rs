@@ -80,13 +80,19 @@ pub(super) fn extra_roots(
     roots
 }
 
-/// Deletes the extras, then finds the files that must be downloaded.
+/// Deletes the extras, then finds the files that must be downloaded. The
+/// `keep` paths are never deleted as extras.
 pub(super) fn prepare(
     expected: &[Expected],
     roots: &[(PathBuf, PathBuf)],
+    keep: &[PathBuf],
     mode: VerifyMode,
 ) -> Result<Prepared, SyncError> {
-    let keep: HashSet<&Path> = expected.iter().map(|e| e.dest.as_path()).collect();
+    let keep: HashSet<&Path> = expected
+        .iter()
+        .map(|e| e.dest.as_path())
+        .chain(keep.iter().map(PathBuf::as_path))
+        .collect();
     let deleted = delete_extras(roots, &keep)?;
     let checked = expected
         .par_iter()

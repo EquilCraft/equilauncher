@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST};
-use axum::http::{Method, Response};
+use axum::http::{Method, Response, StatusCode, Uri};
 use equi_api::client::{ApiClient, ClientError};
 use equi_api::wire::{ProfileInfo, StepKind};
 use equi_core::accounts::{Accounts, ActiveAccount, LoginProgress, MemoryStore};
@@ -28,10 +28,10 @@ use equi_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, Play
 use equi_core::sync::{ModSelection, SyncReport};
 use equi_format::platform::Platform;
 use equi_format::sign::SecretKey;
-use equi_publisher::publish::{PublishOptions, publish};
+use equi_publisher::publish::{MojangUrls, PublishOptions, publish};
 use equi_publisher::serve::RunningServer;
 use equi_publisher::storage::open_store;
-use support::{FixtureRepo, publish_fixture, start_backend};
+use support::{FixtureRepo, signing_key, start_backend};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -146,11 +146,100 @@ async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Resp
     response.body(Body::from(bytes)).unwrap()
 }
 
+async fn publish_options(
+    repo: &FixtureRepo,
+    key: &SecretKey,
+    mojang: Option<&MojangUrls>,
+    storage: &TempDir,
+) {
+    let store = open_store(storage.path().to_str().unwrap()).unwrap();
+    let mut options = PublishOptions::new(repo.root.clone(), key.clone());
+    if let Some(mojang) = mojang {
+        options.mojang = mojang.clone();
+    }
+    publish(store, &options).await.unwrap();
+}
+
+/// A local stand-in for Mojang: the version manifest `1.8` with the asset
+/// index `5` and the objects, which map to resources.
+async fn fake_mojang() -> MojangUrls {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let url = |path: &str| base.join(path).unwrap().to_string();
+    let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
+    routes.insert(
+        "/manifest.json".into(),
+        format!(
+            r#"{{"versions":[{{"id":"1.8","type":"release","url":"{}"}}]}}"#,
+            url("v/1.8.json")
+        )
+        .into_bytes(),
+    );
+    routes.insert(
+        "/v/1.8.json".into(),
+        format!(
+            r#"{{"assetIndex":{{"id":"5","url":"{}"}}}}"#,
+            url("indexes/5.json")
+        )
+        .into_bytes(),
+    );
+    let mut objects = Vec::new();
+    for (name, sha1, content) in MOJANG_ASSETS {
+        objects.push(format!(
+            r#""{name}":{{"hash":"{sha1}","size":{}}}"#,
+            content.len()
+        ));
+        routes.insert(
+            format!("/res/{}/{sha1}", &sha1[..2]),
+            content.as_bytes().to_vec(),
+        );
+    }
+    routes.insert(
+        "/indexes/5.json".into(),
+        format!(
+            r#"{{"map_to_resources":true,"objects":{{{}}}}}"#,
+            objects.join(",")
+        )
+        .into_bytes(),
+    );
+    let routes = Arc::new(routes);
+    let app = Router::new()
+        .fallback(
+            |State(routes): State<Arc<HashMap<String, Vec<u8>>>>, uri: Uri| async move {
+                match routes.get(uri.path()) {
+                    Some(body) => (StatusCode::OK, body.clone()),
+                    None => (StatusCode::NOT_FOUND, Vec::new()),
+                }
+            },
+        )
+        .with_state(routes);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    MojangUrls {
+        version_manifest: base.join("manifest.json").unwrap(),
+        resources: base.join("res/").unwrap(),
+    }
+}
+
+/// Name, fake sha1 and content of the assets of the fake Mojang.
+const MOJANG_ASSETS: [(&str, &str, &str); 2] = [
+    (
+        "icons/icon.png",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "icon bytes",
+    ),
+    (
+        "minecraft/lang/en_US.lang",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "lang bytes",
+    ),
+];
+
 struct Env {
     // Kept alive for the server's storage and the player's data directory.
     storage: TempDir,
     repo: FixtureRepo,
     key: SecretKey,
+    mojang: Option<MojangUrls>,
     data: TempDir,
     server: RunningServer,
     proxy: Proxy,
@@ -165,11 +254,20 @@ impl Env {
     }
 
     async fn with_profile(profile: &str) -> Self {
+        Self::with_mojang(profile, None).await
+    }
+
+    /// `mojang` is where every publish of this env fetches the assets from;
+    /// without it the default URLs are used, which a profile without an
+    /// `asset_index` never contacts.
+    async fn with_mojang(profile: &str, mojang: Option<MojangUrls>) -> Self {
         let repo = FixtureRepo::new();
         repo.write("main/profile.toml", profile.as_bytes());
         repo.write("runtimes/java17/bin/java", STUB_JAVA.as_bytes());
         repo.set_mode("runtimes/java17/bin/java", 0o755);
-        let (storage, key) = publish_fixture(&repo).await;
+        let storage = tempfile::tempdir().unwrap();
+        let key = signing_key();
+        publish_options(&repo, &key, mojang.as_ref(), &storage).await;
         // Sessions live 3 s, so they are extended every second.
         let (server, api) = start_backend(&storage, |o| {
             o.session_ttl = Duration::from_secs(3);
@@ -188,6 +286,7 @@ impl Env {
             storage,
             repo,
             key,
+            mojang,
             data,
             server,
             proxy,
@@ -199,13 +298,7 @@ impl Env {
 
     /// Publishes the repo again, e.g. after a file of it changed.
     async fn republish(&self) {
-        let store = open_store(self.storage.path().to_str().unwrap()).unwrap();
-        publish(
-            store,
-            &PublishOptions::new(self.repo.root.clone(), self.key.clone()),
-        )
-        .await
-        .unwrap();
+        publish_options(&self.repo, &self.key, self.mojang.as_ref(), &self.storage).await;
     }
 
     fn instance(&self) -> Instance {
@@ -636,4 +729,45 @@ async fn the_working_dir_is_created_before_the_game_starts() {
     assert_eq!(outcome.exit.code, Some(0));
     // The stub records its arguments in its working directory.
     assert!(env.game_dir().join("run/args.txt").is_file());
+}
+
+#[tokio::test]
+async fn strict_resources_keep_the_map_to_resources_copies() {
+    let profile_toml = PROFILE.replace(
+        "strict = [\"libraries\", \"mods\"]",
+        "strict = [\"libraries\", \"mods\", \"resources\"]\nasset_index = \"5\"",
+    );
+    let env = Env::with_mojang(&profile_toml, Some(fake_mojang().await)).await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = env.instance();
+    let resources = env.game_dir().join("resources");
+    let check_copies = || {
+        for (name, _, content) in MOJANG_ASSETS {
+            assert_eq!(
+                fs::read(resources.join(name)).unwrap(),
+                content.as_bytes(),
+                "{name}"
+            );
+        }
+    };
+
+    let first = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(first.exit.code, Some(0));
+    assert_eq!(first.sync.deleted, 0);
+    check_copies();
+
+    let stray = resources.join("stray.txt");
+    fs::write(&stray, b"stray").unwrap();
+    let second = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(second.exit.code, Some(0));
+    assert_eq!(second.sync.deleted, 1);
+    assert!(!stray.exists());
+    check_copies();
 }

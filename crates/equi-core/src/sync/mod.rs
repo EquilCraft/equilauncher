@@ -83,26 +83,37 @@ pub struct SyncReport {
     pub deleted: usize,
 }
 
-/// Brings the client directory and the Java runtime to `manifest`. Holds the
-/// shared `java` lock for the call; the caller holds the profile sync lock.
+/// What [`sync_profile`] brings the client to.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncRequest<'a> {
+    pub manifest: &'a Manifest,
+    pub platform: Platform,
+    pub selection: &'a ModSelection,
+    pub mode: VerifyMode,
+    /// Files the strict cleanup must leave, though the manifest does not list
+    /// them (the `map_to_resources` copies).
+    pub keep: &'a [PathBuf],
+}
+
+/// Brings the client directory and the Java runtime to `req.manifest`. Holds
+/// the shared `java` lock for the call; the caller holds the profile sync lock.
 pub async fn sync_profile(
     dl: &Downloader,
     layout: &Layout,
-    manifest: &Manifest,
-    platform: Platform,
-    selection: &ModSelection,
-    mode: VerifyMode,
+    req: &SyncRequest<'_>,
     progress: &watch::Sender<Progress>,
 ) -> Result<SyncReport, SyncError> {
     let _java_lock = lock_named(layout, "java").await?;
-    let expected = plan::expected(manifest, layout, platform, selection);
-    let roots = plan::extra_roots(manifest, layout, platform);
-    let prepared = tokio::task::spawn_blocking(move || plan::prepare(&expected, &roots, mode))
-        .await
-        .map_err(|e| SyncError::Io {
-            path: layout.root().to_owned(),
-            source: io::Error::other(e),
-        })??;
+    let expected = plan::expected(req.manifest, layout, req.platform, req.selection);
+    let roots = plan::extra_roots(req.manifest, layout, req.platform);
+    let (mode, keep) = (req.mode, req.keep.to_vec());
+    let prepared =
+        tokio::task::spawn_blocking(move || plan::prepare(&expected, &roots, &keep, mode))
+            .await
+            .map_err(|e| SyncError::Io {
+                path: layout.root().to_owned(),
+                source: io::Error::other(e),
+            })??;
     let downloaded = prepared.items.len();
     dl.download_all(prepared.items, progress).await?;
     Ok(SyncReport {

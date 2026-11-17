@@ -10,7 +10,7 @@ use std::time::Duration;
 use equi_core::data_dir::Layout;
 use equi_core::download::{Downloader, Progress};
 use equi_core::sync::{
-    ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, sync_profile,
+    ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
 };
 use equi_format::manifest::Manifest;
 use equi_format::paths::ProfileId;
@@ -120,18 +120,26 @@ impl Env {
     }
 
     async fn sync(&self, selection: &ModSelection, mode: VerifyMode) -> SyncReport {
+        self.sync_keeping(selection, mode, &[]).await
+    }
+
+    async fn sync_keeping(
+        &self,
+        selection: &ModSelection,
+        mode: VerifyMode,
+        keep: &[PathBuf],
+    ) -> SyncReport {
         let (tx, _rx) = watch::channel(Progress::default());
-        sync_profile(
-            &self.dl,
-            &self.layout,
-            &self.manifest,
-            LINUX,
+        let request = SyncRequest {
+            manifest: &self.manifest,
+            platform: LINUX,
             selection,
             mode,
-            &tx,
-        )
-        .await
-        .unwrap()
+            keep,
+        };
+        sync_profile(&self.dl, &self.layout, &request, &tx)
+            .await
+            .unwrap()
     }
 
     async fn full(&self) -> SyncReport {
@@ -270,6 +278,25 @@ async fn extras_go_only_inside_strict_paths() {
     assert!(env.client("config/user.cfg").exists());
     // The part of an expected file is not an extra.
     assert!(part.exists());
+}
+
+#[tokio::test]
+async fn kept_files_survive_in_a_strict_dir_and_other_extras_go() {
+    let env = Env::new().await;
+    env.full().await;
+    let kept = env.client("mods/kept.jar");
+    write(&kept, b"kept");
+    write(&env.client("mods/extra_mod.jar"), b"x");
+    let report = env
+        .sync_keeping(
+            &ModSelection::defaults(&env.manifest),
+            VerifyMode::Full,
+            std::slice::from_ref(&kept),
+        )
+        .await;
+    assert_eq!(report.deleted, 1);
+    assert_eq!(fs::read(&kept).unwrap(), b"kept");
+    assert!(!env.client("mods/extra_mod.jar").exists());
 }
 
 #[tokio::test]

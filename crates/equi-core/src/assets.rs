@@ -35,6 +35,15 @@ pub struct AssetsInfo {
     pub game_assets: PathBuf,
 }
 
+/// The result of [`sync_assets`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedAssets {
+    pub info: AssetsInfo,
+    /// The `map_to_resources` copies in `<game_dir>/resources`, one per valid
+    /// index name; empty without that flag. A strict `resources` must keep them.
+    pub resource_copies: Vec<PathBuf>,
+}
+
 /// Brings the shared assets directory to the asset list `assets` refers to and
 /// lays out the copies the index flags ask for. Holds the shared `assets` lock
 /// for the call.
@@ -44,7 +53,7 @@ pub async fn sync_assets(
     assets: &AssetsRef,
     game_dir: &Path,
     progress: &watch::Sender<Progress>,
-) -> Result<AssetsInfo, SyncError> {
+) -> Result<SyncedAssets, SyncError> {
     let _lock = lock_named(layout, "assets").await?;
     let id = &assets.index_id;
     check_index_id(id)?;
@@ -78,15 +87,22 @@ pub async fn sync_assets(
     if to_resources {
         targets.push(resources_dir.clone());
     }
-    if !targets.is_empty() {
+    let resource_copies = if targets.is_empty() {
+        Vec::new()
+    } else {
+        let resources = resources_dir.clone();
         blocking(&assets_dir, move || {
+            let mut resource_copies = Vec::new();
             for target in &targets {
-                copy_names(&index, &objects_dir, target)?;
+                let covered = copy_names(&index, &objects_dir, target)?;
+                if *target == resources {
+                    resource_copies = covered;
+                }
             }
-            Ok::<_, SyncError>(())
+            Ok::<_, SyncError>(resource_copies)
         })
-        .await??;
-    }
+        .await??
+    };
 
     let game_assets = if is_virtual {
         virtual_dir
@@ -95,10 +111,13 @@ pub async fn sync_assets(
     } else {
         assets_dir.clone()
     };
-    Ok(AssetsInfo {
-        index_id: id.clone(),
-        assets_dir,
-        game_assets,
+    Ok(SyncedAssets {
+        info: AssetsInfo {
+            index_id: id.clone(),
+            assets_dir,
+            game_assets,
+        },
+        resource_copies,
     })
 }
 
@@ -214,14 +233,21 @@ fn plan(
     Ok(items)
 }
 
-/// Copies the objects that are missing under their names into `target`.
-fn copy_names(index: &MojangIndex, objects: &Path, target: &Path) -> Result<(), SyncError> {
+/// Copies the objects that are missing under their names into `target` and
+/// returns the paths of all the copies there, old and new.
+fn copy_names(
+    index: &MojangIndex,
+    objects: &Path,
+    target: &Path,
+) -> Result<Vec<PathBuf>, SyncError> {
+    let mut covered = Vec::new();
     for (name, object) in &index.objects {
         let Ok(rel) = RelPath::new(name.as_str()) else {
             tracing::warn!(name, "skipping an asset with an invalid name");
             continue;
         };
         let dest = rel.to_path(target);
+        covered.push(dest.clone());
         if dest.is_file() {
             continue;
         }
@@ -240,5 +266,5 @@ fn copy_names(index: &MojangIndex, objects: &Path, target: &Path) -> Result<(), 
         reflink_copy::reflink_or_copy(&src, &tmp).map_err(io_at(&src))?;
         fs::rename(&tmp, &dest).map_err(io_at(&dest))?;
     }
-    Ok(())
+    Ok(covered)
 }

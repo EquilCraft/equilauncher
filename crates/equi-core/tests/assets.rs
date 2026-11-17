@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use equi_core::assets::{AssetsInfo, sync_assets};
+use equi_core::assets::{SyncedAssets, sync_assets};
 use equi_core::data_dir::Layout;
 use equi_core::download::{Downloader, Progress};
 use equi_core::sync::SyncError;
@@ -130,7 +130,7 @@ impl Env {
         &self,
         assets_ref: &AssetsRef,
         game_dir: &Path,
-    ) -> (Result<AssetsInfo, SyncError>, Progress) {
+    ) -> (Result<SyncedAssets, SyncError>, Progress) {
         let (tx, rx) = watch::channel(Progress::default());
         let result = sync_assets(&self.dl, &self.layout, assets_ref, game_dir, &tx).await;
         let progress = *rx.borrow();
@@ -160,7 +160,7 @@ async fn installs_objects_and_the_index() {
     let assets = assets();
     let (env, assets_ref) = Env::new(&assets, "", &[]).await;
     let (result, progress) = env.sync(&assets_ref, &env.game_dir()).await;
-    let info = result.unwrap();
+    let info = result.unwrap().info;
 
     assert_eq!(info.index_id, INDEX_ID);
     assert_eq!(info.assets_dir, env.assets_dir());
@@ -211,7 +211,7 @@ async fn missing_objects_are_restored() {
 async fn virtual_index_copies_names_under_virtual() {
     let assets = assets();
     let (env, assets_ref) = Env::new(&assets, r#""virtual": true,"#, &[]).await;
-    let info = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    let info = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap().info;
 
     let virt = env.assets_dir().join("virtual").join(INDEX_ID);
     assert_eq!(info.game_assets, virt);
@@ -241,16 +241,69 @@ async fn virtual_index_copies_names_under_virtual() {
 async fn map_to_resources_copies_names_into_the_game_dir() {
     let assets = assets();
     let (env, assets_ref) = Env::new(&assets, r#""map_to_resources": true,"#, &[]).await;
-    let info = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    let synced = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    let info = synced.info;
 
     let resources = env.game_dir().join("resources");
     assert_eq!(info.game_assets, resources);
+    let mut copies = synced.resource_copies;
+    copies.sort();
+    assert_eq!(
+        copies,
+        [
+            resources.join("icons/icon.png"),
+            resources.join("minecraft/lang/en_GB.lang"),
+            resources.join("minecraft/lang/en_US.lang"),
+        ]
+    );
     assert_eq!(fs::read(resources.join("icons/icon.png")).unwrap(), b"icon");
     assert_eq!(
         fs::read(resources.join("minecraft/lang/en_US.lang")).unwrap(),
         b"lang"
     );
     assert!(!env.assets_dir().join("virtual").exists());
+}
+
+#[tokio::test]
+async fn resource_copies_are_listed_again_when_they_exist() {
+    let assets = assets();
+    let (env, assets_ref) = Env::new(&assets, r#""map_to_resources": true,"#, &[]).await;
+    let first = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    let second = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    assert_eq!(first.resource_copies.len(), 3);
+    assert_eq!(second.resource_copies, first.resource_copies);
+}
+
+#[tokio::test]
+async fn only_map_to_resources_lists_copies() {
+    let assets = assets();
+    let (env, assets_ref) = Env::new(&assets, r#""virtual": true,"#, &[]).await;
+    let synced = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    assert!(synced.resource_copies.is_empty());
+
+    let (env, assets_ref) = Env::new(&assets, "", &[]).await;
+    let synced = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    assert!(synced.resource_copies.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_names_are_not_listed_as_copies() {
+    let mut assets = assets();
+    assets.push(Asset {
+        name: "../escape.txt",
+        sha1: format!("{:040x}", 0xcc03),
+        content: b"escape",
+    });
+    let (env, assets_ref) = Env::new(&assets, r#""map_to_resources": true,"#, &[]).await;
+    let synced = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    assert_eq!(synced.resource_copies.len(), 3);
+    let resources = env.game_dir().join("resources");
+    assert!(
+        synced
+            .resource_copies
+            .iter()
+            .all(|p| p.starts_with(&resources))
+    );
 }
 
 #[tokio::test]
@@ -298,13 +351,13 @@ async fn object_missing_from_the_list_is_an_error() {
 async fn two_profiles_share_one_assets_dir() {
     let assets = assets();
     let (env, assets_ref) = Env::new(&assets, "", &[]).await;
-    let first = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap();
+    let first = env.sync(&assets_ref, &env.game_dir()).await.0.unwrap().info;
 
     env.remove_from_storage(b"icon");
     env.remove_from_storage(b"lang");
     let other = env.data.path().join("clients").join("other");
     let (result, progress) = env.sync(&assets_ref, &other).await;
-    let second = result.unwrap();
+    let second = result.unwrap().info;
     assert_eq!(first.assets_dir, second.assets_dir);
     assert_eq!(progress.total_bytes, 0);
 }

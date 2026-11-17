@@ -22,7 +22,9 @@ use crate::download::{DownloadError, Downloader, Progress};
 use crate::game::{self, GameError, GameExit, GameOutputLine, SessionKeeper};
 use crate::launch::{LaunchContext, LaunchError, build_command};
 use crate::locks::{LockError, lock_sync, try_lock_run};
-use crate::sync::{ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, sync_profile};
+use crate::sync::{
+    ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
+};
 use crate::verify::{TamperGuard, VerifyCache, VerifyError, watch_set};
 
 #[derive(Debug, thiserror::Error)]
@@ -242,23 +244,27 @@ impl Instance {
         // Until the sync has finished nobody may rely on the files.
         self.cache.invalidate(job.id);
         // Assets first: the strict files must not wait for them between
-        // being verified and being watched.
+        // being verified and being watched. Its `resources` copies are kept by
+        // the strict cleanup below.
         let assets = match &job.manifest.assets {
             Some(refs) => {
                 Some(sync_assets(job.dl, &self.layout, refs, job.game_dir, job.progress).await?)
             }
             None => None,
         };
-        let sync = sync_profile(
-            job.dl,
-            &self.layout,
-            job.manifest,
-            self.platform,
-            job.selection,
+        let keep = assets
+            .as_ref()
+            .map(|a| a.resource_copies.as_slice())
+            .unwrap_or_default();
+        let request = SyncRequest {
+            manifest: job.manifest,
+            platform: self.platform,
+            selection: job.selection,
             mode,
-            job.progress,
-        )
-        .await?;
+            keep,
+        };
+        let sync = sync_profile(job.dl, &self.layout, &request, job.progress).await?;
+        let assets = assets.map(|a| a.info);
         let watch = watch_set(&self.layout, job.manifest, self.platform, job.game_dir);
         let guard = TamperGuard::start(&watch)?;
         self.cache
@@ -286,9 +292,11 @@ impl Instance {
         let warnings = copy.warnings.clone();
         let rest = async {
             let assets = match &job.manifest.assets {
-                Some(refs) => {
-                    Some(sync_assets(job.dl, &self.layout, refs, &dir, job.progress).await?)
-                }
+                Some(refs) => Some(
+                    sync_assets(job.dl, &self.layout, refs, &dir, job.progress)
+                        .await?
+                        .info,
+                ),
                 None => None,
             };
             let watch = watch_set(&self.layout, job.manifest, self.platform, &dir);
