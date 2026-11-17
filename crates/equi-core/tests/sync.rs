@@ -1,0 +1,431 @@
+// Tests unwrap on purpose: a failure is the assertion.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use equi_core::data_dir::Layout;
+use equi_core::download::{Downloader, Progress};
+use equi_core::sync::{
+    ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, sync_profile,
+};
+use equi_format::manifest::Manifest;
+use equi_format::paths::ProfileId;
+use equi_format::platform::{Arch, Os, Platform};
+use equi_format::sign::SecretKey;
+use equi_publisher::publish::{PublishOptions, publish};
+use equi_publisher::serve::RunningServer;
+use equi_publisher::storage::open_store;
+use support::{FixtureRepo, publish_fixture, signing_key, start_backend};
+use tempfile::TempDir;
+use tokio::sync::watch;
+use url::Url;
+
+const PROFILE: &str = r#"
+main_class = "net.minecraft.Main"
+classpath = ["libraries/lib.jar"]
+strict = ["libraries", "mods", "natives"]
+
+[java]
+dir = "runtimes/java17"
+executable = "bin/java"
+
+[[mod_groups]]
+id = "fun"
+name = "Fun"
+enabled = true
+files = ["mods/fun.jar"]
+
+[[mod_groups]]
+id = "extra"
+name = "Extra"
+files = ["mods/extra.jar", "config/extra.cfg"]
+
+[[platforms]]
+os = "windows"
+files = ["natives/win.dll"]
+
+[[platforms]]
+os = "linux"
+files = ["natives/linux.so"]
+"#;
+
+const LINUX: Platform = Platform {
+    os: Os::Linux,
+    arch: Arch::X86_64,
+};
+
+/// Files of the fixture that a Linux sync with the default groups downloads:
+/// lib.jar, options.txt, run.sh, linux.so, fun.jar and two Java files.
+const DEFAULT_FILES: usize = 7;
+/// Of those, the strict ones: lib.jar, linux.so, fun.jar and two Java files.
+const DEFAULT_HASHED: usize = 5;
+
+struct Env {
+    repo: FixtureRepo,
+    storage: TempDir,
+    _server: RunningServer,
+    data: TempDir,
+    layout: Layout,
+    dl: Downloader,
+    manifest_url: Url,
+    id: ProfileId,
+    manifest: Manifest,
+}
+
+impl Env {
+    async fn new() -> Self {
+        let repo = FixtureRepo::new();
+        repo.write("main/profile.toml", PROFILE.as_bytes());
+        repo.write("main/client/mods/fun.jar", b"fun");
+        repo.write("main/client/mods/extra.jar", b"extra");
+        repo.write("main/client/config/extra.cfg", b"extra=1");
+        repo.write("main/client/natives/win.dll", b"win");
+        repo.write("main/client/natives/linux.so", b"linux");
+        repo.write("other/profile.toml", PROFILE.as_bytes());
+        repo.write("other/client/mods/fun.jar", b"fun");
+        let (storage, _) = publish_fixture(&repo).await;
+        let (server, _) = start_backend(&storage, |_| {}).await;
+        let data = tempfile::tempdir().unwrap();
+        let layout = Layout::new(data.path());
+        let storage_url = server.base_url.join("storage/").unwrap();
+        let manifest_url = storage_url.join("profiles/main/current.json").unwrap();
+        let dl = Downloader::new(vec![storage_url], 4)
+            .unwrap()
+            .with_backoff(Duration::from_millis(1));
+        let id: ProfileId = "main".parse().unwrap();
+        let (manifest, _) = fetch_manifest(
+            &dl,
+            &manifest_url,
+            &id,
+            &[signing_key().public_key()],
+            &layout,
+        )
+        .await
+        .unwrap();
+        Self {
+            repo,
+            storage,
+            _server: server,
+            data,
+            layout,
+            dl,
+            manifest_url,
+            id,
+            manifest,
+        }
+    }
+
+    async fn sync(&self, selection: &ModSelection, mode: VerifyMode) -> SyncReport {
+        let (tx, _rx) = watch::channel(Progress::default());
+        sync_profile(
+            &self.dl,
+            &self.layout,
+            &self.manifest,
+            LINUX,
+            selection,
+            mode,
+            &tx,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn full(&self) -> SyncReport {
+        self.sync(&ModSelection::defaults(&self.manifest), VerifyMode::Full)
+            .await
+    }
+
+    fn client(&self, rel: &str) -> PathBuf {
+        self.layout.clients(&self.id).join(rel)
+    }
+
+    fn java(&self, rel: &str) -> PathBuf {
+        self.layout.java_root().join(rel)
+    }
+}
+
+fn write(path: &PathBuf, content: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+#[tokio::test]
+async fn first_sync_downloads_only_this_platforms_files() {
+    let env = Env::new().await;
+    let report = env.full().await;
+    assert_eq!(
+        report,
+        SyncReport {
+            hashed: 0,
+            downloaded: DEFAULT_FILES,
+            deleted: 0
+        }
+    );
+    assert_eq!(fs::read(env.client("natives/linux.so")).unwrap(), b"linux");
+    assert_eq!(fs::read(env.client("mods/fun.jar")).unwrap(), b"fun");
+    assert_eq!(
+        fs::read(env.client("libraries/lib.jar")).unwrap(),
+        b"library"
+    );
+    assert_eq!(
+        fs::read(env.java("runtimes/java17/bin/java")).unwrap(),
+        b"#!java17"
+    );
+    assert!(!env.client("natives/win.dll").exists());
+    assert!(!env.client("mods/extra.jar").exists());
+    assert!(!env.client("config/extra.cfg").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o111;
+        assert_ne!(mode(env.client("run.sh")), 0);
+        assert_ne!(mode(env.java("runtimes/java17/bin/java")), 0);
+        assert_eq!(mode(env.client("libraries/lib.jar")), 0);
+    }
+}
+
+#[tokio::test]
+async fn selected_group_is_downloaded() {
+    let env = Env::new().await;
+    let mut selection = ModSelection::defaults(&env.manifest);
+    assert_eq!(selection.0.iter().collect::<Vec<_>>(), ["fun"]);
+    selection.0.insert("extra".to_owned());
+    env.sync(&selection, VerifyMode::Full).await;
+    assert_eq!(fs::read(env.client("mods/extra.jar")).unwrap(), b"extra");
+    assert_eq!(
+        fs::read(env.client("config/extra.cfg")).unwrap(),
+        b"extra=1"
+    );
+}
+
+#[tokio::test]
+async fn second_full_sync_downloads_nothing() {
+    let env = Env::new().await;
+    env.full().await;
+    let report = env.full().await;
+    assert_eq!(
+        report,
+        SyncReport {
+            hashed: DEFAULT_HASHED,
+            downloaded: 0,
+            deleted: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn edited_strict_file_is_downloaded_again() {
+    let env = Env::new().await;
+    env.full().await;
+    // Same size, so only the hash tells.
+    fs::write(env.client("libraries/lib.jar"), b"LIBRARY").unwrap();
+    fs::write(env.java("runtimes/java17/lib/modules"), b"JAVA MODULES").unwrap();
+    let report = env.full().await;
+    assert_eq!(report.downloaded, 2);
+    assert_eq!(
+        fs::read(env.client("libraries/lib.jar")).unwrap(),
+        b"library"
+    );
+    assert_eq!(
+        fs::read(env.java("runtimes/java17/lib/modules")).unwrap(),
+        b"java modules"
+    );
+}
+
+#[tokio::test]
+async fn edited_once_file_is_untouched_and_deleted_one_restored() {
+    let env = Env::new().await;
+    env.full().await;
+    fs::write(env.client("config/options.txt"), b"fov=110").unwrap();
+    fs::remove_file(env.client("run.sh")).unwrap();
+    let report = env.full().await;
+    assert_eq!(report.downloaded, 1);
+    assert_eq!(
+        fs::read(env.client("config/options.txt")).unwrap(),
+        b"fov=110"
+    );
+    assert_eq!(fs::read(env.client("run.sh")).unwrap(), b"#!/bin/sh\n");
+}
+
+#[tokio::test]
+async fn extras_go_only_inside_strict_paths() {
+    let env = Env::new().await;
+    env.full().await;
+    write(&env.client("mods/extra_mod.jar"), b"x");
+    write(&env.client("libraries/deep/er/x.jar"), b"x");
+    write(&env.client("saves/world/level.dat"), b"x");
+    write(&env.client("config/user.cfg"), b"x");
+    let part = env.client("mods/fun.jar.part");
+    write(&part, b"fu");
+    let report = env.full().await;
+    assert_eq!(report.deleted, 2);
+    assert_eq!(report.downloaded, 0);
+    assert!(!env.client("mods/extra_mod.jar").exists());
+    assert!(!env.client("libraries/deep/er/x.jar").exists());
+    assert!(env.client("saves/world/level.dat").exists());
+    assert!(env.client("config/user.cfg").exists());
+    // The part of an expected file is not an extra.
+    assert!(part.exists());
+}
+
+#[tokio::test]
+async fn disabled_group_files_go_inside_strict_paths_only() {
+    let env = Env::new().await;
+    env.full().await;
+    write(&env.client("mods/extra.jar"), b"extra");
+    write(&env.client("config/extra.cfg"), b"extra=1");
+    // The Windows file is not expected on Linux either.
+    write(&env.client("natives/win.dll"), b"win");
+    let report = env.full().await;
+    assert_eq!(report.deleted, 2);
+    assert!(!env.client("mods/extra.jar").exists());
+    assert!(!env.client("natives/win.dll").exists());
+    assert!(env.client("config/extra.cfg").exists());
+}
+
+#[tokio::test]
+async fn runtime_dir_extras_go_and_other_runtimes_stay() {
+    let env = Env::new().await;
+    env.full().await;
+    write(&env.java("runtimes/java17/bin/extra"), b"x");
+    write(&env.java("runtimes/java17/legal/notes.txt"), b"x");
+    write(&env.java("runtimes/java21/bin/java"), b"other");
+    let report = env.full().await;
+    assert_eq!(report.deleted, 2);
+    assert!(!env.java("runtimes/java17/bin/extra").exists());
+    assert!(!env.java("runtimes/java17/legal/notes.txt").exists());
+    assert_eq!(
+        fs::read(env.java("runtimes/java21/bin/java")).unwrap(),
+        b"other"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinks_in_strict_dirs_are_removed_without_following() {
+    use std::os::unix::fs::symlink;
+
+    let env = Env::new().await;
+    env.full().await;
+    let outside = env.data.path().join("outside");
+    write(&outside.join("keep.txt"), b"keep");
+    symlink(&outside, env.client("mods/dirlink")).unwrap();
+    symlink(outside.join("keep.txt"), env.client("mods/filelink")).unwrap();
+    symlink("nowhere", env.client("libraries/dangling")).unwrap();
+    // A link in place of an expected file is replaced by the real file.
+    fs::remove_file(env.client("mods/fun.jar")).unwrap();
+    symlink(outside.join("keep.txt"), env.client("mods/fun.jar")).unwrap();
+
+    let report = env.full().await;
+    assert_eq!(report.deleted, 3);
+    assert_eq!(report.downloaded, 1);
+    assert!(fs::symlink_metadata(env.client("mods/dirlink")).is_err());
+    assert!(fs::symlink_metadata(env.client("mods/filelink")).is_err());
+    assert!(fs::symlink_metadata(env.client("libraries/dangling")).is_err());
+    assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+    let meta = fs::symlink_metadata(env.client("mods/fun.jar")).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(fs::read(env.client("mods/fun.jar")).unwrap(), b"fun");
+}
+
+#[tokio::test]
+async fn presence_only_hashes_nothing() {
+    let env = Env::new().await;
+    env.full().await;
+    fs::write(env.client("libraries/lib.jar"), b"LIBRARY").unwrap();
+    fs::remove_file(env.client("mods/fun.jar")).unwrap();
+    let report = env
+        .sync(
+            &ModSelection::defaults(&env.manifest),
+            VerifyMode::PresenceOnly,
+        )
+        .await;
+    assert_eq!(report.hashed, 0);
+    assert_eq!(report.downloaded, 1);
+    // The edited file is not noticed without hashing.
+    assert_eq!(
+        fs::read(env.client("libraries/lib.jar")).unwrap(),
+        b"LIBRARY"
+    );
+    assert_eq!(fs::read(env.client("mods/fun.jar")).unwrap(), b"fun");
+}
+
+#[tokio::test]
+async fn sequence_is_stored_and_rollback_is_rejected() {
+    let env = Env::new().await;
+    let keys = [signing_key().public_key()];
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.layout.state(&env.id)).unwrap()).unwrap();
+    assert_eq!(state["max_sequence"], 1);
+
+    let ref_path = env.storage.path().join("profiles/main/current.json");
+    let first_ref = fs::read(&ref_path).unwrap();
+    env.repo.write("main/client/config/options.txt", b"fov=90");
+    let store = open_store(env.storage.path().to_str().unwrap()).unwrap();
+    publish(
+        store,
+        &PublishOptions::new(env.repo.root.clone(), signing_key()),
+    )
+    .await
+    .unwrap();
+    let (manifest, _) = fetch_manifest(&env.dl, &env.manifest_url, &env.id, &keys, &env.layout)
+        .await
+        .unwrap();
+    assert_eq!(manifest.sequence, 2);
+
+    fs::write(&ref_path, first_ref).unwrap();
+    let err = fetch_manifest(&env.dl, &env.manifest_url, &env.id, &keys, &env.layout)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SyncError::Rollback { seen: 2, got: 1 }),
+        "{err:?}"
+    );
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.layout.state(&env.id)).unwrap()).unwrap();
+    assert_eq!(state["max_sequence"], 2);
+}
+
+#[tokio::test]
+async fn untrusted_key_is_rejected() {
+    let env = Env::new().await;
+    let other = SecretKey::from_base64("CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=").unwrap();
+    let layout = Layout::new(env.data.path().join("fresh"));
+    let err = fetch_manifest(
+        &env.dl,
+        &env.manifest_url,
+        &env.id,
+        &[other.public_key()],
+        &layout,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, SyncError::Verify(_)), "{err:?}");
+    assert!(!layout.state(&env.id).exists());
+}
+
+#[tokio::test]
+async fn ref_of_another_profile_is_rejected() {
+    let env = Env::new().await;
+    let other_url = env.manifest_url.join("../other/current.json").unwrap();
+    let err = fetch_manifest(
+        &env.dl,
+        &other_url,
+        &env.id,
+        &[signing_key().public_key()],
+        &env.layout,
+    )
+    .await
+    .unwrap_err();
+    match err {
+        SyncError::WrongProfile { expected, got } => {
+            assert_eq!(expected.as_str(), "main");
+            assert_eq!(got.as_str(), "other");
+        }
+        other => panic!("{other:?}"),
+    }
+}
