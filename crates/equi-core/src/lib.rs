@@ -6,6 +6,7 @@ mod atomic;
 pub mod config;
 pub mod data_dir;
 pub mod download;
+pub mod launch;
 pub mod locks;
 pub mod sync;
 pub mod verify;
