@@ -1,13 +1,16 @@
 //! Publishing a client repository: hash everything, upload what is missing,
 //! switch the signed refs last.
 
+mod mojang;
 mod repo;
 mod upload;
+mod webhook;
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use equi_format::manifest::ObjectRef;
+use equi_format::manifest::{AssetsRef, ObjectRef};
 use equi_format::paths::ProfileId;
 use equi_format::sign::SecretKey;
 use equi_format::signed_ref::{SignedRef, verify_object};
@@ -15,6 +18,9 @@ use equi_format::storage::{object_key, profile_ref_key};
 use object_store::path::Path as StorePath;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use serde::Deserialize;
+use url::Url;
+
+pub use mojang::MojangUrls;
 
 use repo::{ProfileBuild, scan};
 use upload::{Counts, Source, Upload, upload_objects};
@@ -70,6 +76,26 @@ pub enum PublishError {
         #[source]
         source: object_store::Error,
     },
+    #[error("asset index `{0}` was not found in Mojang's version manifest")]
+    AssetIndexNotFound(String),
+    #[error("asset index `{index_id}` is unusable: {reason}")]
+    AssetIndex { index_id: String, reason: String },
+    #[error("`{0}` is not a SHA-1 asset hash")]
+    BadAssetHash(String),
+    #[error("asset {sha1} has {actual} bytes, the index says {expected}")]
+    AssetSize {
+        sha1: String,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("cannot fetch {url}: {reason}")]
+    Download { url: String, reason: String },
+    #[error("{url}: unexpected JSON: {reason}")]
+    MojangJson { url: String, reason: String },
+    #[error("cannot build the HTTP client: {0}")]
+    HttpClient(String),
+    #[error("the webhook failed (the profiles are already published): {0}")]
+    Webhook(String),
     #[error("a blocking task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 }
@@ -78,6 +104,21 @@ pub enum PublishError {
 pub struct PublishOptions {
     pub repo: PathBuf,
     pub signing_key: SecretKey,
+    pub mojang: MojangUrls,
+    /// POSTed once after every ref is written.
+    pub webhook: Option<Url>,
+}
+
+impl PublishOptions {
+    /// The real Mojang servers and no webhook.
+    pub fn new(repo: PathBuf, signing_key: SecretKey) -> Self {
+        Self {
+            repo,
+            signing_key,
+            mojang: MojangUrls::default(),
+            webhook: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,9 +154,10 @@ struct Plan {
 
 /// Publishes every profile of the repository into `store`.
 ///
-/// Every file is hashed on every run. Order: file objects, manifest objects,
-/// refs; a ref is the atomic switch, so readers never see a half-published
-/// profile.
+/// Every file is hashed on every run. Order: file objects, Mojang asset
+/// objects, manifest objects, refs, webhook; a ref is the atomic switch, so
+/// readers never see a half-published profile. A failing webhook is an error
+/// although the refs are already switched.
 pub async fn publish(
     store: Arc<dyn ObjectStore>,
     options: &PublishOptions,
@@ -126,9 +168,23 @@ pub async fn publish(
     let mut report = PublishReport::default();
     report.add(upload_objects(store.as_ref(), scanned.objects).await?);
 
+    let asset_indexes: BTreeSet<String> = scanned
+        .profiles
+        .iter()
+        .filter_map(|p| p.asset_index().map(str::to_owned))
+        .collect();
+    let mut assets: HashMap<String, AssetsRef> = HashMap::new();
+    if !asset_indexes.is_empty() {
+        let (refs, counts) =
+            mojang::publish_assets(store.as_ref(), &options.mojang, &asset_indexes).await?;
+        assets = refs;
+        report.add(counts);
+    }
+
     let mut plans = Vec::with_capacity(scanned.profiles.len());
     for build in &scanned.profiles {
-        plans.push(plan_profile(store.as_ref(), build).await?);
+        let assets = build.asset_index().and_then(|id| assets.get(id)).cloned();
+        plans.push(plan_profile(store.as_ref(), build, assets).await?);
     }
 
     let manifests: Vec<Upload> = plans
@@ -164,22 +220,29 @@ pub async fn publish(
             changed,
         });
     }
+    if let Some(url) = &options.webhook {
+        webhook::notify(url, &report.profiles).await?;
+    }
     Ok(report)
 }
 
 /// Decides the sequence of the profile's manifest: the previous one when the
 /// manifest is byte-identical, else the previous plus one (1 for a first
 /// publication).
-async fn plan_profile(store: &dyn ObjectStore, build: &ProfileBuild) -> Result<Plan, PublishError> {
+async fn plan_profile(
+    store: &dyn ObjectStore,
+    build: &ProfileBuild,
+    assets: Option<AssetsRef>,
+) -> Result<Plan, PublishError> {
     let id = build.id.clone();
     let Some((previous_sequence, previous_bytes)) = read_previous(store, &id).await? else {
         return Ok(Plan {
-            manifest: Some(build.manifest(1).to_json()),
+            manifest: Some(build.manifest(1, assets).to_json()),
             sequence: 1,
             id,
         });
     };
-    if build.manifest(previous_sequence).to_json() == previous_bytes {
+    if build.manifest(previous_sequence, assets.clone()).to_json() == previous_bytes {
         return Ok(Plan {
             sequence: previous_sequence,
             manifest: None,
@@ -190,7 +253,7 @@ async fn plan_profile(store: &dyn ObjectStore, build: &ProfileBuild) -> Result<P
         .checked_add(1)
         .ok_or_else(|| PublishError::SequenceOverflow(id.clone()))?;
     Ok(Plan {
-        manifest: Some(build.manifest(sequence).to_json()),
+        manifest: Some(build.manifest(sequence, assets).to_json()),
         sequence,
         id,
     })

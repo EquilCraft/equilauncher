@@ -4,9 +4,10 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use equi_publisher::keygen::{SIGNING_KEY_ENV, generate_key_file, load_signing_key};
-use equi_publisher::publish::{PublishOptions, publish};
+use equi_publisher::publish::{MojangUrls, PublishOptions, publish};
 use equi_publisher::storage::open_store;
 use tracing_subscriber::EnvFilter;
+use url::Url;
 
 #[derive(Parser)]
 #[command(version, about = "Publishes equilauncher client repositories")]
@@ -33,6 +34,16 @@ enum Command {
         /// The secret key file; falls back to the EQUI_SIGNING_KEY variable.
         #[arg(long)]
         key_file: Option<PathBuf>,
+        /// Called with a POST once everything is published. Its failure makes
+        /// the command fail, but the profiles are already switched.
+        #[arg(long, value_name = "URL")]
+        webhook: Option<String>,
+        /// Test hook: replaces Mojang's version manifest URL.
+        #[arg(long, hide = true, value_name = "URL")]
+        mojang_version_manifest: Option<String>,
+        /// Test hook: replaces the Mojang asset objects base URL.
+        #[arg(long, hide = true, value_name = "URL")]
+        mojang_resources: Option<String>,
     },
 }
 
@@ -64,11 +75,29 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             repo,
             storage,
             key_file,
+            webhook,
+            mojang_version_manifest,
+            mojang_resources,
         } => {
             let env_key = std::env::var(SIGNING_KEY_ENV).ok();
             let signing_key = load_signing_key(key_file.as_deref(), env_key.as_deref())?;
             let store = open_store(&storage)?;
-            let options = PublishOptions { repo, signing_key };
+            let defaults = MojangUrls::default();
+            let options = PublishOptions {
+                repo,
+                signing_key,
+                mojang: MojangUrls {
+                    version_manifest: parse_url(
+                        "--mojang-version-manifest",
+                        mojang_version_manifest,
+                    )?
+                    .unwrap_or(defaults.version_manifest),
+                    resources: parse_url("--mojang-resources", mojang_resources)?
+                        .unwrap_or(defaults.resources),
+                },
+                // Not echoed on failure: the URL may carry a secret.
+                webhook: parse_url("--webhook", webhook)?,
+            };
             let report = publish(store, &options)
                 .await
                 .context("publishing failed")?;
@@ -84,4 +113,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Parses an optional URL option. The value is not part of the error: it may
+/// be a secret webhook address.
+fn parse_url(option: &str, value: Option<String>) -> anyhow::Result<Option<Url>> {
+    value
+        .map(|text| Url::parse(&text))
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("{option} is not a valid URL: {e}"))
 }

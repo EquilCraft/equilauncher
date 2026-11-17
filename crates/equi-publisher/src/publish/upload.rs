@@ -11,7 +11,7 @@ use tokio::io::AsyncReadExt;
 use super::{PublishError, store_path};
 
 /// Objects in flight at once.
-const CONCURRENCY: usize = 16;
+pub(crate) const CONCURRENCY: usize = 16;
 /// Files up to this size are sent in one request, larger ones as a multipart
 /// upload so they are never held in memory whole.
 const SINGLE_PUT_LIMIT: u64 = 8 * 1024 * 1024;
@@ -36,6 +36,17 @@ pub(crate) struct Counts {
     pub skipped: usize,
 }
 
+impl Counts {
+    /// `written` as returned by `upload_one`.
+    pub fn record(&mut self, written: bool) {
+        if written {
+            self.uploaded += 1;
+        } else {
+            self.skipped += 1;
+        }
+    }
+}
+
 /// Stores every object that is not there yet. Equal hashes are sent once.
 pub(crate) async fn upload_objects(
     store: &dyn ObjectStore,
@@ -48,18 +59,17 @@ pub(crate) async fn upload_objects(
         .map(|upload| upload_one(store, upload))
         .buffer_unordered(CONCURRENCY)
         .try_fold(Counts::default(), |mut counts, written| async move {
-            if written {
-                counts.uploaded += 1;
-            } else {
-                counts.skipped += 1;
-            }
+            counts.record(written);
             Ok(counts)
         })
         .await
 }
 
 /// `true` when the object was written, `false` when it was already there.
-async fn upload_one(store: &dyn ObjectStore, upload: Upload) -> Result<bool, PublishError> {
+pub(crate) async fn upload_one(
+    store: &dyn ObjectStore,
+    upload: Upload,
+) -> Result<bool, PublishError> {
     let key = object_key(&upload.hash);
     let location = store_path(&key);
     let storage = |source| PublishError::Storage {

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use equi_format::hash::{Blake3Hash, hash_file};
-use equi_format::manifest::{Category, FileEntry, FileRoot, Manifest, ModGroup};
+use equi_format::manifest::{AssetsRef, Category, FileEntry, FileRoot, Manifest, ModGroup};
 use equi_format::paths::{ProfileId, RelPath};
 use equi_format::platform::PlatformFilter;
 use equi_format::profile::{ProfileFile, ProfilePlatform};
@@ -27,7 +27,12 @@ pub(crate) struct ProfileBuild {
 }
 
 impl ProfileBuild {
-    pub fn manifest(&self, sequence: u64) -> Manifest {
+    /// The Mojang asset index the profile asks for.
+    pub fn asset_index(&self) -> Option<&str> {
+        self.profile.asset_index.as_deref()
+    }
+
+    pub fn manifest(&self, sequence: u64, assets: Option<AssetsRef>) -> Manifest {
         let mut manifest = Manifest::new(self.id.clone(), sequence, self.profile.launch());
         manifest.strict = self.profile.strict.clone();
         manifest.linked = self.profile.linked.clone();
@@ -42,6 +47,7 @@ impl ProfileBuild {
                 enabled: g.enabled,
             })
             .collect();
+        manifest.assets = assets;
         manifest.files = self.files.clone();
         manifest
     }

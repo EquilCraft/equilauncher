@@ -351,10 +351,7 @@ async fn a_java_dir_inside_a_client_is_an_error() {
 async fn an_empty_repo_is_an_error() {
     let fx = Fixture::new();
     let empty = fx.path("runtimes");
-    let options = equi_publisher::publish::PublishOptions {
-        repo: empty,
-        signing_key: key(),
-    };
+    let options = equi_publisher::publish::PublishOptions::new(empty, key());
     let err = publish(fx.store(), &options).await.unwrap_err();
     assert!(matches!(err, PublishError::NoProfiles(_)), "{err}");
 }

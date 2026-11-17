@@ -114,10 +114,7 @@ impl Fixture {
     }
 
     pub fn options(&self) -> PublishOptions {
-        PublishOptions {
-            repo: self.repo.clone(),
-            signing_key: key(),
-        }
+        PublishOptions::new(self.repo.clone(), key())
     }
 
     pub async fn publish(&self) -> PublishReport {
