@@ -1,0 +1,5 @@
+---
+source: crates/equi-format/tests/formats.rs
+expression: json_text(bytes)
+---
+{"format":1,"build":"build-42","sequence":3,"artifacts":[{"kind":"launcher","os":"linux","arch":"x86_64","file_name":"launcher","hash":"b9f63c83975dadee9b4dc3faeeb669ddef34bbe12e3a0626183166982681d81c","size":1},{"kind":"launcher_appimage","os":"linux","arch":"x86_64","file_name":"launcher.AppImage","hash":"dad130fa0cedcb448459841ab7993c11760ddda9612408625f8e598c7c9dc4f0","size":2},{"kind":"prestarter","os":"windows","arch":"aarch64","file_name":"prestarter.exe","hash":"73f291693e31fe77be7bfb78ebc9042b2e2c437c87eca0c122e0e8a0bbfbe625","size":1},{"kind":"prestarter_appimage","os":"linux","arch":"aarch64","file_name":"prestarter.AppImage","hash":"3e56d9ad2c065793a67065b35c86c691984ec5548c1c39e7a799776876c46097","size":2}]}

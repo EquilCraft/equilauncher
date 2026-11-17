@@ -1,0 +1,54 @@
+---
+source: crates/equi-format/tests/formats.rs
+expression: launch
+---
+{
+  "main_class": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+  "classpath": [
+    "libraries/forge.jar",
+    "libraries/asm.jar"
+  ],
+  "module_path": [
+    "libraries/bootstraplauncher.jar"
+  ],
+  "jvm_args": [
+    "-Xss1M",
+    "-Djava.library.path=${natives_dir}"
+  ],
+  "game_args": [
+    "--username",
+    "${username}",
+    "--accessToken",
+    "${access_token}"
+  ],
+  "natives_dir": "natives",
+  "working_dir": "run",
+  "auth_jvm_arg": "-Dauth.url=${auth_url}",
+  "java": {
+    "dir": "runtimes/java17-linux",
+    "executable": "bin/java"
+  },
+  "platforms": [
+    {
+      "os": "windows",
+      "java": {
+        "dir": "runtimes/java17-windows",
+        "executable": "bin/javaw.exe"
+      },
+      "natives_dir": "natives/windows",
+      "classpath": [
+        "libraries/lwjgl-windows.jar"
+      ]
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "jvm_args": [
+        "-XstartOnFirstThread"
+      ],
+      "game_args": [
+        "--fullscreen"
+      ]
+    }
+  ]
+}
