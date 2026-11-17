@@ -1042,7 +1042,7 @@ components:
     YggdrasilMetadata:
       type: object
       description: The API metadata read by authlib-injector.
-      required: [meta, skinDomains, signaturePublickey]
+      required: [meta, skinDomains]
       properties:
         meta:
           type: object
@@ -1066,7 +1066,9 @@ components:
             type: string
         signaturePublickey:
           type: string
-          description: PEM public key that verifies signed profile properties.
+          description: |
+            PEM public key that verifies signed profile properties. Omitted by
+            backends that do not sign them.
     YggdrasilJoinRequest:
       type: object
       description: A join announcement.

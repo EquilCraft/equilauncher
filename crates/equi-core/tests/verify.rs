@@ -44,7 +44,8 @@ struct Env {
 impl Env {
     fn new() -> Self {
         let data = tempfile::tempdir().unwrap();
-        let layout = Layout::new(data.path());
+        // Resolved, as `watch_set` reports real paths (/var is a link on macOS).
+        let layout = Layout::new(data.path().canonicalize().unwrap());
         let manifest = Manifest::from_json(MANIFEST.as_bytes()).unwrap();
         let id = manifest.profile.clone();
         let game = layout.clients(&id);
@@ -248,4 +249,86 @@ fn nothing_is_reported_after_drop() {
     std::thread::sleep(Duration::from_millis(500));
     // Either the channel is closed or empty, but never carries an event.
     assert!(rx.try_recv().is_err());
+}
+
+/// A data directory reached through a link, as when the home directory or a
+/// drive is a symlink. Watch backends report real paths.
+#[cfg(unix)]
+#[test]
+fn watch_set_resolves_links_in_the_data_dir() {
+    let base = tempfile::tempdir().unwrap();
+    let real_data = base.path().join("real");
+    fs::create_dir_all(&real_data).unwrap();
+    let linked_data = base.path().join("link");
+    std::os::unix::fs::symlink(&real_data, &linked_data).unwrap();
+
+    let layout = Layout::new(&linked_data);
+    let manifest = Manifest::from_json(MANIFEST.as_bytes()).unwrap();
+    let game = layout.clients(&manifest.profile);
+    write(&game.join("libraries/lib.jar"), b"lib");
+    write(
+        &layout.java_root().join("runtimes/java17/bin/java"),
+        b"java",
+    );
+
+    let set = watch_set(&layout, &manifest, LINUX, &game);
+    let real_game = real_data.canonicalize().unwrap().join("clients/main");
+    let real_runtime = real_data
+        .canonicalize()
+        .unwrap()
+        .join("java/runtimes/java17");
+    assert_eq!(set.roots, [real_game.clone(), real_runtime.clone()]);
+    // `mods` does not exist, but its parent is resolved all the same.
+    assert_eq!(
+        set.filters,
+        [
+            real_game.join("mods"),
+            real_game.join("libraries"),
+            real_runtime
+        ]
+    );
+
+    let (_guard, mut rx) = TamperGuard::start(&set).unwrap();
+    let lib = real_game.join("libraries/lib.jar");
+    fs::write(&lib, b"patched").unwrap();
+    let mut seen = Vec::new();
+    assert!(eventually(|| {
+        while let Ok(p) = rx.try_recv() {
+            seen.push(p);
+        }
+        seen.contains(&lib)
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_strict_edit_through_a_linked_data_dir_makes_it_dirty() {
+    let base = tempfile::tempdir().unwrap();
+    let real_data = base.path().join("real");
+    fs::create_dir_all(&real_data).unwrap();
+    let linked_data = base.path().join("link");
+    std::os::unix::fs::symlink(&real_data, &linked_data).unwrap();
+
+    let layout = Layout::new(&linked_data);
+    let manifest = Manifest::from_json(MANIFEST.as_bytes()).unwrap();
+    let game = layout.clients(&manifest.profile);
+    write(&game.join("mods/fun.jar"), b"fun");
+    write(
+        &layout.java_root().join("runtimes/java17/bin/java"),
+        b"java",
+    );
+    let set = watch_set(&layout, &manifest, LINUX, &game);
+
+    let cache = VerifyCache::default();
+    let (hash, selection) = (Blake3Hash([1; 32]), ModSelection::default());
+    cache
+        .mark_verified(&manifest.profile, &hash, &selection, &set)
+        .unwrap();
+    assert!(cache.is_clean(&manifest.profile, &hash, &selection));
+    fs::write(game.join("mods/fun.jar"), b"hacked").unwrap();
+    assert!(eventually(|| !cache.is_clean(
+        &manifest.profile,
+        &hash,
+        &selection
+    )));
 }

@@ -44,23 +44,46 @@ impl WatchSet {
     }
 }
 
+/// Resolves links in `path`, also when its tail does not exist yet: the
+/// longest existing prefix is canonicalized and the rest appended. Watch
+/// backends report events by the real path (macOS FSEvents does), so roots
+/// and filters must be real paths to match them.
+fn canonical(path: &Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut head = path;
+    loop {
+        if let Ok(real) = head.canonicalize() {
+            return tail.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name);
+                head = parent;
+            }
+            // Nothing of it exists: keep what we were given.
+            _ => return path.to_owned(),
+        }
+    }
+}
+
 /// The strict paths of the client in `game_dir` and the Java runtime of
-/// `platform`. The runtime directory is a root only when it exists, since a
-/// missing directory cannot be watched.
+/// `platform`, with links resolved. The runtime directory is a root only when
+/// it exists, since a missing directory cannot be watched.
 pub fn watch_set(
     layout: &Layout,
     manifest: &Manifest,
     platform: Platform,
     game_dir: &Path,
 ) -> WatchSet {
-    let mut roots = vec![game_dir.to_owned()];
+    let game_dir = canonical(game_dir);
+    let mut roots = vec![game_dir.clone()];
     let mut filters: Vec<_> = manifest
         .strict
         .iter()
-        .map(|p| p.to_path(game_dir))
+        .map(|p| p.to_path(&game_dir))
         .collect();
     if let Some(runtime) = manifest.launch.for_platform(platform).java {
-        let dir = runtime.dir.to_path(&layout.java_root());
+        let dir = canonical(&runtime.dir.to_path(&layout.java_root()));
         if dir.exists() {
             roots.push(dir.clone());
         }

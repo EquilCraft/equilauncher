@@ -28,7 +28,7 @@ pub use secrets::{
 };
 pub use store::AccountInfo;
 
-use crate::atomic::FileLock;
+use crate::locks::{FileLock, LockError, lock_path_async};
 
 /// An access token is refreshed this long before it expires.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
@@ -54,6 +54,8 @@ pub enum AccountsError {
     Secrets(#[from] SecretError),
     #[error("accounts storage failed: {0}")]
     Io(#[from] io::Error),
+    #[error(transparent)]
+    Lock(#[from] LockError),
     #[error("accounts.json is unreadable: {0}")]
     Corrupt(String),
 }
@@ -75,7 +77,7 @@ impl Shared {
     }
 
     async fn lock(&self) -> Result<FileLock, AccountsError> {
-        Ok(FileLock::acquire_async(&self.dir.join(LOCK_FILE)).await?)
+        Ok(lock_path_async(&self.dir.join(LOCK_FILE)).await?)
     }
 
     fn list(&self) -> Result<Vec<AccountInfo>, AccountsError> {

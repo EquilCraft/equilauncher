@@ -1,6 +1,6 @@
-//! Atomic file replacement and cross-process locks.
+//! Atomic file replacement.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,32 +40,4 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Resu
         let _ = fs::remove_file(&tmp);
     }
     result
-}
-
-/// An exclusive advisory lock on a file; released when dropped.
-#[derive(Debug)]
-pub(crate) struct FileLock {
-    _file: File,
-}
-
-impl FileLock {
-    /// Blocks until the lock on `path` (created if missing) is ours.
-    pub(crate) fn acquire(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        file.lock()?;
-        Ok(Self { _file: file })
-    }
-
-    /// [`FileLock::acquire`] on the blocking thread pool.
-    pub(crate) async fn acquire_async(path: &Path) -> io::Result<Self> {
-        let path = path.to_owned();
-        tokio::task::spawn_blocking(move || Self::acquire(&path))
-            .await
-            .map_err(io::Error::other)?
-    }
 }

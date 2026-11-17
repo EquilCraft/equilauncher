@@ -25,8 +25,12 @@ use equi_core::data_dir::Layout;
 use equi_core::download::Progress;
 use equi_core::game::{GameOutputLine, OutputStream};
 use equi_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
+use equi_core::sync::SyncReport;
 use equi_format::platform::Platform;
+use equi_format::sign::SecretKey;
+use equi_publisher::publish::{PublishOptions, publish};
 use equi_publisher::serve::RunningServer;
+use equi_publisher::storage::open_store;
 use support::{FixtureRepo, publish_fixture, start_backend};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
@@ -144,7 +148,9 @@ async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Resp
 
 struct Env {
     // Kept alive for the server's storage and the player's data directory.
-    _storage: TempDir,
+    storage: TempDir,
+    repo: FixtureRepo,
+    key: SecretKey,
     data: TempDir,
     server: RunningServer,
     proxy: Proxy,
@@ -155,8 +161,12 @@ struct Env {
 
 impl Env {
     async fn new() -> Self {
+        Self::with_profile(PROFILE).await
+    }
+
+    async fn with_profile(profile: &str) -> Self {
         let repo = FixtureRepo::new();
-        repo.write("main/profile.toml", PROFILE.as_bytes());
+        repo.write("main/profile.toml", profile.as_bytes());
         repo.write("runtimes/java17/bin/java", STUB_JAVA.as_bytes());
         repo.set_mode("runtimes/java17/bin/java", 0o755);
         let (storage, key) = publish_fixture(&repo).await;
@@ -175,7 +185,9 @@ impl Env {
         );
         let config = CoreConfig::new("demo".to_owned(), proxy.url.clone(), vec![key.public_key()]);
         Self {
-            _storage: storage,
+            storage,
+            repo,
+            key,
             data,
             server,
             proxy,
@@ -183,6 +195,17 @@ impl Env {
             accounts,
             config,
         }
+    }
+
+    /// Publishes the repo again, e.g. after a file of it changed.
+    async fn republish(&self) {
+        let store = open_store(self.storage.path().to_str().unwrap()).unwrap();
+        publish(
+            store,
+            &PublishOptions::new(self.repo.root.clone(), self.key.clone()),
+        )
+        .await
+        .unwrap();
     }
 
     fn instance(&self) -> Instance {
@@ -495,6 +518,8 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     assert_eq!(outcome.exit.code, Some(0));
     assert!(outcome.exit.session_ok);
     assert!(outcome.alt_warnings.is_empty());
+    // The manifest is what the real client has: nothing is synced.
+    assert_eq!(outcome.sync, SyncReport::default());
 
     assert!(!alt.exists(), "the copy is deleted after the game");
     assert_eq!(alt_dir(&env), None);
@@ -512,4 +537,72 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     let first_outcome = play.await.unwrap().unwrap();
     assert!(first_outcome.alt_warnings.is_empty());
     assert!(first_outcome.exit.session_ok);
+}
+
+#[tokio::test]
+async fn a_republish_never_changes_the_client_of_a_running_game() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+    let real_before = snapshot(&env.game_dir());
+
+    // The admin publishes a new library while Steve plays.
+    env.repo
+        .write("main/client/libraries/lib.jar", b"library v2");
+    env.republish().await;
+
+    let second = env.instance();
+    let err = second
+        .play(&alex, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstanceError::ProfileBusy), "{err:?}");
+    assert_eq!(snapshot(&env.game_dir()), real_before);
+    assert_eq!(alt_dir(&env), None);
+    // The refused Play started no game session, only Steve's exists.
+    assert_eq!(env.proxy.session_ids().len(), 1);
+
+    // Steve's game was not killed: it ends by itself.
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
+
+    // Once nobody runs the profile, Alex syncs the new library and plays.
+    fs::remove_file(env.game_dir().join("wait")).unwrap();
+    let outcome = second
+        .play(&alex, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.sync.downloaded, 1);
+    assert_eq!(
+        fs::read(env.game_dir().join("libraries/lib.jar")).unwrap(),
+        b"library v2"
+    );
+}
+
+#[tokio::test]
+async fn the_working_dir_is_created_before_the_game_starts() {
+    let profile_toml = PROFILE.replace("[java]", "working_dir = \"run\"\n\n[java]");
+    let env = Env::with_profile(&profile_toml).await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    assert!(!env.game_dir().join("run").exists());
+
+    let outcome = env
+        .instance()
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    // The stub records its arguments in its working directory.
+    assert!(env.game_dir().join("run/args.txt").is_file());
 }

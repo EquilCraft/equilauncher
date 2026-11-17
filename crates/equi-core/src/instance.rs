@@ -2,11 +2,12 @@
 //! Play. It fetches and verifies the manifest, syncs the profile and its
 //! assets, starts a game session and runs the game.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use equi_api::client::{ApiClient, ClientError};
 use equi_api::wire::ProfileInfo;
+use equi_format::hash::Blake3Hash;
 use equi_format::manifest::Manifest;
 use equi_format::paths::{PathError, ProfileId};
 use equi_format::platform::Platform;
@@ -21,13 +22,22 @@ use crate::download::{DownloadError, Downloader, Progress};
 use crate::game::{self, GameError, GameExit, GameOutputLine, SessionKeeper};
 use crate::launch::{LaunchContext, LaunchError, build_command};
 use crate::locks::{LockError, lock_sync, try_lock_run};
-use crate::sync::{ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, sync_profile};
+use crate::sync::{
+    ModSelection, SyncError, SyncReport, VerifyMode, fetch_manifest, is_synced, record_synced,
+    sync_profile,
+};
 use crate::verify::{TamperGuard, VerifyCache, VerifyError, watch_set};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
     #[error("a game is already running in this launcher")]
     AlreadyRunning,
+    /// The profile runs in the real client with other files than the ones
+    /// this Play needs. Syncing would change files under that game.
+    #[error(
+        "the profile is running with other files than the ones needed now: wait for that game to end, then play again"
+    )]
+    ProfileBusy,
     #[error("invalid profile id: {0}")]
     ProfileId(#[from] PathError),
     /// A backend error; its message is for the player.
@@ -94,6 +104,34 @@ impl Drop for RunningGuard<'_> {
     }
 }
 
+/// What one Play works on, borrowed from [`Instance::play`].
+struct Job<'a> {
+    dl: &'a Downloader,
+    id: &'a ProfileId,
+    manifest: &'a Manifest,
+    manifest_hash: &'a Blake3Hash,
+    selection: &'a ModSelection,
+    game_dir: &'a Path,
+    progress: &'a watch::Sender<Progress>,
+}
+
+/// What the game needs to start.
+struct RunSetup {
+    dir: PathBuf,
+    assets: Option<AssetsInfo>,
+    /// Watches `dir` from the moment its files were last verified.
+    guard: (TamperGuard, mpsc::UnboundedReceiver<PathBuf>),
+}
+
+/// The directory the game runs in, with everything made ready for it.
+struct Prepared {
+    run: RunSetup,
+    /// Set when the game dir is an alt copy to delete after the game.
+    alt: Option<alt::AltCopy>,
+    sync: SyncReport,
+    warnings: Vec<AltWarning>,
+}
+
 pub struct Instance {
     config: CoreConfig,
     layout: Layout,
@@ -137,8 +175,8 @@ impl Instance {
         let dl = Downloader::new(meta.storage, self.config.parallel_downloads)?;
         let game_dir = self.layout.clients(&id);
 
-        // Syncing and taking the run lock happen under one sync lock, so no
-        // other launcher changes the files in between.
+        // Everything up to the guard runs under the sync lock, so no other
+        // launcher changes the files in between.
         let sync_lock = lock_sync(&self.layout, &id).await?;
         let (manifest, manifest_hash) = fetch_manifest(
             &dl,
@@ -152,54 +190,34 @@ impl Instance {
             .selection
             .clone()
             .unwrap_or_else(|| ModSelection::defaults(&manifest));
-        let mode = if self.cache.is_clean(&id, &manifest_hash, &selection) {
-            VerifyMode::PresenceOnly
-        } else {
-            VerifyMode::Full
-        };
-        let synced = sync_profile(
-            &dl,
-            &self.layout,
-            &manifest,
-            self.platform,
-            &selection,
-            mode,
-            &events.progress,
-        )
-        .await;
-        let sync = match synced {
-            Ok(report) => report,
-            Err(error) => {
-                // A half-finished sync must not count as verified.
-                self.cache.invalidate(&id);
-                return Err(error.into());
-            }
-        };
-        let assets = match &manifest.assets {
-            Some(refs) => {
-                Some(sync_assets(&dl, &self.layout, refs, &game_dir, &events.progress).await?)
-            }
-            None => None,
-        };
-        let watch = watch_set(&self.layout, &manifest, self.platform, &game_dir);
-        self.cache
-            .mark_verified(&id, &manifest_hash, &selection, &watch)?;
         // Nobody holds the run lock: play in the real client. Otherwise the
-        // profile already runs and this account gets an alt copy, made while
-        // the sync lock still keeps the real client from changing.
+        // profile already runs and this account gets an alt copy. The run
+        // lock comes before any sync: a running game's files are never
+        // touched.
         let run_lock = try_lock_run(&self.layout, &id)?;
-        let alt = match run_lock {
-            Some(_) => None,
-            None => Some(alt::create(&self.layout, &id, &game_dir, &manifest.linked)?),
+        let job = Job {
+            dl: &dl,
+            id: &id,
+            manifest: &manifest,
+            manifest_hash: &manifest_hash,
+            selection: &selection,
+            game_dir: &game_dir,
+            progress: &events.progress,
+        };
+        let prepared = match &run_lock {
+            Some(_) => self.prepare_real(&job).await?,
+            None => self.prepare_alt(&job).await?,
         };
         drop(sync_lock);
 
-        let (dir, warnings) = match &alt {
-            Some(copy) => (copy.dir.clone(), copy.warnings.clone()),
-            None => (game_dir, Vec::new()),
-        };
+        let Prepared {
+            run,
+            alt,
+            sync,
+            warnings,
+        } = prepared;
         let result = self
-            .launch(account, &req, &manifest, assets, &dir, events.output)
+            .launch(account, &req, &manifest, run, events.output)
             .await;
         if let Some(copy) = alt
             && let Err(error) = copy.remove()
@@ -218,6 +236,100 @@ impl Instance {
         })
     }
 
+    /// Syncs the real client and starts watching it. The watch starts as soon
+    /// as the sync has verified the files, so a change after that is seen by
+    /// the guard of the game and by the verification cache.
+    async fn prepare_real(&self, job: &Job<'_>) -> Result<Prepared, InstanceError> {
+        let mode = if self
+            .cache
+            .is_clean(job.id, job.manifest_hash, job.selection)
+        {
+            VerifyMode::PresenceOnly
+        } else {
+            VerifyMode::Full
+        };
+        // Until the sync has finished nobody may rely on the files.
+        self.cache.invalidate(job.id);
+        record_synced(&self.layout, job.id, None).await?;
+        // Assets first: the strict files must not wait for them between
+        // being verified and being watched.
+        let assets = match &job.manifest.assets {
+            Some(refs) => {
+                Some(sync_assets(job.dl, &self.layout, refs, job.game_dir, job.progress).await?)
+            }
+            None => None,
+        };
+        let sync = sync_profile(
+            job.dl,
+            &self.layout,
+            job.manifest,
+            self.platform,
+            job.selection,
+            mode,
+            job.progress,
+        )
+        .await?;
+        let watch = watch_set(&self.layout, job.manifest, self.platform, job.game_dir);
+        let guard = TamperGuard::start(&watch)?;
+        self.cache
+            .mark_verified(job.id, job.manifest_hash, job.selection, &watch)?;
+        record_synced(
+            &self.layout,
+            job.id,
+            Some((job.manifest_hash, job.selection)),
+        )
+        .await?;
+        Ok(Prepared {
+            run: RunSetup {
+                dir: job.game_dir.to_owned(),
+                assets,
+                guard,
+            },
+            alt: None,
+            sync,
+            warnings: Vec::new(),
+        })
+    }
+
+    /// Makes an alt copy of the running real client without syncing it. That
+    /// only works when the real client already has the files of this manifest
+    /// and selection; otherwise the sync would change files under the running
+    /// game, so the Play is refused.
+    async fn prepare_alt(&self, job: &Job<'_>) -> Result<Prepared, InstanceError> {
+        if !is_synced(&self.layout, job.id, job.manifest_hash, job.selection).await? {
+            return Err(InstanceError::ProfileBusy);
+        }
+        let copy = alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?;
+        let dir = copy.dir.clone();
+        let warnings = copy.warnings.clone();
+        let rest = async {
+            let assets = match &job.manifest.assets {
+                Some(refs) => {
+                    Some(sync_assets(job.dl, &self.layout, refs, &dir, job.progress).await?)
+                }
+                None => None,
+            };
+            let watch = watch_set(&self.layout, job.manifest, self.platform, &dir);
+            let guard = TamperGuard::start(&watch)?;
+            Ok::<_, InstanceError>((assets, guard))
+        }
+        .await;
+        match rest {
+            Ok((assets, guard)) => Ok(Prepared {
+                run: RunSetup { dir, assets, guard },
+                alt: Some(copy),
+                sync: SyncReport::default(),
+                warnings,
+            }),
+            Err(error) => {
+                if let Err(cleanup) = copy.remove() {
+                    tracing::warn!("removing the alt copy failed: {cleanup}");
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Starts the game session and the game in `game_dir` and waits for the
     /// game to end.
     async fn launch(
@@ -225,12 +337,14 @@ impl Instance {
         account: &ActiveAccount,
         req: &PlayRequest,
         manifest: &Manifest,
-        assets: Option<AssetsInfo>,
-        game_dir: &Path,
+        run: RunSetup,
         output: Option<mpsc::Sender<GameOutputLine>>,
     ) -> Result<GameExit, InstanceError> {
-        let watch = watch_set(&self.layout, manifest, self.platform, game_dir);
-        let guard = TamperGuard::start(&watch)?;
+        let RunSetup {
+            dir: game_dir,
+            assets,
+            guard,
+        } = run;
         let session = account
             .authorized(|token| {
                 let api = &self.api;
@@ -246,7 +360,7 @@ impl Instance {
         };
         let ctx = LaunchContext {
             platform: self.platform,
-            game_dir: game_dir.to_owned(),
+            game_dir,
             java_root: self.layout.java_root(),
             assets,
             username: account.info().username.clone(),

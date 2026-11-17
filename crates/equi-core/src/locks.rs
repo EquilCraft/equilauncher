@@ -43,7 +43,9 @@ fn open(path: &Path) -> Result<File, LockError> {
         .map_err(io_err)
 }
 
-fn lock_blocking(path: &Path) -> Result<FileLock, LockError> {
+/// Blocks until the exclusive lock on the file `path` (created if missing) is
+/// ours.
+pub(crate) fn lock_path(path: &Path) -> Result<FileLock, LockError> {
     let file = open(path)?;
     file.lock().map_err(|source| LockError::Io {
         path: path.to_owned(),
@@ -52,9 +54,11 @@ fn lock_blocking(path: &Path) -> Result<FileLock, LockError> {
     Ok(FileLock { _file: file })
 }
 
-async fn lock_async(path: std::path::PathBuf) -> Result<FileLock, LockError> {
-    let for_error = path.clone();
-    tokio::task::spawn_blocking(move || lock_blocking(&path))
+/// [`lock_path`] on the blocking thread pool.
+pub(crate) async fn lock_path_async(path: &Path) -> Result<FileLock, LockError> {
+    let for_error = path.to_owned();
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || lock_path(&path))
         .await
         .map_err(|e| LockError::Io {
             path: for_error,
@@ -64,7 +68,7 @@ async fn lock_async(path: std::path::PathBuf) -> Result<FileLock, LockError> {
 
 /// Waits for the exclusive sync lock of a profile (`<id>.sync.lock`).
 pub async fn lock_sync(layout: &Layout, profile: &ProfileId) -> Result<FileLock, LockError> {
-    lock_async(layout.locks().join(format!("{profile}.sync.lock"))).await
+    lock_path_async(&layout.locks().join(format!("{profile}.sync.lock"))).await
 }
 
 /// Takes the exclusive lock on the file `path` (created if missing) if nobody
@@ -90,5 +94,5 @@ pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileL
 /// Waits for the exclusive lock `<name>.lock`, for resources shared by all
 /// profiles (`assets`, `java`).
 pub async fn lock_named(layout: &Layout, name: &str) -> Result<FileLock, LockError> {
-    lock_async(layout.locks().join(format!("{name}.lock"))).await
+    lock_path_async(&layout.locks().join(format!("{name}.lock"))).await
 }

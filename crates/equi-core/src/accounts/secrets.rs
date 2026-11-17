@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use equi_api::Secret;
 
-use crate::atomic::{FileLock, write_atomic};
+use crate::atomic::write_atomic;
+use crate::locks::{FileLock, LockError, lock_path};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -17,6 +18,8 @@ pub enum SecretError {
     Keyring(#[from] keyring::Error),
     #[error("the secrets file failed: {0}")]
     Io(#[from] io::Error),
+    #[error(transparent)]
+    Lock(#[from] LockError),
     #[error("the secrets file is unreadable: {0}")]
     Corrupt(String),
 }
@@ -114,7 +117,7 @@ impl FileStore {
     fn lock(&self) -> Result<FileLock> {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".lock");
-        Ok(FileLock::acquire(Path::new(&name))?)
+        Ok(lock_path(Path::new(&name))?)
     }
 }
 

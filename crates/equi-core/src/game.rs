@@ -30,6 +30,8 @@ const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GameError {
+    #[error("cannot create the working directory {path}: {source}")]
+    WorkingDir { path: PathBuf, source: io::Error },
     #[error("cannot start {program}: {source}")]
     Spawn { program: PathBuf, source: io::Error },
     #[error("waiting for the game failed: {0}")]
@@ -97,6 +99,14 @@ pub async fn run(
     output: Option<mpsc::Sender<GameOutputLine>>,
 ) -> Result<GameExit, GameError> {
     let (_guard, mut tamper) = guard;
+    // A `working_dir` below the client may not exist yet; spawning needs it.
+    if let Err(source) = tokio::fs::create_dir_all(&spec.cwd).await {
+        revoke(&keeper).await;
+        return Err(GameError::WorkingDir {
+            path: spec.cwd.clone(),
+            source,
+        });
+    }
     let mut child = match command(spec).spawn() {
         Ok(child) => child,
         Err(source) => {
