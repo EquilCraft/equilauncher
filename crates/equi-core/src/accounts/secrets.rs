@@ -1,0 +1,308 @@
+//! Where refresh tokens live: the OS secret store, or a private file.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use equi_api::Secret;
+
+use crate::atomic::{FileLock, write_atomic};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecretError {
+    #[error("the OS secret store failed: {0}")]
+    Keyring(#[from] keyring::Error),
+    #[error("the secrets file failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("the secrets file is unreadable: {0}")]
+    Corrupt(String),
+}
+
+pub type Result<T> = std::result::Result<T, SecretError>;
+
+/// A key-value store for secrets. Keys are `refresh:<uuid>`.
+pub trait SecretStore: Send + Sync {
+    fn get(&self, key: &str) -> Result<Option<Secret>>;
+    fn set(&self, key: &str, secret: &Secret) -> Result<()>;
+    /// Deleting a missing key is not an error.
+    fn delete(&self, key: &str) -> Result<()>;
+}
+
+/// Which store [`open_secret_store`] ended up with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretBackend {
+    /// The OS secret store.
+    Os,
+    /// A plain file in the data directory: tell the player.
+    File,
+}
+
+/// The OS secret store through `keyring`; one entry per key under `service`.
+#[derive(Debug, Clone)]
+pub struct KeyringStore {
+    service: String,
+}
+
+impl KeyringStore {
+    pub fn new(service: &str) -> Self {
+        Self {
+            service: service.to_owned(),
+        }
+    }
+
+    fn entry(&self, key: &str) -> Result<keyring::Entry> {
+        Ok(keyring::Entry::new(&self.service, key)?)
+    }
+}
+
+impl SecretStore for KeyringStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>> {
+        match self.entry(key)?.get_password() {
+            Ok(value) => Ok(Some(Secret::new(value))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<()> {
+        Ok(self.entry(key)?.set_password(secret.expose())?)
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        match self.entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// A JSON map in a file, replaced atomically; unix mode 0600. Mutations take
+/// a lock file next to it, so several processes can share one file.
+#[derive(Debug, Clone)]
+pub struct FileStore {
+    path: PathBuf,
+}
+
+impl FileStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn read(&self) -> Result<BTreeMap<String, Secret>> {
+        match fs::read(&self.path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|e| SecretError::Corrupt(e.to_string()))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn write(&self, map: &BTreeMap<String, Secret>) -> Result<()> {
+        let bytes =
+            serde_json::to_vec_pretty(map).map_err(|e| SecretError::Corrupt(e.to_string()))?;
+        Ok(write_atomic(&self.path, &bytes, true)?)
+    }
+
+    fn lock(&self) -> Result<FileLock> {
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(".lock");
+        Ok(FileLock::acquire(Path::new(&name))?)
+    }
+}
+
+impl SecretStore for FileStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>> {
+        Ok(self.read()?.remove(key))
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut map = self.read()?;
+        map.insert(key.to_owned(), secret.clone());
+        self.write(&map)
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut map = self.read()?;
+        if map.remove(key).is_some() {
+            self.write(&map)?;
+        }
+        Ok(())
+    }
+}
+
+/// Secrets in memory only; for tests and short-lived tools.
+#[derive(Default)]
+pub struct MemoryStore {
+    map: Mutex<HashMap<String, Secret>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Secret>> {
+        self.map.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl fmt::Debug for MemoryStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryStore")
+            .field("keys", &self.map().len())
+            .finish()
+    }
+}
+
+impl SecretStore for MemoryStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>> {
+        Ok(self.map().get(key).cloned())
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<()> {
+        self.map().insert(key.to_owned(), secret.clone());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        self.map().remove(key);
+        Ok(())
+    }
+}
+
+const PROBE_KEY: &str = "probe";
+
+/// Writes, reads and deletes a probe key; any failure means the store is not
+/// usable here (no Secret Service daemon, a locked keychain, ...).
+fn probe(store: &dyn SecretStore) -> Result<()> {
+    let probe = Secret::new("probe");
+    store.set(PROBE_KEY, &probe)?;
+    let read = store.get(PROBE_KEY);
+    store.delete(PROBE_KEY)?;
+    match read? {
+        Some(value) if value == probe => Ok(()),
+        _ => Err(SecretError::Corrupt(
+            "the probe did not read back".to_owned(),
+        )),
+    }
+}
+
+/// The OS secret store when it works, else `<dir>/secrets.json` and a warning.
+pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore>, SecretBackend) {
+    let keyring = KeyringStore::new(&format!("equilauncher {project_name}"));
+    match probe(&keyring) {
+        Ok(()) => (Arc::new(keyring), SecretBackend::Os),
+        Err(error) => {
+            tracing::warn!(
+                "the OS secret store is unavailable ({error}); \
+                 refresh tokens go to a private file in the data directory instead"
+            );
+            (
+                Arc::new(FileStore::new(dir.join("secrets.json"))),
+                SecretBackend::File,
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exercise(store: &dyn SecretStore) {
+        assert!(store.get("refresh:a").unwrap().is_none());
+        store.set("refresh:a", &Secret::new("one")).unwrap();
+        store.set("refresh:b", &Secret::new("two")).unwrap();
+        store.set("refresh:a", &Secret::new("three")).unwrap();
+        assert_eq!(store.get("refresh:a").unwrap().unwrap().expose(), "three");
+        assert_eq!(store.get("refresh:b").unwrap().unwrap().expose(), "two");
+        store.delete("refresh:a").unwrap();
+        store.delete("refresh:a").unwrap();
+        assert!(store.get("refresh:a").unwrap().is_none());
+        assert_eq!(store.get("refresh:b").unwrap().unwrap().expose(), "two");
+    }
+
+    #[test]
+    fn memory_store() {
+        let store = MemoryStore::new();
+        exercise(&store);
+        store.set("k", &Secret::new("hunter2")).unwrap();
+        assert!(!format!("{store:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn file_store_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        exercise(&FileStore::new(&path));
+
+        FileStore::new(&path)
+            .set("refresh:c", &Secret::new("kept"))
+            .unwrap();
+        let fresh = FileStore::new(&path);
+        assert_eq!(fresh.get("refresh:c").unwrap().unwrap().expose(), "kept");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("refresh:c"));
+
+        // No temp files are left behind.
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let store = FileStore::new(&path);
+        store.set("k", &Secret::new("v")).unwrap();
+        store.set("k", &Secret::new("w")).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_corrupt_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        fs::write(&path, "{not json").unwrap();
+        let store = FileStore::new(&path);
+        assert!(matches!(store.get("k"), Err(SecretError::Corrupt(_))));
+    }
+
+    struct Broken;
+
+    impl SecretStore for Broken {
+        fn get(&self, _: &str) -> Result<Option<Secret>> {
+            Ok(None)
+        }
+        fn set(&self, _: &str, _: &Secret) -> Result<()> {
+            Err(SecretError::Corrupt("no daemon".to_owned()))
+        }
+        fn delete(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_probe_accepts_a_working_store_and_rejects_a_broken_one() {
+        let memory = MemoryStore::new();
+        probe(&memory).unwrap();
+        assert!(memory.get(PROBE_KEY).unwrap().is_none());
+        assert!(probe(&Broken).is_err());
+    }
+}

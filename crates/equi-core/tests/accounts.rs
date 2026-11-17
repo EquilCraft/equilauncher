@@ -1,0 +1,437 @@
+// Tests unwrap on purpose: a failure is the assertion.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use equi_api::Secret;
+use equi_api::client::ApiClient;
+use equi_api::wire::StepKind;
+use equi_core::accounts::{
+    AccountInfo, Accounts, AccountsError, ActiveAccount, FileStore, LoginProgress, MemoryStore,
+    SecretStore,
+};
+use equi_publisher::serve::{ExtraStep, RunningServer};
+use support::{FixtureRepo, publish_fixture, start_backend};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+struct Env {
+    // Kept alive for the server's storage and the data directory.
+    _storage: TempDir,
+    data: TempDir,
+    server: RunningServer,
+    api: ApiClient,
+    secrets: Arc<MemoryStore>,
+}
+
+impl Env {
+    async fn new(adjust: impl FnOnce(&mut equi_publisher::serve::ServeOptions)) -> Self {
+        let repo = FixtureRepo::new();
+        let (storage, _) = publish_fixture(&repo).await;
+        let (server, api) = start_backend(&storage, adjust).await;
+        Self {
+            _storage: storage,
+            data: tempfile::tempdir().unwrap(),
+            server,
+            api,
+            secrets: Arc::new(MemoryStore::new()),
+        }
+    }
+
+    fn accounts(&self, max: usize) -> Accounts {
+        Accounts::new(
+            self.api.clone(),
+            self.data.path().to_owned(),
+            self.secrets.clone(),
+            max,
+        )
+    }
+}
+
+fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+/// A full login with the demo credentials form and no extra step.
+async fn log_in(accounts: &Accounts, username: &str) -> Result<ActiveAccount, AccountsError> {
+    let mut flow = accounts.begin_login();
+    let LoginProgress::Step(step) = flow.start().await? else {
+        panic!("the first call must return a step");
+    };
+    assert_eq!(step.kind, StepKind::Form);
+    match flow
+        .submit(values(&[("username", username), ("password", "pw")]))
+        .await?
+    {
+        LoginProgress::Done(account) => Ok(account),
+        LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
+    }
+}
+
+fn refresh_token(env: &Env, uuid: Uuid) -> Secret {
+    env.secrets
+        .get(&format!("refresh:{uuid}"))
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn login_persists_across_a_fresh_accounts() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    assert!(accounts.list().unwrap().is_empty());
+
+    let active = log_in(&accounts, "Steve").await.unwrap();
+    assert_eq!(active.info().username, "Steve");
+
+    let fresh = env.accounts(3);
+    let list = fresh.list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(&list[0], active.info());
+
+    let again = fresh.activate(list[0].uuid).await.unwrap();
+    assert_eq!(again.info(), active.info());
+    let token = again.access_token().await.unwrap();
+    let account = env.api.account(&token).await.unwrap();
+    assert_eq!(account.uuid, active.info().uuid);
+}
+
+#[tokio::test]
+async fn an_extra_form_step_is_relayed() {
+    let env = Env::new(|o| o.extra_step = Some(ExtraStep::Form)).await;
+    let accounts = env.accounts(3);
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+    let LoginProgress::Step(step) = flow
+        .submit(values(&[("username", "Alex"), ("password", "x")]))
+        .await
+        .unwrap()
+    else {
+        panic!("expected the extra step");
+    };
+    assert_eq!(step.fields[0].id, "code");
+    assert!(accounts.list().unwrap().is_empty());
+
+    // A wrong answer is the backend's error; the flow stays usable.
+    let error = flow.submit(BTreeMap::new()).await.unwrap_err();
+    assert!(matches!(error, AccountsError::Api(_)), "{error:?}");
+
+    let LoginProgress::Done(active) = flow.submit(values(&[("code", "123456")])).await.unwrap()
+    else {
+        panic!("expected done");
+    };
+    assert_eq!(active.info().username, "Alex");
+    assert_eq!(accounts.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_external_step_is_polled_until_confirmed() {
+    let env = Env::new(|o| o.extra_step = Some(ExtraStep::External)).await;
+    let accounts = env.accounts(3);
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+    let LoginProgress::Step(step) = flow
+        .submit(values(&[("username", "Alex"), ("password", "x")]))
+        .await
+        .unwrap()
+    else {
+        panic!("expected the external step");
+    };
+    assert_eq!(step.kind, StepKind::External);
+    let url = step.url.clone().unwrap();
+
+    assert!(matches!(
+        flow.poll().await.unwrap(),
+        LoginProgress::Step(s) if s.kind == StepKind::External
+    ));
+    // The player opens the URL in the browser.
+    reqwest::get(url).await.unwrap().error_for_status().unwrap();
+    let LoginProgress::Done(active) = flow.poll().await.unwrap() else {
+        panic!("expected done");
+    };
+    assert_eq!(active.info().username, "Alex");
+}
+
+#[tokio::test]
+async fn submit_before_start_is_an_error() {
+    let env = Env::new(|_| {}).await;
+    let mut flow = env.accounts(3).begin_login();
+    let error = flow.submit(BTreeMap::new()).await.unwrap_err();
+    assert!(matches!(error, AccountsError::NotStarted), "{error:?}");
+}
+
+#[tokio::test]
+async fn max_accounts_rejects_a_new_account() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(1);
+    let steve = log_in(&accounts, "Steve").await.unwrap();
+    let before = accounts.list().unwrap();
+
+    let error = log_in(&accounts, "Alex").await.unwrap_err();
+    assert!(
+        matches!(error, AccountsError::TooManyAccounts { max: 1 }),
+        "{error:?}"
+    );
+    assert_eq!(accounts.list().unwrap(), before);
+    // Only Steve's refresh token is stored.
+    assert!(
+        env.secrets
+            .get(&format!("refresh:{}", steve.info().uuid))
+            .unwrap()
+            .is_some()
+    );
+
+    // A known account may log in again at the limit.
+    log_in(&accounts, "Steve").await.unwrap();
+    assert_eq!(accounts.list().unwrap(), before);
+}
+
+#[tokio::test]
+async fn the_same_username_twice_is_one_account() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    let first = log_in(&accounts, "Steve").await.unwrap();
+    let old_refresh = refresh_token(&env, first.info().uuid);
+    let second = log_in(&accounts, "Steve").await.unwrap();
+
+    assert_eq!(first.info().uuid, second.info().uuid);
+    assert_eq!(accounts.list().unwrap().len(), 1);
+    assert_ne!(refresh_token(&env, first.info().uuid), old_refresh);
+}
+
+#[tokio::test]
+async fn accounts_keep_insertion_order_and_switch_independently() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    let steve = log_in(&accounts, "Steve").await.unwrap();
+    let alex = log_in(&accounts, "Alex").await.unwrap();
+    let names: Vec<_> = accounts
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|a| a.username)
+        .collect();
+    assert_eq!(names, ["Steve", "Alex"]);
+
+    // Switching to Alex does not touch the handle a running game holds.
+    let game = accounts.activate(steve.info().uuid).await.unwrap();
+    let _alex = accounts.activate(alex.info().uuid).await.unwrap();
+    let token = game.access_token().await.unwrap();
+    assert_eq!(
+        env.api.account(&token).await.unwrap().username,
+        "Steve",
+        "the old handle keeps its account"
+    );
+}
+
+#[tokio::test]
+async fn a_short_lived_access_token_is_refreshed_and_the_rotation_stored() {
+    let env = Env::new(|o| o.access_ttl = Duration::from_secs(1)).await;
+    let accounts = env.accounts(3);
+    let active = log_in(&accounts, "Steve").await.unwrap();
+    let uuid = active.info().uuid;
+    let stored = refresh_token(&env, uuid);
+
+    // The token expires within the 30 s margin, so every call refreshes.
+    let first = active.access_token().await.unwrap();
+    let after_first = refresh_token(&env, uuid);
+    assert_ne!(after_first, stored);
+    let second = active.access_token().await.unwrap();
+    assert_ne!(first, second);
+    assert_ne!(refresh_token(&env, uuid), after_first);
+    env.api.account(&second).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fresh_access_token_is_cached() {
+    let env = Env::new(|_| {}).await;
+    let active = log_in(&env.accounts(3), "Steve").await.unwrap();
+    let stored = refresh_token(&env, active.info().uuid);
+    let a = active.access_token().await.unwrap();
+    let b = active.clone().access_token().await.unwrap();
+    assert_eq!(a, b);
+    assert_eq!(refresh_token(&env, active.info().uuid), stored);
+}
+
+#[tokio::test]
+async fn authorized_refreshes_once_on_401_and_retries() {
+    let env = Env::new(|_| {}).await;
+    let active = log_in(&env.accounts(3), "Steve").await.unwrap();
+    let calls = AtomicUsize::new(0);
+    let api = env.api.clone();
+
+    let profiles = active
+        .authorized(|token| {
+            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+            let api = api.clone();
+            async move {
+                // The first attempt is made with a token the backend rejects.
+                let token = if first { Secret::new("expired") } else { token };
+                api.profiles(&token).await
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(profiles[0].id, "main");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // A second 401 is not retried again.
+    let calls = AtomicUsize::new(0);
+    let error = active
+        .authorized(|_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let api = api.clone();
+            async move { api.profiles(&Secret::new("expired")).await }
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AccountsError::Api(e) if e.is_unauthorized()));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn two_accounts_on_one_dir_refresh_in_turn() {
+    let env = Env::new(|o| o.access_ttl = Duration::from_secs(1)).await;
+    let first = env.accounts(3);
+    let second = env.accounts(3);
+    let a = log_in(&first, "Steve").await.unwrap();
+    let b = second.activate(a.info().uuid).await.unwrap();
+
+    for _ in 0..3 {
+        let token = a.access_token().await.unwrap();
+        env.api.account(&token).await.unwrap();
+        let token = b.access_token().await.unwrap();
+        env.api.account(&token).await.unwrap();
+    }
+    // Concurrently as well.
+    let (x, y) = tokio::join!(a.access_token(), b.access_token());
+    env.api.account(&x.unwrap()).await.unwrap();
+    env.api.account(&y.unwrap()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rejected_refresh_token_means_log_in_again() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    let active = log_in(&accounts, "Steve").await.unwrap();
+    let uuid = active.info().uuid;
+
+    env.secrets
+        .set(&format!("refresh:{uuid}"), &Secret::new("revoked"))
+        .unwrap();
+    let error = accounts.activate(uuid).await.unwrap_err();
+    assert!(matches!(error, AccountsError::SessionExpired), "{error:?}");
+
+    env.secrets.delete(&format!("refresh:{uuid}")).unwrap();
+    let error = accounts.activate(uuid).await.unwrap_err();
+    assert!(matches!(error, AccountsError::SessionExpired), "{error:?}");
+
+    let unknown = accounts.activate(Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(unknown, AccountsError::UnknownAccount(_)));
+}
+
+#[tokio::test]
+async fn remove_logs_out_and_deletes_the_secret() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    let steve = log_in(&accounts, "Steve").await.unwrap();
+    let alex = log_in(&accounts, "Alex").await.unwrap();
+    let uuid = steve.info().uuid;
+    let refresh = refresh_token(&env, uuid);
+
+    accounts.remove(uuid).await.unwrap();
+    assert!(
+        env.secrets
+            .get(&format!("refresh:{uuid}"))
+            .unwrap()
+            .is_none()
+    );
+    let list = accounts.list().unwrap();
+    assert_eq!(
+        list.iter().map(|a| &a.username[..]).collect::<Vec<_>>(),
+        ["Alex"]
+    );
+    assert!(
+        refresh_token(&env, alex.info().uuid)
+            .expose()
+            .starts_with("r-")
+    );
+
+    // The backend forgot the account's refresh tokens, even the rotated one.
+    assert!(env.api.refresh(&refresh).await.is_err());
+    let error = accounts.remove(uuid).await.unwrap_err();
+    assert!(matches!(error, AccountsError::UnknownAccount(_)));
+
+    // Removing frees a slot.
+    let full = env.accounts(2);
+    log_in(&full, "Steve").await.unwrap();
+}
+
+#[tokio::test]
+async fn remove_works_when_the_backend_is_gone() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    let steve = log_in(&accounts, "Steve").await.unwrap();
+    let uuid = steve.info().uuid;
+    env.server.shutdown().await;
+
+    accounts.remove(uuid).await.unwrap();
+    assert!(accounts.list().unwrap().is_empty());
+    assert!(
+        env.secrets
+            .get(&format!("refresh:{uuid}"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn tokens_never_show_in_debug_output() {
+    let env = Env::new(|_| {}).await;
+    let accounts = env.accounts(3);
+    let active = log_in(&accounts, "Steve").await.unwrap();
+    let access = active.access_token().await.unwrap();
+    let refresh = refresh_token(&env, active.info().uuid);
+
+    let dump = format!(
+        "{active:?} {accounts:?} {:?} {access:?} {refresh:?}",
+        accounts.begin_login()
+    );
+    for secret in [&access, &refresh] {
+        assert!(!dump.contains(secret.expose()), "{dump}");
+    }
+    assert!(dump.contains("Steve"));
+}
+
+#[tokio::test]
+async fn a_file_store_works_across_accounts_instances() {
+    let env = Env::new(|_| {}).await;
+    let store: Arc<dyn SecretStore> =
+        Arc::new(FileStore::new(env.data.path().join("secrets.json")));
+    let make = || {
+        Accounts::new(
+            env.api.clone(),
+            env.data.path().to_owned(),
+            store.clone(),
+            3,
+        )
+    };
+    let steve = log_in(&make(), "Steve").await.unwrap();
+    let alex = log_in(&make(), "Alex").await.unwrap();
+
+    let list: Vec<AccountInfo> = make().list().unwrap();
+    assert_eq!(list.len(), 2);
+    make().activate(steve.info().uuid).await.unwrap();
+    make().activate(alex.info().uuid).await.unwrap();
+
+    let text = std::fs::read_to_string(env.data.path().join("secrets.json")).unwrap();
+    assert!(text.contains(&format!("refresh:{}", steve.info().uuid)));
+}
