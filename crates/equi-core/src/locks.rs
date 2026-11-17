@@ -1,0 +1,86 @@
+//! Inter-process advisory locks under `<data>/locks/`.
+//!
+//! Locks conflict across file handles, also inside one process, so the same
+//! code serves several launcher instances and several tasks of one instance.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
+use std::path::Path;
+
+use equi_format::paths::ProfileId;
+
+use crate::data_dir::Layout;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    #[error("lock file {path}: {source}")]
+    Io {
+        path: std::path::PathBuf,
+        source: io::Error,
+    },
+}
+
+/// An exclusive lock; released when dropped.
+#[derive(Debug)]
+pub struct FileLock {
+    _file: File,
+}
+
+fn open(path: &Path) -> Result<File, LockError> {
+    let io_err = |source| LockError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(io_err)?;
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(io_err)
+}
+
+fn lock_blocking(path: &Path) -> Result<FileLock, LockError> {
+    let file = open(path)?;
+    file.lock().map_err(|source| LockError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(FileLock { _file: file })
+}
+
+async fn lock_async(path: std::path::PathBuf) -> Result<FileLock, LockError> {
+    let for_error = path.clone();
+    tokio::task::spawn_blocking(move || lock_blocking(&path))
+        .await
+        .map_err(|e| LockError::Io {
+            path: for_error,
+            source: io::Error::other(e),
+        })?
+}
+
+/// Waits for the exclusive sync lock of a profile (`<id>.sync.lock`).
+pub async fn lock_sync(layout: &Layout, profile: &ProfileId) -> Result<FileLock, LockError> {
+    lock_async(layout.locks().join(format!("{profile}.sync.lock"))).await
+}
+
+/// Takes the run lock of a profile (`<id>.run.lock`) if nobody holds it.
+/// Held for as long as the game of that profile runs.
+pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileLock>, LockError> {
+    let path = layout.locks().join(format!("{profile}.run.lock"));
+    let file = open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(FileLock { _file: file })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(source)) => Err(LockError::Io { path, source }),
+    }
+}
+
+/// Waits for the exclusive lock `<name>.lock`, for resources shared by all
+/// profiles (`assets`, `java`).
+pub async fn lock_named(layout: &Layout, name: &str) -> Result<FileLock, LockError> {
+    lock_async(layout.locks().join(format!("{name}.lock"))).await
+}
