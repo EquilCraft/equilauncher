@@ -32,5 +32,6 @@ walkdir.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+clap.workspace = true
 equi-publisher.workspace = true
 tempfile.workspace = true

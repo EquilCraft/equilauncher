@@ -1,0 +1,436 @@
+//! Play end to end against `serve --memory`'s backend, with a stub `java`: a
+//! shell script that records its arguments in its working directory.
+#![cfg(unix)]
+// Tests unwrap on purpose: a failure is the assertion.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST};
+use axum::http::{Method, Response};
+use equi_api::client::{ApiClient, ClientError};
+use equi_api::wire::{ProfileInfo, StepKind};
+use equi_core::accounts::{Accounts, ActiveAccount, LoginProgress, MemoryStore};
+use equi_core::config::CoreConfig;
+use equi_core::data_dir::Layout;
+use equi_core::download::Progress;
+use equi_core::game::{GameOutputLine, OutputStream};
+use equi_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
+use equi_format::platform::Platform;
+use equi_publisher::serve::RunningServer;
+use support::{FixtureRepo, publish_fixture, start_backend};
+use tempfile::TempDir;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use url::Url;
+
+const PROFILE: &str = r#"
+main_class = "net.minecraft.Main"
+classpath = ["libraries/lib.jar"]
+strict = ["libraries", "mods"]
+jvm_args = ["-Xmx${max_memory}M", "-Dauth=${auth_url}"]
+game_args = ["--username", "${username}", "--accessToken", "${access_token}"]
+
+[java]
+dir = "runtimes/java17"
+executable = "bin/java"
+"#;
+
+/// Records its arguments one per line in `args.txt` and then `started`. When
+/// `wait` exists in the working directory it keeps running until `stop` does
+/// (at most 20 s).
+const STUB_JAVA: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > args.txt
+echo out-line
+echo err-line >&2
+: > started
+if [ -f wait ]; then
+  i=0
+  while [ ! -f stop ] && [ $i -lt 200 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+exit 0
+"#;
+
+struct ProxyState {
+    target: Url,
+    http: reqwest::Client,
+    session_ids: Mutex<Vec<String>>,
+}
+
+/// A transparent proxy in front of the backend that notes the ids of the
+/// sessions it creates; the core does not hand the id out.
+struct Proxy {
+    url: Url,
+    state: Arc<ProxyState>,
+    task: JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn start(target: Url) -> Self {
+        let state = Arc::new(ProxyState {
+            target,
+            http: reqwest::Client::new(),
+            session_ids: Mutex::new(Vec::new()),
+        });
+        let app = Router::new()
+            .fallback(forward)
+            .with_state(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self { url, state, task }
+    }
+
+    fn session_ids(&self) -> Vec<String> {
+        self.state.session_ids.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Response<Body> {
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let target = state
+        .target
+        .join(
+            parts
+                .uri
+                .path_and_query()
+                .unwrap()
+                .as_str()
+                .trim_start_matches('/'),
+        )
+        .unwrap();
+    let mut forwarded = state.http.request(parts.method.clone(), target).body(body);
+    for (name, value) in &parts.headers {
+        if name != HOST && name != CONTENT_LENGTH {
+            forwarded = forwarded.header(name, value);
+        }
+    }
+    let answer = forwarded.send().await.unwrap();
+    let status = answer.status();
+    let content_type = answer.headers().get(CONTENT_TYPE).cloned();
+    let bytes = answer.bytes().await.unwrap();
+    if parts.method == Method::POST && parts.uri.path() == "/sessions" {
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let id = json["id"].as_str().unwrap().to_owned();
+        state.session_ids.lock().unwrap().push(id);
+    }
+    let mut response = Response::builder().status(status);
+    if let Some(content_type) = content_type {
+        response = response.header(CONTENT_TYPE, content_type);
+    }
+    response.body(Body::from(bytes)).unwrap()
+}
+
+struct Env {
+    // Kept alive for the server's storage and the player's data directory.
+    _storage: TempDir,
+    data: TempDir,
+    server: RunningServer,
+    proxy: Proxy,
+    api: ApiClient,
+    accounts: Accounts,
+    config: CoreConfig,
+}
+
+impl Env {
+    async fn new() -> Self {
+        let repo = FixtureRepo::new();
+        repo.write("main/profile.toml", PROFILE.as_bytes());
+        repo.write("runtimes/java17/bin/java", STUB_JAVA.as_bytes());
+        repo.set_mode("runtimes/java17/bin/java", 0o755);
+        let (storage, key) = publish_fixture(&repo).await;
+        // Sessions live 3 s, so they are extended every second.
+        let (server, api) = start_backend(&storage, |o| {
+            o.session_ttl = Duration::from_secs(3);
+        })
+        .await;
+        let proxy = Proxy::start(server.base_url.clone()).await;
+        let data = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(
+            api.clone(),
+            data.path().to_owned(),
+            Arc::new(MemoryStore::new()),
+            3,
+        );
+        let config = CoreConfig::new("demo".to_owned(), proxy.url.clone(), vec![key.public_key()]);
+        Self {
+            _storage: storage,
+            data,
+            server,
+            proxy,
+            api,
+            accounts,
+            config,
+        }
+    }
+
+    fn instance(&self) -> Instance {
+        let platform = Platform::current().unwrap();
+        Instance::open(self.config.clone(), Layout::new(self.data.path()), platform).unwrap()
+    }
+
+    fn game_dir(&self) -> PathBuf {
+        self.data.path().join("clients/main")
+    }
+
+    /// Makes the stub keep running until `stop` is written to the game dir.
+    fn set_wait_mode(&self) {
+        fs::create_dir_all(self.game_dir()).unwrap();
+        fs::write(self.game_dir().join("wait"), b"").unwrap();
+    }
+
+    async fn log_in(&self, username: &str) -> ActiveAccount {
+        let mut flow = self.accounts.begin_login();
+        let LoginProgress::Step(step) = flow.start().await.unwrap() else {
+            panic!("the first call must return a step");
+        };
+        assert_eq!(step.kind, StepKind::Form);
+        let values: BTreeMap<String, String> = [("username", username), ("password", "pw")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        match flow.submit(values).await.unwrap() {
+            LoginProgress::Done(account) => account,
+            LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
+        }
+    }
+
+    async fn profile(&self, account: &ActiveAccount) -> ProfileInfo {
+        let token = account.access_token().await.unwrap();
+        let mut profiles = self.api.profiles(&token).await.unwrap();
+        assert_eq!(profiles.len(), 1);
+        profiles.remove(0)
+    }
+}
+
+fn request(profile: &ProfileInfo) -> PlayRequest {
+    PlayRequest {
+        profile: profile.clone(),
+        selection: None,
+        max_memory_mib: 512,
+    }
+}
+
+fn events() -> PlayEvents {
+    PlayEvents {
+        progress: watch::channel(Progress::default()).0,
+        output: None,
+    }
+}
+
+type PlayHandle = JoinHandle<Result<PlayOutcome, InstanceError>>;
+
+fn spawn_play(
+    instance: &Arc<Instance>,
+    account: &ActiveAccount,
+    profile: &ProfileInfo,
+) -> PlayHandle {
+    let instance = Arc::clone(instance);
+    let account = account.clone();
+    let request = request(profile);
+    tokio::spawn(async move { instance.play(&account, request, events()).await })
+}
+
+async fn wait_for(path: &Path) {
+    for _ in 0..500 {
+        if path.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{} did not appear", path.display());
+}
+
+fn args_of(env: &Env) -> Vec<String> {
+    fs::read_to_string(env.game_dir().join("args.txt"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn play_runs_the_game_and_ends_the_session() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = env.instance();
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let with_output = PlayEvents {
+        output: Some(tx),
+        ..events()
+    };
+    let outcome = instance
+        .play(&steve, request(&profile), with_output)
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
+    assert!(outcome.sync.downloaded > 0);
+
+    let auth_url = env.server.base_url.join("yggdrasil").unwrap();
+    let args = args_of(&env);
+    assert_eq!(
+        args[..6],
+        [
+            "-Xmx512M".to_owned(),
+            format!("-Dauth={auth_url}"),
+            "net.minecraft.Main".to_owned(),
+            "--username".to_owned(),
+            "Steve".to_owned(),
+            "--accessToken".to_owned(),
+        ]
+    );
+    assert_eq!(args.len(), 7);
+    assert!(args[6].starts_with("g-"), "{}", args[6]);
+
+    let mut lines = Vec::new();
+    while let Some(line) = rx.recv().await {
+        lines.push(line);
+    }
+    let line = |stream, text: &str| GameOutputLine {
+        stream,
+        line: text.to_owned(),
+    };
+    assert!(lines.contains(&line(OutputStream::Stdout, "out-line")));
+    assert!(lines.contains(&line(OutputStream::Stderr, "err-line")));
+
+    // The session is revoked: extending it now finds nothing.
+    let ids = env.proxy.session_ids();
+    assert_eq!(ids.len(), 1);
+    let token = steve.access_token().await.unwrap();
+    let err = env.api.extend_session(&token, &ids[0]).await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Api { status: 404, .. }),
+        "{err:?}"
+    );
+
+    // Nothing changed, so the next Play only looks for missing files.
+    let again = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(again.sync.hashed, 0);
+    assert_eq!(again.sync.downloaded, 0);
+    assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn switching_accounts_does_not_end_a_running_game() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let play = spawn_play(&instance, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    env.accounts.activate(alex.info().uuid).await.unwrap();
+    // Longer than the 3 s session lifetime: only extends keep it alive.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(outcome.exit.session_ok);
+}
+
+#[tokio::test]
+async fn editing_a_strict_file_kills_the_game_and_the_next_play_restores_it() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let play = spawn_play(&instance, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    let lib = env.game_dir().join("libraries/lib.jar");
+    fs::write(&lib, b"patched").unwrap();
+
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, None, "the game must be killed");
+    let tampered = outcome.exit.tampered.unwrap();
+    assert!(tampered.ends_with("libraries/lib.jar"), "{tampered:?}");
+    assert!(outcome.exit.session_ok);
+
+    fs::remove_file(env.game_dir().join("wait")).unwrap();
+    let again = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert!(again.sync.hashed > 0);
+    assert_eq!(again.sync.downloaded, 1);
+    assert_eq!(fs::read(&lib).unwrap(), b"library");
+    assert_eq!(again.exit.tampered, None);
+    assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn a_second_play_in_one_instance_is_refused() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let play = spawn_play(&instance, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    let err = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstanceError::AlreadyRunning), "{err:?}");
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    assert!(play.await.unwrap().unwrap().exit.session_ok);
+}
+
+#[tokio::test]
+async fn another_instance_cannot_run_the_same_profile() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    let second = env.instance();
+    let err = second
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstanceError::ProfileRunning), "{err:?}");
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    assert!(play.await.unwrap().unwrap().exit.session_ok);
+}
