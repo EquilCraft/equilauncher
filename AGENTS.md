@@ -122,3 +122,5 @@ Track work in Beads (`bd`), not markdown TODO lists: `bd ready`, `bd show <id>`,
 - check: opus xhigh
 - act: sonnet medium
 - review: epic
+- merge: opus medium
+- parallel: yes
