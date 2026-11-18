@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn writes_to_file_and_flushes_on_drop() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/logs/equi.log");
+        let path = dir.path().join("nested/logs/equil.log");
         let (sub, guard) = build(Some(&path), info_filter()).unwrap();
         tracing::subscriber::with_default(sub, || {
             tracing::info!("hello from the test");
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn appends_to_existing_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("equi.log");
+        let path = dir.path().join("equil.log");
         for msg in ["first run", "second run"] {
             let (sub, guard) = build(Some(&path), info_filter()).unwrap();
             tracing::subscriber::with_default(sub, || tracing::info!("{msg}"));
