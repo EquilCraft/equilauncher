@@ -12,8 +12,8 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-equi-core.workspace = true
-equi-ui.workspace = true
+equil-core.workspace = true
+equil-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui_tokio.workspace = true

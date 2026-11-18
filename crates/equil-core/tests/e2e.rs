@@ -1,0 +1,916 @@
+//! Play end to end against `serve --memory`'s backend, with a stub `java`: a
+//! shell script that records its arguments in its working directory.
+#![cfg(unix)]
+// Tests unwrap on purpose: a failure is the assertion.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST};
+use axum::http::{Method, Response, StatusCode, Uri};
+use equil_api::client::{ApiClient, ClientError};
+use equil_api::wire::{ProfileInfo, StepKind};
+use equil_core::accounts::{Accounts, ActiveAccount, LoginProgress, MemoryStore};
+use equil_core::config::CoreConfig;
+use equil_core::data_dir::Layout;
+use equil_core::download::Progress;
+use equil_core::game::{GameOutputLine, OutputStream};
+use equil_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
+use equil_core::sync::{ModSelection, SyncError, SyncReport};
+use equil_format::platform::Platform;
+use equil_format::sign::SecretKey;
+use equil_publisher::publish::{MojangUrls, PublishOptions, publish};
+use equil_publisher::serve::RunningServer;
+use equil_publisher::storage::open_store;
+use support::{FixtureRepo, signing_key, start_backend};
+use tempfile::TempDir;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use url::Url;
+
+const PROFILE: &str = r#"
+main_class = "net.minecraft.Main"
+classpath = ["libraries/lib.jar"]
+strict = ["libraries", "mods"]
+jvm_args = ["-Xmx${max_memory}M", "-Dauth=${auth_url}"]
+game_args = ["--username", "${username}", "--accessToken", "${access_token}"]
+
+[java]
+dir = "runtimes/java17"
+executable = "bin/java"
+"#;
+
+/// Records its arguments one per line in `args.txt` and then `started`. When
+/// `wait` exists in the working directory it keeps running until `stop` does
+/// (at most 20 s).
+const STUB_JAVA: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > args.txt
+echo out-line
+echo err-line >&2
+: > started
+if [ -f wait ]; then
+  i=0
+  while [ ! -f stop ] && [ $i -lt 200 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+exit 0
+"#;
+
+struct ProxyState {
+    target: Url,
+    http: reqwest::Client,
+    session_ids: Mutex<Vec<String>>,
+}
+
+/// A transparent proxy in front of the backend that notes the ids of the
+/// sessions it creates; the core does not hand the id out.
+struct Proxy {
+    url: Url,
+    state: Arc<ProxyState>,
+    task: JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn start(target: Url) -> Self {
+        let state = Arc::new(ProxyState {
+            target,
+            http: reqwest::Client::new(),
+            session_ids: Mutex::new(Vec::new()),
+        });
+        let app = Router::new()
+            .fallback(forward)
+            .with_state(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self { url, state, task }
+    }
+
+    fn session_ids(&self) -> Vec<String> {
+        self.state.session_ids.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Response<Body> {
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let target = state
+        .target
+        .join(
+            parts
+                .uri
+                .path_and_query()
+                .unwrap()
+                .as_str()
+                .trim_start_matches('/'),
+        )
+        .unwrap();
+    let mut forwarded = state.http.request(parts.method.clone(), target).body(body);
+    for (name, value) in &parts.headers {
+        if name != HOST && name != CONTENT_LENGTH {
+            forwarded = forwarded.header(name, value);
+        }
+    }
+    let answer = forwarded.send().await.unwrap();
+    let status = answer.status();
+    let content_type = answer.headers().get(CONTENT_TYPE).cloned();
+    let bytes = answer.bytes().await.unwrap();
+    if parts.method == Method::POST && parts.uri.path() == "/sessions" {
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let id = json["id"].as_str().unwrap().to_owned();
+        state.session_ids.lock().unwrap().push(id);
+    }
+    let mut response = Response::builder().status(status);
+    if let Some(content_type) = content_type {
+        response = response.header(CONTENT_TYPE, content_type);
+    }
+    response.body(Body::from(bytes)).unwrap()
+}
+
+async fn publish_options(
+    repo: &FixtureRepo,
+    key: &SecretKey,
+    mojang: Option<&MojangUrls>,
+    storage: &TempDir,
+) {
+    let store = open_store(storage.path().to_str().unwrap()).unwrap();
+    let mut options = PublishOptions::new(repo.root.clone(), key.clone());
+    if let Some(mojang) = mojang {
+        options.mojang = mojang.clone();
+    }
+    publish(store, &options).await.unwrap();
+}
+
+/// A local stand-in for Mojang: the version manifest `1.8` with the asset
+/// index `5` and the objects, which map to resources.
+async fn fake_mojang() -> MojangUrls {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let url = |path: &str| base.join(path).unwrap().to_string();
+    let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
+    routes.insert(
+        "/manifest.json".into(),
+        format!(
+            r#"{{"versions":[{{"id":"1.8","type":"release","url":"{}"}}]}}"#,
+            url("v/1.8.json")
+        )
+        .into_bytes(),
+    );
+    routes.insert(
+        "/v/1.8.json".into(),
+        format!(
+            r#"{{"assetIndex":{{"id":"5","url":"{}"}}}}"#,
+            url("indexes/5.json")
+        )
+        .into_bytes(),
+    );
+    let mut objects = Vec::new();
+    for (name, sha1, content) in MOJANG_ASSETS {
+        objects.push(format!(
+            r#""{name}":{{"hash":"{sha1}","size":{}}}"#,
+            content.len()
+        ));
+        routes.insert(
+            format!("/res/{}/{sha1}", &sha1[..2]),
+            content.as_bytes().to_vec(),
+        );
+    }
+    routes.insert(
+        "/indexes/5.json".into(),
+        format!(
+            r#"{{"map_to_resources":true,"objects":{{{}}}}}"#,
+            objects.join(",")
+        )
+        .into_bytes(),
+    );
+    let routes = Arc::new(routes);
+    let app = Router::new()
+        .fallback(
+            |State(routes): State<Arc<HashMap<String, Vec<u8>>>>, uri: Uri| async move {
+                match routes.get(uri.path()) {
+                    Some(body) => (StatusCode::OK, body.clone()),
+                    None => (StatusCode::NOT_FOUND, Vec::new()),
+                }
+            },
+        )
+        .with_state(routes);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    MojangUrls {
+        version_manifest: base.join("manifest.json").unwrap(),
+        resources: base.join("res/").unwrap(),
+    }
+}
+
+/// Name, fake sha1 and content of the assets of the fake Mojang.
+const MOJANG_ASSETS: [(&str, &str, &str); 2] = [
+    (
+        "icons/icon.png",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "icon bytes",
+    ),
+    (
+        "minecraft/lang/en_US.lang",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "lang bytes",
+    ),
+];
+
+struct Env {
+    // Kept alive for the server's storage and the player's data directory.
+    storage: TempDir,
+    repo: FixtureRepo,
+    key: SecretKey,
+    mojang: Option<MojangUrls>,
+    data: TempDir,
+    server: RunningServer,
+    proxy: Proxy,
+    api: ApiClient,
+    accounts: Accounts,
+    config: CoreConfig,
+}
+
+impl Env {
+    async fn new() -> Self {
+        Self::with_profile(PROFILE).await
+    }
+
+    async fn with_profile(profile: &str) -> Self {
+        Self::with_mojang(profile, None).await
+    }
+
+    /// `mojang` is where every publish of this env fetches the assets from;
+    /// without it the default URLs are used, which a profile without an
+    /// `asset_index` never contacts.
+    async fn with_mojang(profile: &str, mojang: Option<MojangUrls>) -> Self {
+        Self::build(profile, mojang, false).await
+    }
+
+    /// Two profiles, `main` and `second`, on the same runtime `java17`.
+    async fn two_profiles() -> Self {
+        Self::build(PROFILE, None, true).await
+    }
+
+    async fn build(profile: &str, mojang: Option<MojangUrls>, second: bool) -> Self {
+        let repo = FixtureRepo::new();
+        repo.write("main/profile.toml", profile.as_bytes());
+        if second {
+            repo.write("second/profile.toml", profile.as_bytes());
+            repo.write("second/client/libraries/lib.jar", b"library");
+        }
+        repo.write("runtimes/java17/bin/java", STUB_JAVA.as_bytes());
+        repo.write("runtimes/java17/lib/modules", b"java modules");
+        repo.set_mode("runtimes/java17/bin/java", 0o755);
+        let storage = tempfile::tempdir().unwrap();
+        let key = signing_key();
+        publish_options(&repo, &key, mojang.as_ref(), &storage).await;
+        // Sessions live 3 s, so they are extended every second.
+        let (server, api) = start_backend(&storage, |o| {
+            o.session_ttl = Duration::from_secs(3);
+        })
+        .await;
+        let proxy = Proxy::start(server.base_url.clone()).await;
+        let data = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(
+            api.clone(),
+            data.path().to_owned(),
+            Arc::new(MemoryStore::new()),
+            3,
+        );
+        let config = CoreConfig::new("demo".to_owned(), proxy.url.clone(), vec![key.public_key()]);
+        Self {
+            storage,
+            repo,
+            key,
+            mojang,
+            data,
+            server,
+            proxy,
+            api,
+            accounts,
+            config,
+        }
+    }
+
+    /// Publishes the repo again, e.g. after a file of it changed.
+    async fn republish(&self) {
+        publish_options(&self.repo, &self.key, self.mojang.as_ref(), &self.storage).await;
+    }
+
+    fn instance(&self) -> Instance {
+        let platform = Platform::current().unwrap();
+        Instance::open(self.config.clone(), Layout::new(self.data.path()), platform).unwrap()
+    }
+
+    fn game_dir(&self) -> PathBuf {
+        self.data.path().join("clients/main")
+    }
+
+    fn java_dir(&self) -> PathBuf {
+        self.data.path().join("java")
+    }
+
+    fn modules(&self) -> PathBuf {
+        self.java_dir().join("runtimes/java17/lib/modules")
+    }
+
+    /// Publishes a changed Java runtime file.
+    async fn republish_java(&self, content: &[u8]) {
+        self.repo.write("runtimes/java17/lib/modules", content);
+        self.republish().await;
+    }
+
+    /// Makes the stub keep running until `stop` is written to the game dir.
+    fn set_wait_mode(&self) {
+        fs::create_dir_all(self.game_dir()).unwrap();
+        fs::write(self.game_dir().join("wait"), b"").unwrap();
+    }
+
+    async fn log_in(&self, username: &str) -> ActiveAccount {
+        let mut flow = self.accounts.begin_login();
+        let LoginProgress::Step(step) = flow.start().await.unwrap() else {
+            panic!("the first call must return a step");
+        };
+        assert_eq!(step.kind, StepKind::Form);
+        let values: BTreeMap<String, String> = [("username", username), ("password", "pw")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        match flow.submit(values).await.unwrap() {
+            LoginProgress::Done(account) => account,
+            LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
+        }
+    }
+
+    async fn profile(&self, account: &ActiveAccount) -> ProfileInfo {
+        let token = account.access_token().await.unwrap();
+        let mut profiles = self.api.profiles(&token).await.unwrap();
+        assert_eq!(profiles.len(), 1);
+        profiles.remove(0)
+    }
+
+    /// The profile `id` among several.
+    async fn profile_by_id(&self, account: &ActiveAccount, id: &str) -> ProfileInfo {
+        let token = account.access_token().await.unwrap();
+        let profiles = self.api.profiles(&token).await.unwrap();
+        profiles.into_iter().find(|p| p.id == id).unwrap()
+    }
+}
+
+fn request(profile: &ProfileInfo) -> PlayRequest {
+    PlayRequest {
+        profile: profile.clone(),
+        selection: None,
+        max_memory_mib: 512,
+    }
+}
+
+fn events() -> PlayEvents {
+    PlayEvents {
+        progress: watch::channel(Progress::default()).0,
+        output: None,
+    }
+}
+
+type PlayHandle = JoinHandle<Result<PlayOutcome, InstanceError>>;
+
+fn spawn_play(
+    instance: &Arc<Instance>,
+    account: &ActiveAccount,
+    profile: &ProfileInfo,
+) -> PlayHandle {
+    let instance = Arc::clone(instance);
+    let account = account.clone();
+    let request = request(profile);
+    tokio::spawn(async move { instance.play(&account, request, events()).await })
+}
+
+async fn wait_for(path: &Path) {
+    for _ in 0..500 {
+        if path.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{} did not appear", path.display());
+}
+
+fn args_of(env: &Env) -> Vec<String> {
+    fs::read_to_string(env.game_dir().join("args.txt"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn play_runs_the_game_and_ends_the_session() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = env.instance();
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let with_output = PlayEvents {
+        output: Some(tx),
+        ..events()
+    };
+    let outcome = instance
+        .play(&steve, request(&profile), with_output)
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
+    assert!(outcome.sync.downloaded > 0);
+
+    let auth_url = env.server.base_url.join("yggdrasil").unwrap();
+    let args = args_of(&env);
+    assert_eq!(
+        args[..6],
+        [
+            "-Xmx512M".to_owned(),
+            format!("-Dauth={auth_url}"),
+            "net.minecraft.Main".to_owned(),
+            "--username".to_owned(),
+            "Steve".to_owned(),
+            "--accessToken".to_owned(),
+        ]
+    );
+    assert_eq!(args.len(), 7);
+    assert!(args[6].starts_with("g-"), "{}", args[6]);
+
+    let mut lines = Vec::new();
+    while let Some(line) = rx.recv().await {
+        lines.push(line);
+    }
+    let line = |stream, text: &str| GameOutputLine {
+        stream,
+        line: text.to_owned(),
+    };
+    assert!(lines.contains(&line(OutputStream::Stdout, "out-line")));
+    assert!(lines.contains(&line(OutputStream::Stderr, "err-line")));
+
+    // The session is revoked: extending it now finds nothing.
+    let ids = env.proxy.session_ids();
+    assert_eq!(ids.len(), 1);
+    let token = steve.access_token().await.unwrap();
+    let err = env.api.extend_session(&token, &ids[0]).await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Api { status: 404, .. }),
+        "{err:?}"
+    );
+
+    // Nothing changed, so the next Play only looks for missing files.
+    let again = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(again.sync.hashed, 0);
+    assert_eq!(again.sync.downloaded, 0);
+    assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn switching_accounts_does_not_end_a_running_game() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let play = spawn_play(&instance, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    env.accounts.activate(alex.info().uuid).await.unwrap();
+    // Longer than the 3 s session lifetime: only extends keep it alive.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(outcome.exit.session_ok);
+}
+
+#[tokio::test]
+async fn editing_a_strict_file_kills_the_game_and_the_next_play_restores_it() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let play = spawn_play(&instance, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    let lib = env.game_dir().join("libraries/lib.jar");
+    fs::write(&lib, b"patched").unwrap();
+
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, None, "the game must be killed");
+    let tampered = outcome.exit.tampered.unwrap();
+    assert!(tampered.ends_with("libraries/lib.jar"), "{tampered:?}");
+    assert!(outcome.exit.session_ok);
+
+    fs::remove_file(env.game_dir().join("wait")).unwrap();
+    let again = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert!(again.sync.hashed > 0);
+    assert_eq!(again.sync.downloaded, 1);
+    assert_eq!(fs::read(&lib).unwrap(), b"library");
+    assert_eq!(again.exit.tampered, None);
+    assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn a_second_play_in_one_instance_is_refused() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let play = spawn_play(&instance, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    let err = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstanceError::AlreadyRunning), "{err:?}");
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    assert!(play.await.unwrap().unwrap().exit.session_ok);
+}
+
+/// Every file under `dir` as relative path and content.
+fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(dir) {
+        let entry = entry.unwrap();
+        if entry.file_type().is_file() {
+            let rel = entry.path().strip_prefix(dir).unwrap();
+            out.insert(
+                rel.to_string_lossy().into_owned(),
+                fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    out
+}
+
+/// The only alt copy directory under `alts/`.
+fn alt_dir(env: &Env) -> Option<PathBuf> {
+    let alts = env.data.path().join("alts");
+    let mut dirs: Vec<_> = fs::read_dir(alts)
+        .ok()?
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    assert!(dirs.len() <= 1, "{dirs:?}");
+    dirs.pop()
+}
+
+#[tokio::test]
+async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+    let real_before = snapshot(&env.game_dir());
+
+    let second = Arc::new(env.instance());
+    let alt_play = spawn_play(&second, &alex, &profile);
+    // The copy starts with the real args.txt (Steve); wait for Alex's.
+    let args_in_alt = || {
+        alt_dir(&env)
+            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
+            .unwrap_or_default()
+    };
+    for _ in 0..500 {
+        if args_in_alt().lines().any(|l| l == "Alex") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        args_in_alt().lines().any(|l| l == "Alex"),
+        "{}",
+        args_in_alt()
+    );
+    let alt = alt_dir(&env).unwrap();
+    assert!(
+        alt.join("config")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "config is linked"
+    );
+    // The real game still runs for Steve.
+    assert!(
+        fs::read_to_string(env.game_dir().join("args.txt"))
+            .unwrap()
+            .lines()
+            .any(|l| l == "Steve")
+    );
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(outcome.exit.session_ok);
+    assert!(outcome.alt_warnings.is_empty());
+    // The manifest is what the real client has: nothing is synced.
+    assert_eq!(outcome.sync, SyncReport::default());
+
+    assert!(!alt.exists(), "the copy is deleted after the game");
+    assert_eq!(alt_dir(&env), None);
+    assert!(
+        !env.data
+            .path()
+            .join("alts")
+            .read_dir()
+            .unwrap()
+            .any(|_| true)
+    );
+    assert_eq!(snapshot(&env.game_dir()), real_before);
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let first_outcome = play.await.unwrap().unwrap();
+    assert!(first_outcome.alt_warnings.is_empty());
+    assert!(first_outcome.exit.session_ok);
+}
+
+#[tokio::test]
+async fn a_republish_gives_a_running_game_an_alt_copy_of_its_old_files() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+    let real_before = snapshot(&env.game_dir());
+
+    // The admin publishes a new library while Steve plays.
+    env.repo
+        .write("main/client/libraries/lib.jar", b"library v2");
+    env.republish().await;
+
+    // Alex asks for another mod selection than the real client has.
+    let second = Arc::new(env.instance());
+    let alex_request = PlayRequest {
+        selection: Some(ModSelection(["other".into()].into())),
+        ..request(&profile)
+    };
+    let alt_play = {
+        let second = Arc::clone(&second);
+        let alex = alex.clone();
+        tokio::spawn(async move { second.play(&alex, alex_request, events()).await })
+    };
+    let args_in_alt = || {
+        alt_dir(&env)
+            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
+            .unwrap_or_default()
+    };
+    for _ in 0..500 {
+        if args_in_alt().lines().any(|l| l == "Alex") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        args_in_alt().lines().any(|l| l == "Alex"),
+        "{}",
+        args_in_alt()
+    );
+    let alt = alt_dir(&env).unwrap();
+    // Nothing is synced into the copy: it has the old library.
+    assert_eq!(fs::read(alt.join("libraries/lib.jar")).unwrap(), b"library");
+    assert_eq!(snapshot(&env.game_dir()), real_before);
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.sync, SyncReport::default());
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
+    assert_eq!(alt_dir(&env), None);
+    assert_eq!(snapshot(&env.game_dir()), real_before);
+
+    // Steve's game was not killed: it ends by itself.
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
+
+    // Once nobody runs the profile, Alex plays in the real client, which is
+    // synced to the new library.
+    fs::remove_file(env.game_dir().join("wait")).unwrap();
+    let outcome = second
+        .play(&alex, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.sync.downloaded, 1);
+    assert_eq!(
+        fs::read(env.game_dir().join("libraries/lib.jar")).unwrap(),
+        b"library v2"
+    );
+}
+
+#[tokio::test]
+async fn the_working_dir_is_created_before_the_game_starts() {
+    let profile_toml = PROFILE.replace("[java]", "working_dir = \"run\"\n\n[java]");
+    let env = Env::with_profile(&profile_toml).await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    assert!(!env.game_dir().join("run").exists());
+
+    let outcome = env
+        .instance()
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    // The stub records its arguments in its working directory.
+    assert!(env.game_dir().join("run/args.txt").is_file());
+}
+
+#[tokio::test]
+async fn strict_resources_keep_the_map_to_resources_copies() {
+    let profile_toml = PROFILE.replace(
+        "strict = [\"libraries\", \"mods\"]",
+        "strict = [\"libraries\", \"mods\", \"resources\"]\nasset_index = \"5\"",
+    );
+    let env = Env::with_mojang(&profile_toml, Some(fake_mojang().await)).await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = env.instance();
+    let resources = env.game_dir().join("resources");
+    let check_copies = || {
+        for (name, _, content) in MOJANG_ASSETS {
+            assert_eq!(
+                fs::read(resources.join(name)).unwrap(),
+                content.as_bytes(),
+                "{name}"
+            );
+        }
+    };
+
+    let first = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(first.exit.code, Some(0));
+    assert_eq!(first.sync.deleted, 0);
+    check_copies();
+
+    let stray = resources.join("stray.txt");
+    fs::write(&stray, b"stray").unwrap();
+    let second = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(second.exit.code, Some(0));
+    assert_eq!(second.sync.deleted, 1);
+    assert!(!stray.exists());
+    check_copies();
+}
+
+/// Waits until the alt copy's stub of `account` wrote its arguments.
+async fn wait_for_alt_of(env: &Env, username: &str) -> PathBuf {
+    let args_in_alt = || {
+        alt_dir(env)
+            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
+            .unwrap_or_default()
+    };
+    for _ in 0..500 {
+        if args_in_alt().lines().any(|l| l == username) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        args_in_alt().lines().any(|l| l == username),
+        "{}",
+        args_in_alt()
+    );
+    alt_dir(env).unwrap()
+}
+
+#[tokio::test]
+async fn a_runtime_used_by_another_profile_is_not_changed() {
+    let env = Env::two_profiles().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let main = env.profile_by_id(&steve, "main").await;
+    let second = env.profile_by_id(&alex, "second").await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &main);
+    wait_for(&env.game_dir().join("started")).await;
+
+    // The same runtime, unchanged: both profiles play at the same time.
+    let other = env.instance();
+    let outcome = other.play(&alex, request(&second), events()).await.unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+
+    env.republish_java(b"java modules v2").await;
+    let java_before = snapshot(&env.java_dir());
+    let err = other
+        .play(&alex, request(&second), events())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, InstanceError::Sync(SyncError::RuntimeBusy { .. })),
+        "{err:?}"
+    );
+    assert_eq!(snapshot(&env.java_dir()), java_before);
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+
+    let outcome = other.play(&alex, request(&second), events()).await.unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(fs::read(env.modules()).unwrap(), b"java modules v2");
+}
+
+#[tokio::test]
+async fn a_runtime_used_by_an_alt_copy_is_not_changed() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+    let second = Arc::new(env.instance());
+    let alt_play = spawn_play(&second, &alex, &profile);
+    let alt = wait_for_alt_of(&env, "Alex").await;
+
+    // Steve's game ends; only Alex's alt copy still uses the runtime.
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.tampered, None);
+
+    env.republish_java(b"java modules v2").await;
+    let java_before = snapshot(&env.java_dir());
+    let err = first
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, InstanceError::Sync(SyncError::RuntimeBusy { .. })),
+        "{err:?}"
+    );
+    assert_eq!(snapshot(&env.java_dir()), java_before);
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(outcome.exit.tampered, None);
+    assert_eq!(alt_dir(&env), None);
+
+    let outcome = first
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert_eq!(fs::read(env.modules()).unwrap(), b"java modules v2");
+}

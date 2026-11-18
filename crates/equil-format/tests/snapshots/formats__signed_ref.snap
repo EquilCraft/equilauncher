@@ -1,0 +1,5 @@
+---
+source: crates/equil-format/tests/formats.rs
+expression: json_text(bytes)
+---
+{"format":1,"hash":"47d9f13351065c6bc54670f0bbfecb3dc27c506336f98c94ec07a764a7ebdd3f","size":1292,"signature":{"public_key":"6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=","signature":"ZYQoWwrHLSH+81KqSvLauL7xGZRhpJt4gXz4wauFcmCWd0iJ6nLFhkmwAPr1QenzRqUuSHg5L3KQNzzEeCRrAg=="}}

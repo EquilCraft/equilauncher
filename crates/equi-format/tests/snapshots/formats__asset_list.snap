@@ -1,5 +1,0 @@
----
-source: crates/equi-format/tests/formats.rs
-expression: json_text(bytes)
----
-{"format":1,"index_id":"5","index":{"hash":"aaa6dc8a27328ce8cb8fc0d7a46c2774d23a9db2b642477ca4b420102d359c45","size":5},"objects":[{"sha1":"bdf48ef6b5d0d23bbb02e17d04865216179f510a","hash":"d33fb48ab5adff269ae172b29a6913ff04f6f266207a7a8e976f2ecd571d4492","size":3},{"sha1":"5ff04807c356f1beed0b86ccf659b44b9983e3fa","hash":"dc770fff53f50835f8cc957e01c0d5731d3c2ed544c375493a28c09be5e09763","size":3}]}

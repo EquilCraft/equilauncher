@@ -32,16 +32,16 @@ Ordered steps from an empty repository to the first complete release.
 
 - Replace the `cargo new` stub with a Cargo virtual workspace. Proposed
   crates (final names are fixed in the M0 plan):
-  - `crates/equi-format` — profile, manifest, release manifest, storage
+  - `crates/equil-format` — profile, manifest, release manifest, storage
     layout, BLAKE3 hashing, Ed25519 signatures, placeholder substitution;
-  - `crates/equi-api` — wire types of the launcher API and of the optional
+  - `crates/equil-api` — wire types of the launcher API and of the optional
     Yggdrasil section, HTTP client;
-  - `crates/equi-core` — headless launcher logic;
-  - `crates/equi-ui` — GPUI views;
+  - `crates/equil-core` — headless launcher logic;
+  - `crates/equil-ui` — GPUI views;
   - `crates/equilauncher` — public library facade and plugin API, plus the
     plugin-free demo binary;
   - `prestarter/` — prestarter binary, a separate Cargo workspace;
-  - `crates/equi-publisher` — publisher binary (`publish`,
+  - `crates/equil-publisher` — publisher binary (`publish`,
     `publish-launcher`, `keygen`, `serve --memory`);
   - `docs/` — `openapi.yaml`, plus the spec and guides in mirrored
     `docs/en/` and `docs/ru/` trees;

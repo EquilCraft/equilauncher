@@ -11,7 +11,7 @@ info:
 
     ## Conventions
 
-    - Every launcher request carries the header `Equi-Spec-Version: 1`. A
+    - Every launcher request carries the header `Equil-Spec-Version: 1`. A
       backend that does not speak that version answers `400` with the error
       code `spec_version_mismatch`.
     - All durations are in seconds.
@@ -72,7 +72,7 @@ info:
     identifier: GPL-3.0-only
 servers:
   - url: http://127.0.0.1:8080
-    description: Local demo backend (`equi-publisher serve --memory`).
+    description: Local demo backend (`equil-publisher serve --memory`).
 tags:
   - name: meta
     description: Backend and project information, read before anything else.
@@ -616,7 +616,7 @@ components:
         Used by the game, not by the launcher.
   parameters:
     SpecVersion:
-      name: Equi-Spec-Version
+      name: Equil-Spec-Version
       in: header
       required: true
       description: |
@@ -731,7 +731,7 @@ components:
                   launcher refreshes it, then retries.
                 - `forbidden`: the backend refuses the request.
                 - `not_found`: the profile or session does not exist.
-                - `spec_version_mismatch`: the `Equi-Spec-Version` header does
+                - `spec_version_mismatch`: the `Equil-Spec-Version` header does
                   not match the backend's spec version.
                 - `internal`: the backend failed.
               enum:

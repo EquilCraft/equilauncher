@@ -12,12 +12,12 @@ Pre-alpha, see [ROADMAP.md](ROADMAP.md). Russian documentation comes in M10.
 ## Layout
 
 ```
-crates/equi-format     profile, manifests, storage layout, hashing, signatures, placeholders
-crates/equi-api        launcher API + Yggdrasil wire types, HTTP client
-crates/equi-core       headless: accounts, sync, verify, launch, sessions, alts
-crates/equi-ui         GPUI views
+crates/equil-format     profile, manifests, storage layout, hashing, signatures, placeholders
+crates/equil-api        launcher API + Yggdrasil wire types, HTTP client
+crates/equil-core       headless: accounts, sync, verify, launch, sessions, alts
+crates/equil-ui         GPUI views
 crates/equilauncher    public lib + plugin API, demo bin
-crates/equi-publisher  publish, publish-launcher, keygen, serve --memory
+crates/equil-publisher  publish, publish-launcher, keygen, serve --memory
 prestarter/            separate workspace
 docs/openapi.yaml, docs/en/, docs/ru/   spec + third-party guides, mirrored
 templates/             launcher and client repo templates

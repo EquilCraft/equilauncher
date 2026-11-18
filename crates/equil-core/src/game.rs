@@ -1,0 +1,302 @@
+//! Running the game: spawning Java, relaying its output, keeping the game
+//! session alive and killing the game when a protected file changes.
+//!
+//! The launcher writes no game logs. Output lines go to the caller's channel
+//! (debug mode) or are dropped.
+
+use std::io;
+use std::path::PathBuf;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use equil_api::client::ApiClient;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
+
+use crate::accounts::ActiveAccount;
+use crate::launch::CommandSpec;
+use crate::verify::TamperGuard;
+
+/// The shortest pause between two session extends, whatever the backend says.
+const MIN_EXTEND_INTERVAL: Duration = Duration::from_secs(1);
+/// How long the output readers get after the game exited. A lingering child
+/// process of the game can keep the pipes open.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, thiserror::Error)]
+pub enum GameError {
+    #[error("cannot create the working directory {path}: {source}")]
+    WorkingDir { path: PathBuf, source: io::Error },
+    #[error("cannot start {program}: {source}")]
+    Spawn { program: PathBuf, source: io::Error },
+    #[error("waiting for the game failed: {0}")]
+    Wait(io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// One line the game printed, without the line break.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOutputLine {
+    pub stream: OutputStream,
+    pub line: String,
+}
+
+/// What keeps the game session of one run alive.
+#[derive(Clone)]
+pub struct SessionKeeper {
+    pub account: ActiveAccount,
+    pub api: ApiClient,
+    pub session_id: String,
+    /// Pause between extends.
+    pub extend_interval: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameExit {
+    /// `None` when the game was killed by a signal.
+    pub code: Option<i32>,
+    /// The protected path whose change made the launcher kill the game.
+    pub tampered: Option<PathBuf>,
+    /// Every extend and the final revoke succeeded.
+    pub session_ok: bool,
+}
+
+/// The process to spawn: the working directory, the removed environment
+/// variables, piped output and no stdin. The game dies with the handle.
+pub fn command(spec: &CommandSpec) -> Command {
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for name in &spec.env_remove {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Runs the game to its end. The session is extended every
+/// `keeper.extend_interval` (a failure is logged and the game keeps running),
+/// a change reported by `guard` kills the game, and the session is revoked
+/// once the game has exited. The `guard` lives as long as the game.
+pub async fn run(
+    spec: &CommandSpec,
+    guard: (TamperGuard, mpsc::UnboundedReceiver<PathBuf>),
+    keeper: SessionKeeper,
+    output: Option<mpsc::Sender<GameOutputLine>>,
+) -> Result<GameExit, GameError> {
+    let (_guard, mut tamper) = guard;
+    // A `working_dir` below the client may not exist yet; spawning needs it.
+    if let Err(source) = tokio::fs::create_dir_all(&spec.cwd).await {
+        revoke(&keeper).await;
+        return Err(GameError::WorkingDir {
+            path: spec.cwd.clone(),
+            source,
+        });
+    }
+    let mut child = match command(spec).spawn() {
+        Ok(child) => child,
+        Err(source) => {
+            revoke(&keeper).await;
+            return Err(GameError::Spawn {
+                program: spec.program.clone(),
+                source,
+            });
+        }
+    };
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|pipe| spawn_reader(pipe, OutputStream::Stdout, output.clone())),
+        child
+            .stderr
+            .take()
+            .map(|pipe| spawn_reader(pipe, OutputStream::Stderr, output.clone())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let extends_ok = Arc::new(AtomicBool::new(true));
+    let extender = tokio::spawn(keep_alive(keeper.clone(), Arc::clone(&extends_ok)));
+
+    let mut tampered = None;
+    let status = tokio::select! {
+        status = child.wait() => status,
+        Some(path) = tamper.recv() => {
+            tampered = Some(path);
+            kill_and_wait(&mut child).await
+        }
+    };
+
+    extender.abort();
+    for mut reader in readers {
+        if timeout(OUTPUT_GRACE, &mut reader).await.is_err() {
+            reader.abort();
+        }
+    }
+    let revoked = revoke(&keeper).await;
+    let status = status.map_err(GameError::Wait)?;
+    Ok(GameExit {
+        code: status.code(),
+        tampered,
+        session_ok: revoked && extends_ok.load(Ordering::SeqCst),
+    })
+}
+
+async fn kill_and_wait(child: &mut tokio::process::Child) -> io::Result<ExitStatus> {
+    // A failed kill means the game just exited; waiting tells the rest.
+    let _ = child.kill().await;
+    child.wait().await
+}
+
+fn spawn_reader(
+    pipe: impl AsyncRead + Unpin + Send + 'static,
+    stream: OutputStream,
+    output: Option<mpsc::Sender<GameOutputLine>>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(pipe);
+        let mut output = output;
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            // The pipe is drained even when nobody listens, so the game
+            // never blocks on a full pipe.
+            let Some(tx) = &output else { continue };
+            while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                buf.pop();
+            }
+            let line = String::from_utf8_lossy(&buf).into_owned();
+            if tx.send(GameOutputLine { stream, line }).await.is_err() {
+                output = None;
+            }
+        }
+    })
+}
+
+/// Extends the session on every tick; a failure clears `ok` and goes on.
+async fn keep_alive(keeper: SessionKeeper, ok: Arc<AtomicBool>) {
+    let period = keeper.extend_interval.max(MIN_EXTEND_INTERVAL);
+    let mut ticker = interval_at(Instant::now() + period, period);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let result = keeper
+            .account
+            .authorized(|token| {
+                let api = keeper.api.clone();
+                let id = keeper.session_id.clone();
+                async move { api.extend_session(&token, &id).await }
+            })
+            .await;
+        if let Err(error) = result {
+            tracing::warn!("extending the game session failed: {error}");
+            ok.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Revokes the session; true when the backend accepted it.
+async fn revoke(keeper: &SessionKeeper) -> bool {
+    let result = keeper
+        .account
+        .authorized(|token| {
+            let api = keeper.api.clone();
+            let id = keeper.session_id.clone();
+            async move { api.revoke_session(&token, &id).await }
+        })
+        .await;
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!("revoking the game session failed: {error}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::ffi::OsStr;
+
+    use equil_api::Secret;
+    use equil_format::manifest::{JavaRef, Launch};
+    use equil_format::paths::RelPath;
+    use equil_format::platform::{Arch, Os, Platform};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::launch::{LaunchContext, build_command};
+
+    // Tests unwrap on purpose: a failure is the assertion.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn command_removes_the_injection_variables() {
+        let launch = Launch {
+            main_class: "Main".to_owned(),
+            classpath: Vec::new(),
+            module_path: Vec::new(),
+            jvm_args: Vec::new(),
+            game_args: Vec::new(),
+            natives_dir: None,
+            working_dir: None,
+            auth_jvm_arg: None,
+            java: Some(JavaRef {
+                dir: RelPath::new("jre").unwrap(),
+                executable: RelPath::new("bin/java").unwrap(),
+            }),
+            platforms: Vec::new(),
+        };
+        let ctx = LaunchContext {
+            platform: Platform {
+                os: Os::Linux,
+                arch: Arch::X86_64,
+            },
+            game_dir: PathBuf::from("/data/clients/p"),
+            java_root: PathBuf::from("/data/java"),
+            assets: None,
+            username: "Steve".to_owned(),
+            uuid: Uuid::nil(),
+            game_token: Secret::new("tok"),
+            max_memory_mib: 1024,
+            session_values: BTreeMap::new(),
+        };
+        let spec = build_command(&launch, &ctx).unwrap();
+        let command = command(&spec);
+        let std = command.as_std();
+        assert_eq!(std.get_program(), OsStr::new("/data/java/jre/bin/java"));
+        assert_eq!(
+            std.get_current_dir(),
+            Some(PathBuf::from("/data/clients/p").as_path())
+        );
+        let removed: Vec<_> = std
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(removed.len(), 3, "{removed:?}");
+        for name in ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"] {
+            assert!(removed.iter().any(|r| r == name), "{name} is not removed");
+        }
+    }
+}
