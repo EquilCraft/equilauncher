@@ -921,3 +921,98 @@ async fn a_runtime_used_by_an_alt_copy_is_not_changed() {
     assert_eq!(outcome.exit.code, Some(0));
     assert_eq!(fs::read(env.modules()).unwrap(), b"java modules v2");
 }
+
+const OTHER_EDITION_PROFILE: &str = r#"
+main_class = "net.minecraft.Main"
+classpath = ["libraries/lib.jar"]
+strict = ["libraries"]
+
+[java]
+dir = "runtimes/other"
+executable = "bin/java"
+"#;
+
+#[tokio::test]
+async fn play_without_a_runtime_for_this_platform_shows_the_contacts() {
+    let env = Env::with_profile(OTHER_EDITION_PROFILE).await;
+    // The edition exists for another platform only.
+    let other = Platform::ALL
+        .into_iter()
+        .find(|p| Some(*p) != Platform::current())
+        .unwrap();
+    env.repo.write(
+        &format!("runtimes/other-{other}/bin/java"),
+        STUB_JAVA.as_bytes(),
+    );
+    env.repo.write(
+        "publisher.toml",
+        br#"contacts = ["Discord: [our server](https://discord.gg/x)"]"#,
+    );
+    env.republish().await;
+
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = env.instance();
+    let err = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    let current = Platform::current().unwrap();
+    let InstanceError::NoJava {
+        platform,
+        ref contacts,
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(platform, current);
+    assert_eq!(contacts.0, ["Discord: [our server](https://discord.gg/x)"]);
+    let message = err.to_string();
+    assert!(message.contains("Java"), "{message}");
+    assert!(message.contains(&current.to_string()), "{message}");
+    assert!(
+        message.contains("Discord: our server (https://discord.gg/x)"),
+        "{message}"
+    );
+    // Nothing was synced and no session started.
+    assert!(!env.game_dir().join("libraries/lib.jar").exists());
+    assert!(env.proxy.session_ids().is_empty());
+
+    // Once the platform's runtime is published, Play works.
+    let runtime = format!("runtimes/other-{current}");
+    env.repo
+        .write(&format!("{runtime}/bin/java"), STUB_JAVA.as_bytes());
+    env.repo.set_mode(&format!("{runtime}/bin/java"), 0o755);
+    env.republish().await;
+    let outcome = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(env.game_dir().join("libraries/lib.jar").exists());
+}
+
+#[tokio::test]
+async fn play_without_a_java_section_has_no_contacts_in_the_message() {
+    let env = Env::with_profile(
+        r#"
+main_class = "net.minecraft.Main"
+classpath = ["libraries/lib.jar"]
+strict = ["libraries"]
+"#,
+    )
+    .await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let err = env
+        .instance()
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    let InstanceError::NoJava { contacts, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(contacts.is_empty());
+    assert!(!err.to_string().contains(':'), "{err}");
+    assert!(env.proxy.session_ids().is_empty());
+}

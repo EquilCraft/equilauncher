@@ -316,4 +316,18 @@ impl Manifest {
     pub fn to_json(&self) -> Vec<u8> {
         encode_json(self)
     }
+
+    /// The Java runtime of `platform`, when the manifest has one: the launch
+    /// resolves to a runtime directory and a Java file that applies to
+    /// `platform` lies under it. Presence only: the executable is not checked
+    /// (on Windows `bin/java` resolves to `bin/java.exe`).
+    pub fn java_for(&self, platform: Platform) -> Option<JavaRef> {
+        let java = self.launch.for_platform(platform).java?;
+        self.files
+            .iter()
+            .any(|f| {
+                f.root == FileRoot::Java && f.applies_to(platform) && f.path.starts_with(&java.dir)
+            })
+            .then_some(java)
+    }
 }

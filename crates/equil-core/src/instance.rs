@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::ProfileInfo;
+use equil_format::contacts::Contacts;
 use equil_format::hash::Blake3Hash;
 use equil_format::manifest::Manifest;
 use equil_format::paths::{PathError, ProfileId};
@@ -52,6 +53,25 @@ pub enum InstanceError {
     Launch(#[from] LaunchError),
     #[error(transparent)]
     Game(#[from] GameError),
+    /// The manifest has no Java runtime for the launcher's platform.
+    #[error(
+        "this profile has no Java for {platform}, contact the administrator{}",
+        contacts_suffix(contacts)
+    )]
+    NoJava {
+        platform: Platform,
+        contacts: Contacts,
+    },
+}
+
+/// `: {contacts}`, or nothing when there is nothing to show.
+fn contacts_suffix(contacts: &Contacts) -> String {
+    let text = contacts.to_string();
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(": {text}")
+    }
 }
 
 /// What to play.
@@ -185,6 +205,13 @@ impl Instance {
             .selection
             .clone()
             .unwrap_or_else(|| ModSelection::defaults(&manifest));
+        // Before the run lock, so the real and the alt path both refuse.
+        if manifest.java_for(self.platform).is_none() {
+            return Err(InstanceError::NoJava {
+                platform: self.platform,
+                contacts: manifest.contacts.clone(),
+            });
+        }
         // Nobody holds the run lock: play in the real client. Otherwise the
         // profile already runs and this account gets an alt copy. The run
         // lock comes before any sync: a running game's files are never

@@ -437,6 +437,99 @@ fn for_platform_override_without_top_level_java_is_none() {
     assert_eq!(launch.for_platform(MAC_ARM).java, None);
 }
 
+fn java_manifest(files: Vec<FileEntry>) -> Manifest {
+    let mut m = sample_manifest();
+    m.launch.java = Some(JavaRef {
+        dir: rel("runtimes/java17"),
+        executable: rel("bin/java"),
+    });
+    m.launch.platforms.clear();
+    m.files = files;
+    m
+}
+
+fn file_entry(root: FileRoot, path: &str, platform: Option<Platform>) -> FileEntry {
+    FileEntry {
+        root,
+        path: rel(path),
+        hash: hash_bytes(path.as_bytes()),
+        size: 1,
+        category: Category::Strict,
+        platforms: platform
+            .map(|p| {
+                vec![PlatformFilter {
+                    os: p.os,
+                    arch: Some(p.arch),
+                }]
+            })
+            .unwrap_or_default(),
+        group: None,
+        executable: false,
+    }
+}
+
+#[test]
+fn java_for_needs_a_java_file_under_the_runtime_dir() {
+    let m = java_manifest(vec![
+        file_entry(
+            FileRoot::Java,
+            "runtimes/java17-linux-x86_64/lib/modules",
+            Some(LINUX_X64),
+        ),
+        file_entry(
+            FileRoot::Java,
+            "runtimes/java17-windows-x86_64/lib/modules",
+            Some(WINDOWS_X64),
+        ),
+    ]);
+    assert_eq!(
+        m.java_for(LINUX_X64),
+        Some(JavaRef {
+            dir: rel("runtimes/java17-linux-x86_64"),
+            executable: rel("bin/java"),
+        })
+    );
+    assert!(m.java_for(WINDOWS_X64).is_some());
+    // No directory for this platform.
+    assert_eq!(m.java_for(MAC_ARM), None);
+}
+
+#[test]
+fn java_for_is_none_without_top_level_java() {
+    let mut m = java_manifest(vec![file_entry(
+        FileRoot::Java,
+        "runtimes/java17-linux-x86_64/lib/modules",
+        Some(LINUX_X64),
+    )]);
+    m.launch.java = None;
+    assert_eq!(m.java_for(LINUX_X64), None);
+}
+
+#[test]
+fn java_for_ignores_files_of_other_platforms_and_the_client() {
+    // Only another platform's directory has files.
+    let other = java_manifest(vec![file_entry(
+        FileRoot::Java,
+        "runtimes/java17-windows-x86_64/lib/modules",
+        Some(WINDOWS_X64),
+    )]);
+    assert_eq!(other.java_for(LINUX_X64), None);
+    // A client file at the runtime path is not a Java file.
+    let client = java_manifest(vec![file_entry(
+        FileRoot::Client,
+        "runtimes/java17-linux-x86_64/lib/modules",
+        None,
+    )]);
+    assert_eq!(client.java_for(LINUX_X64), None);
+    // Nor is a Java file next to the directory, not under it.
+    let sibling = java_manifest(vec![file_entry(
+        FileRoot::Java,
+        "runtimes/java17-linux-x86_64-extra/lib/modules",
+        None,
+    )]);
+    assert_eq!(sibling.java_for(LINUX_X64), None);
+}
+
 #[test]
 fn file_entry_applies_to() {
     let manifest = sample_manifest();
