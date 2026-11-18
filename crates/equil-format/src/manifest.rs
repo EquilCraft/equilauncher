@@ -24,13 +24,32 @@ pub struct AssetsRef {
     pub list: ObjectRef,
 }
 
-/// The Java runtime: `dir` is relative to the client repository root (and is
-/// the same in the manifest's Java `FileEntry` paths); `executable` is
-/// relative to `dir`.
+/// A Java runtime. `dir` is relative to the client repository root;
+/// `executable` is relative to the runtime directory.
+///
+/// In [`Launch::java`] `dir` is the edition (`runtimes/graalvm-25`), the
+/// runtime of one platform lives in [`runtime_dir`] of it. In
+/// [`ResolvedLaunch::java`] `dir` is already that runtime directory, the same
+/// as in the manifest's Java `FileEntry` paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JavaRef {
     pub dir: RelPath,
     pub executable: RelPath,
+}
+
+/// The Java override of a platform section: only another edition. The
+/// executable stays the top-level one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformJava {
+    pub dir: RelPath,
+}
+
+/// The directory of `edition` for `platform`: the platform is appended to the
+/// last component (`runtimes/graalvm-25` -> `runtimes/graalvm-25-linux-x86_64`).
+pub fn runtime_dir(edition: &RelPath, platform: Platform) -> RelPath {
+    // The suffix adds only characters that are valid in any component.
+    #[allow(clippy::expect_used)]
+    RelPath::new(format!("{edition}-{platform}")).expect("an edition with a suffix is a valid path")
 }
 
 /// Which folders of the client directory an alt copy links instead of copies.
@@ -100,7 +119,9 @@ pub struct ModGroup {
 pub enum FileRoot {
     /// Relative to the client directory.
     Client,
-    /// Relative to the shared Java directory; paths are repo-relative.
+    /// A file of a platform's Java runtime directory; paths are
+    /// repo-relative and every entry carries the platform filter of its
+    /// runtime directory.
     Java,
 }
 
@@ -139,8 +160,9 @@ pub struct PlatformLaunch {
     pub os: Os,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<Arch>,
+    /// Another edition for this platform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub java: Option<JavaRef>,
+    pub java: Option<PlatformJava>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub natives_dir: Option<RelPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -164,7 +186,7 @@ impl PlatformLaunch {
 
 /// Everything needed to build the command line, before placeholders are
 /// substituted. Paths are relative to the client directory, except
-/// `java.dir` (repo-relative, see [`JavaRef`]).
+/// `java.dir`, the repo-relative Java edition (see [`JavaRef`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub main_class: String,
@@ -204,7 +226,9 @@ pub struct ResolvedLaunch {
 
 impl Launch {
     /// Applies the sections that match `platform`, in order: `java` and
-    /// `natives_dir` override, the lists are appended.
+    /// `natives_dir` override, the lists are appended. The resulting `java` is
+    /// the runtime directory of `platform` (see [`runtime_dir`]); it is `None`
+    /// when the launch has no top-level `java`.
     pub fn for_platform(&self, platform: Platform) -> ResolvedLaunch {
         let mut out = ResolvedLaunch {
             main_class: self.main_class.clone(),
@@ -215,15 +239,16 @@ impl Launch {
             natives_dir: self.natives_dir.clone(),
             working_dir: self.working_dir.clone(),
             auth_jvm_arg: self.auth_jvm_arg.clone(),
-            java: self.java.clone(),
+            java: None,
         };
+        let mut edition = self.java.as_ref().map(|j| &j.dir);
         for section in self
             .platforms
             .iter()
             .filter(|s| s.filter().matches(platform))
         {
             if let Some(java) = &section.java {
-                out.java = Some(java.clone());
+                edition = Some(&java.dir);
             }
             if let Some(dir) = &section.natives_dir {
                 out.natives_dir = Some(dir.clone());
@@ -233,6 +258,14 @@ impl Launch {
             out.jvm_args.extend_from_slice(&section.jvm_args);
             out.game_args.extend_from_slice(&section.game_args);
         }
+        out.java = self
+            .java
+            .as_ref()
+            .zip(edition)
+            .map(|(top, edition)| JavaRef {
+                dir: runtime_dir(edition, platform),
+                executable: top.executable.clone(),
+            });
         out
     }
 }

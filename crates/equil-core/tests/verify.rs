@@ -49,7 +49,7 @@ impl Env {
         let manifest = Manifest::from_json(MANIFEST.as_bytes()).unwrap();
         let id = manifest.profile.clone();
         let game = layout.clients(&id);
-        let runtime = layout.java_root().join("runtimes/java17");
+        let runtime = layout.java_root().join("runtimes/java17-linux-x86_64");
         write(&game.join("mods/fun.jar"), b"fun");
         write(&game.join("libraries/lib.jar"), b"lib");
         write(&game.join("saves/x"), b"save");
@@ -267,7 +267,9 @@ fn watch_set_resolves_links_in_the_data_dir() {
     let game = layout.clients(&manifest.profile);
     write(&game.join("libraries/lib.jar"), b"lib");
     write(
-        &layout.java_root().join("runtimes/java17/bin/java"),
+        &layout
+            .java_root()
+            .join("runtimes/java17-linux-x86_64/bin/java"),
         b"java",
     );
 
@@ -276,7 +278,7 @@ fn watch_set_resolves_links_in_the_data_dir() {
     let real_runtime = real_data
         .canonicalize()
         .unwrap()
-        .join("java/runtimes/java17");
+        .join("java/runtimes/java17-linux-x86_64");
     assert_eq!(set.roots, [real_game.clone(), real_runtime.clone()]);
     // `mods` does not exist, but its parent is resolved all the same.
     assert_eq!(
@@ -314,7 +316,9 @@ fn a_strict_edit_through_a_linked_data_dir_makes_it_dirty() {
     let game = layout.clients(&manifest.profile);
     write(&game.join("mods/fun.jar"), b"fun");
     write(
-        &layout.java_root().join("runtimes/java17/bin/java"),
+        &layout
+            .java_root()
+            .join("runtimes/java17-linux-x86_64/bin/java"),
         b"java",
     );
     let set = watch_set(&layout, &manifest, LINUX, &game);

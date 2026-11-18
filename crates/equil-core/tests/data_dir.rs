@@ -34,7 +34,7 @@ fn default_root_per_os() {
         default_root_for(Os::Windows, home, roaming, "proj"),
         roaming.join("proj")
     );
-    for os in [Os::Linux, Os::Macos, Os::Freebsd] {
+    for os in [Os::Linux, Os::Macos, Os::Bsd] {
         assert_eq!(
             default_root_for(os, home, roaming, "proj"),
             home.join(".proj")

@@ -6,7 +6,7 @@ use equil_format::contacts::Contacts;
 use equil_format::hash::{Blake3Hash, hash_bytes};
 use equil_format::manifest::{
     AssetsRef, Category, FileEntry, FileRoot, JavaRef, Launch, Linked, Manifest, ModGroup,
-    ObjectRef, PlatformLaunch,
+    ObjectRef, PlatformJava, PlatformLaunch, runtime_dir,
 };
 use equil_format::paths::{ProfileId, RelPath};
 use equil_format::platform::{Arch, Os, Platform, PlatformFilter};
@@ -29,7 +29,7 @@ const WINDOWS_X64: Platform = Platform {
 };
 const MAC_ARM: Platform = Platform {
     os: Os::Macos,
-    arch: Arch::Aarch64,
+    arch: Arch::Arm64,
 };
 
 fn rel(s: &str) -> RelPath {
@@ -200,14 +200,14 @@ fn sample_release() -> ReleaseManifest {
             artifact(
                 ArtifactKind::Prestarter,
                 Os::Windows,
-                Arch::Aarch64,
+                Arch::Arm64,
                 "prestarter.exe",
                 b"p",
             ),
             artifact(
                 ArtifactKind::PrestarterAppimage,
                 Os::Linux,
-                Arch::Aarch64,
+                Arch::Arm64,
                 "prestarter.AppImage",
                 b"pa",
             ),
@@ -317,10 +317,7 @@ fn manifest_rejects_bad_paths_and_ids() {
 }
 
 fn layered_launch() -> Launch {
-    let java = |dir: &str| JavaRef {
-        dir: rel(dir),
-        executable: rel("bin/java"),
-    };
+    let java = |dir: &str| PlatformJava { dir: rel(dir) };
     let section = |os, arch, tag: &str| PlatformLaunch {
         os,
         arch,
@@ -336,6 +333,8 @@ fn layered_launch() -> Launch {
     windows.natives_dir = Some(rel("natives-win"));
     let mut linux_any = section(Os::Linux, None, "linux");
     linux_any.java = Some(java("java-linux"));
+    let mut linux_arm = section(Os::Linux, Some(Arch::Arm64), "linux-arm");
+    linux_arm.java = Some(java("java-linux-arm"));
     let mut linux_x64 = section(Os::Linux, Some(Arch::X86_64), "linux-x64");
     linux_x64.natives_dir = Some(rel("natives-linux-x64"));
     Launch {
@@ -347,13 +346,11 @@ fn layered_launch() -> Launch {
         natives_dir: Some(rel("natives")),
         working_dir: Some(rel(".minecraft")),
         auth_jvm_arg: Some("-Dauth=${auth_url}".into()),
-        java: Some(java("java-default")),
-        platforms: vec![
-            windows,
-            linux_any,
-            linux_x64,
-            section(Os::Linux, Some(Arch::Aarch64), "linux-arm"),
-        ],
+        java: Some(JavaRef {
+            dir: rel("java-default"),
+            executable: rel("bin/java"),
+        }),
+        platforms: vec![windows, linux_any, linux_x64, linux_arm],
     }
 }
 
@@ -362,7 +359,11 @@ fn for_platform_overrides_and_appends_in_order() {
     let launch = layered_launch();
 
     let linux = launch.for_platform(LINUX_X64);
-    assert_eq!(linux.java.as_ref().unwrap().dir, rel("java-linux"));
+    assert_eq!(
+        linux.java.as_ref().unwrap().dir,
+        rel("java-linux-linux-x86_64")
+    );
+    assert_eq!(linux.java.as_ref().unwrap().executable, rel("bin/java"));
     assert_eq!(linux.natives_dir, Some(rel("natives-linux-x64")));
     assert_eq!(
         linux.classpath,
@@ -386,16 +387,54 @@ fn for_platform_overrides_and_appends_in_order() {
     assert_eq!(linux.auth_jvm_arg.as_deref(), Some("-Dauth=${auth_url}"));
 
     let win = launch.for_platform(WINDOWS_X64);
-    assert_eq!(win.java.as_ref().unwrap().dir, rel("java-win"));
+    assert_eq!(
+        win.java.as_ref().unwrap().dir,
+        rel("java-win-windows-x86_64")
+    );
     assert_eq!(win.natives_dir, Some(rel("natives-win")));
     assert_eq!(win.classpath, [rel("base.jar"), rel("cp-win.jar")]);
 
     // No section matches: the defaults stay untouched.
     let mac = launch.for_platform(MAC_ARM);
-    assert_eq!(mac.java.as_ref().unwrap().dir, rel("java-default"));
+    assert_eq!(
+        mac.java.as_ref().unwrap().dir,
+        rel("java-default-macos-arm64")
+    );
     assert_eq!(mac.natives_dir, Some(rel("natives")));
     assert_eq!(mac.classpath, [rel("base.jar")]);
     assert_eq!(mac.jvm_args, ["-Dbase=1"]);
+}
+
+#[test]
+fn runtime_dir_appends_the_platform_to_the_last_component() {
+    assert_eq!(
+        runtime_dir(&rel("java17"), LINUX_X64),
+        rel("java17-linux-x86_64")
+    );
+    assert_eq!(
+        runtime_dir(&rel("runtimes/graalvm-25"), MAC_ARM),
+        rel("runtimes/graalvm-25-macos-arm64")
+    );
+}
+
+#[test]
+fn for_platform_arch_section_after_os_section_wins() {
+    let launch = layered_launch();
+    // `linux` sets java-linux, then `linux`+arm64 sets java-linux-arm.
+    let arm = launch.for_platform(Platform {
+        os: Os::Linux,
+        arch: Arch::Arm64,
+    });
+    assert_eq!(arm.java.unwrap().dir, rel("java-linux-arm-linux-arm64"));
+}
+
+#[test]
+fn for_platform_override_without_top_level_java_is_none() {
+    let mut launch = layered_launch();
+    launch.java = None;
+    assert_eq!(launch.for_platform(LINUX_X64).java, None);
+    assert_eq!(launch.for_platform(WINDOWS_X64).java, None);
+    assert_eq!(launch.for_platform(MAC_ARM).java, None);
 }
 
 #[test]
@@ -411,7 +450,7 @@ fn file_entry_applies_to() {
     assert!(!win_x64.applies_to(LINUX_X64));
     assert!(!win_x64.applies_to(Platform {
         os: Os::Windows,
-        arch: Arch::Aarch64
+        arch: Arch::Arm64
     }));
     assert!(linux_any.applies_to(LINUX_X64));
     assert!(!linux_any.applies_to(MAC_ARM));
@@ -431,7 +470,7 @@ fn profile_fixture_parses() {
     assert_eq!(p.strict, [rel("mods"), rel("libraries")]);
     assert_eq!(p.linked, Linked::Dirs(vec![rel("config"), rel("saves")]));
     let java = p.java.as_ref().unwrap();
-    assert_eq!(java.dir, rel("runtimes/java17-linux"));
+    assert_eq!(java.dir, rel("runtimes/java17"));
     assert_eq!(java.executable, rel("bin/java"));
 
     assert_eq!(p.mod_groups.len(), 2);
@@ -447,10 +486,10 @@ fn profile_fixture_parses() {
     assert_eq!(p.platforms[0].os, Os::Windows);
     assert_eq!(p.platforms[0].arch, None);
     assert_eq!(
-        p.platforms[0].java.as_ref().unwrap().executable,
-        rel("bin/javaw.exe")
+        p.platforms[0].java.as_ref().unwrap().dir,
+        rel("runtimes/zulu17")
     );
-    assert_eq!(p.platforms[1].arch, Some(Arch::Aarch64));
+    assert_eq!(p.platforms[1].arch, Some(Arch::Arm64));
     assert!(p.platforms[1].files.is_empty());
 }
 
@@ -469,7 +508,7 @@ fn profile_launch_is_the_manifest_launch() {
     insta::assert_json_snapshot!("profile_launch", launch);
 
     let win = launch.for_platform(WINDOWS_X64);
-    assert_eq!(win.java.unwrap().dir, rel("runtimes/java17-windows"));
+    assert_eq!(win.java.unwrap().dir, rel("runtimes/zulu17-windows-x86_64"));
     assert_eq!(win.natives_dir, Some(rel("natives/windows")));
     assert_eq!(
         win.classpath.last(),
@@ -485,7 +524,7 @@ fn profile_launch_is_the_manifest_launch() {
         Some("--fullscreen")
     );
     let linux = launch.for_platform(LINUX_X64);
-    assert_eq!(linux.java.unwrap().dir, rel("runtimes/java17-linux"));
+    assert_eq!(linux.java.unwrap().dir, rel("runtimes/java17-linux-x86_64"));
 }
 
 #[test]
@@ -527,7 +566,8 @@ fn profile_unknown_keys_fail() {
         "main_class = \"M\"\n[[mod_groups]]\nid = \"a\"\nname = \"A\"\nfile = []\n",
         "main_class = \"M\"\n[[platforms]]\nos = \"linux\"\nnative_dir = \"x\"\n",
         "main_class = \"M\"\n[java]\ndir = \"j\"\nexecutable = \"bin/java\"\nextra = 1\n",
-        "main_class = \"M\"\n[[platforms]]\nos = \"linux\"\n[platforms.java]\ndir = \"j\"\nexecutable = \"e\"\nextra = 1\n",
+        "main_class = \"M\"\n[[platforms]]\nos = \"linux\"\n[platforms.java]\ndir = \"j\"\nextra = 1\n",
+        "main_class = \"M\"\n[[platforms]]\nos = \"linux\"\n[platforms.java]\ndir = \"j\"\nexecutable = \"bin/java\"\n",
     ];
     for case in cases {
         assert!(

@@ -25,7 +25,7 @@ expression: p
   "working_dir": "run",
   "auth_jvm_arg": "-Dauth.url=${auth_url}",
   "java": {
-    "dir": "runtimes/java17-linux",
+    "dir": "runtimes/java17",
     "executable": "bin/java"
   },
   "asset_index": "5",
@@ -61,8 +61,7 @@ expression: p
     {
       "os": "windows",
       "java": {
-        "dir": "runtimes/java17-windows",
-        "executable": "bin/javaw.exe"
+        "dir": "runtimes/zulu17"
       },
       "natives_dir": "natives/windows",
       "classpath": [
@@ -74,7 +73,7 @@ expression: p
     },
     {
       "os": "macos",
-      "arch": "aarch64",
+      "arch": "arm64",
       "jvm_args": [
         "-XstartOnFirstThread"
       ],

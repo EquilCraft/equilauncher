@@ -284,7 +284,10 @@ mod tests {
         let spec = build_command(&launch, &ctx).unwrap();
         let command = command(&spec);
         let std = command.as_std();
-        assert_eq!(std.get_program(), OsStr::new("/data/java/jre/bin/java"));
+        assert_eq!(
+            std.get_program(),
+            OsStr::new("/data/java/jre-linux-x86_64/bin/java")
+        );
         assert_eq!(
             std.get_current_dir(),
             Some(PathBuf::from("/data/clients/p").as_path())

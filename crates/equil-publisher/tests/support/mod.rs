@@ -43,8 +43,7 @@ natives_dir = "natives/windows"
 files = ["natives/windows"]
 
 [platforms.java]
-dir = "runtimes/java-win"
-executable = "bin/javaw.exe"
+dir = "runtimes/zulu17"
 "#;
 
 const BETA_TOML: &str = r#"
@@ -57,8 +56,9 @@ executable = "bin/java"
 "#;
 
 /// Two profiles that share a client file and the `runtimes/java17` Java
-/// directory. `alpha` has a strict `mods` directory, a mod group, Windows-only
-/// natives and a Windows-only Java directory; `beta` has none of these.
+/// edition. `alpha` has a strict `mods` directory, a mod group, Windows-only
+/// natives and the `runtimes/zulu17` edition on Windows; `beta` has none of
+/// these. Runtimes exist for linux-x86_64 and windows-x86_64 only.
 pub struct Fixture {
     _dir: TempDir,
     pub repo: PathBuf,
@@ -84,11 +84,12 @@ impl Fixture {
         fixture.write("beta/profile.toml", BETA_TOML.as_bytes());
         fixture.write("beta/client/libraries/lib.jar", SHARED_LIB);
         fixture.write("beta/client/config/beta.txt", b"beta only");
-        fixture.write("runtimes/java17/bin/java", b"#!java17");
-        fixture.write("runtimes/java17/lib/modules", b"java modules");
-        fixture.write("runtimes/java-win/bin/javaw.exe", b"windows java");
+        fixture.write("runtimes/java17-linux-x86_64/bin/java", b"#!java17");
+        fixture.write("runtimes/java17-linux-x86_64/lib/modules", b"java modules");
+        fixture.write("runtimes/java17-windows-x86_64/bin/java", b"java17 windows");
+        fixture.write("runtimes/zulu17-windows-x86_64/bin/java", b"zulu17 windows");
         #[cfg(unix)]
-        fixture.set_mode("runtimes/java17/bin/java", 0o755);
+        fixture.set_mode("runtimes/java17-linux-x86_64/bin/java", 0o755);
         fixture
     }
 

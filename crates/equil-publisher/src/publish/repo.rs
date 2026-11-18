@@ -1,14 +1,14 @@
 //! Reading the client repository: profiles, files, categories, hashes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use equil_format::contacts::Contacts;
 use equil_format::hash::{Blake3Hash, hash_file};
 use equil_format::manifest::{AssetsRef, Category, FileEntry, FileRoot, Manifest, ModGroup};
 use equil_format::paths::{ProfileId, RelPath};
-use equil_format::platform::PlatformFilter;
+use equil_format::platform::{Platform, PlatformFilter};
 use equil_format::profile::{ProfileFile, ProfilePlatform};
 use rayon::prelude::*;
 use walkdir::WalkDir;
@@ -61,43 +61,6 @@ pub(crate) struct Scanned {
     pub profiles: Vec<ProfileBuild>,
     /// One upload per distinct file content.
     pub objects: Vec<Upload>,
-}
-
-/// Which platforms a Java file is needed on.
-#[derive(Default)]
-enum Applies {
-    /// Used by no section yet.
-    #[default]
-    Nowhere,
-    Only(Vec<PlatformFilter>),
-    All,
-}
-
-impl Applies {
-    fn add(&mut self, filter: Option<PlatformFilter>) {
-        match (&mut *self, filter) {
-            (_, None) => *self = Applies::All,
-            (Applies::All, Some(_)) => {}
-            (Applies::Only(filters), Some(f)) => push_unique(filters, f),
-            (Applies::Nowhere, Some(f)) => *self = Applies::Only(vec![f]),
-        }
-    }
-
-    fn merge(&mut self, other: &Applies) {
-        match other {
-            Applies::Nowhere => {}
-            Applies::All => self.add(None),
-            Applies::Only(filters) => filters.iter().for_each(|f| self.add(Some(*f))),
-        }
-    }
-
-    /// An empty list means every platform.
-    fn into_filters(self) -> Vec<PlatformFilter> {
-        match self {
-            Applies::Only(filters) => filters,
-            Applies::All | Applies::Nowhere => Vec::new(),
-        }
-    }
 }
 
 fn filter_of(section: &ProfilePlatform) -> PlatformFilter {
@@ -246,10 +209,20 @@ fn load_profile(id: &ProfileId, dir: &Path) -> Result<ProfileFile, PublishError>
         path: path.clone(),
         source,
     })?;
-    ProfileFile::from_toml(&text).map_err(|e| PublishError::Profile {
+    let profile = ProfileFile::from_toml(&text).map_err(|e| PublishError::Profile {
         dir: id.to_string(),
         reason: e.to_string(),
-    })
+    })?;
+    // Without a top-level `java` there is no executable to run.
+    if profile.java.is_none() && profile.platforms.iter().any(|p| p.java.is_some()) {
+        return Err(PublishError::Profile {
+            dir: id.to_string(),
+            reason: "a `[platforms.java]` section needs a top-level `[java]` \
+                     with the executable"
+                .to_owned(),
+        });
+    }
+    Ok(profile)
 }
 
 /// The client files and the Java files of one profile.
@@ -278,24 +251,18 @@ fn find_files(
         }
     }
 
-    // Java directories: top-level `java` serves every platform, a platform
-    // section's `java` only that platform.
-    let mut dirs: BTreeMap<RelPath, Applies> = BTreeMap::new();
-    if let Some(java) = &profile.java {
-        dirs.entry(java.dir.clone()).or_default().add(None);
-    }
-    for section in &profile.platforms {
-        if let Some(java) = &section.java {
-            dirs.entry(java.dir.clone())
-                .or_default()
-                .add(Some(filter_of(section)));
-        }
-    }
-    let mut java_files: BTreeMap<RelPath, (PathBuf, Applies)> = BTreeMap::new();
-    for (java_dir, applies) in &dirs {
+    // One Java runtime directory per platform: the edition of the profile for
+    // that platform plus the platform. Directories the admin did not provide
+    // are skipped; their platforms simply have no Java.
+    let launch = profile.launch();
+    for platform in Platform::ALL {
+        let Some(java) = launch.for_platform(platform).java else {
+            continue;
+        };
+        let java_dir = java.dir;
         if let Some(client) = client_dirs
             .iter()
-            .find(|c| java_dir.starts_with(c) || c.starts_with(java_dir))
+            .find(|c| java_dir.starts_with(c) || c.starts_with(&java_dir))
         {
             return Err(PublishError::JavaDirInClient {
                 profile: id.clone(),
@@ -309,32 +276,39 @@ fn find_files(
                 return Err(PublishError::Symlink(abs_dir));
             }
             Ok(meta) if meta.is_dir() => {}
-            _ => {
-                return Err(PublishError::MissingJavaDir {
-                    profile: id.clone(),
-                    dir: java_dir.to_string(),
+            Ok(_) => {
+                return Err(PublishError::BadPath {
+                    path: abs_dir,
+                    reason: "the Java runtime is not a directory".to_owned(),
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                tracing::debug!(profile = %id, %platform, dir = %java_dir, "no Java runtime");
+                continue;
+            }
+            Err(source) => {
+                return Err(PublishError::Io {
+                    path: abs_dir,
+                    source,
                 });
             }
         }
+        tracing::info!(profile = %id, %platform, dir = %java_dir, "publishing the Java runtime");
         for abs in walk_files(&abs_dir)? {
-            let path = rel_path_of(&abs, repo)?;
-            let (_, merged) = java_files
-                .entry(path)
-                .or_insert_with(|| (abs, Applies::default()));
-            merged.merge(applies);
+            out.push(Found {
+                root: FileRoot::Java,
+                executable: is_executable(&abs)?,
+                path: rel_path_of(&abs, repo)?,
+                abs,
+                // The Java directory is always strict.
+                category: Category::Strict,
+                platforms: vec![PlatformFilter {
+                    os: platform.os,
+                    arch: Some(platform.arch),
+                }],
+                group: None,
+            });
         }
-    }
-    for (path, (abs, applies)) in java_files {
-        out.push(Found {
-            root: FileRoot::Java,
-            executable: is_executable(&abs)?,
-            path,
-            abs,
-            // The Java directory is always strict.
-            category: Category::Strict,
-            platforms: applies.into_filters(),
-            group: None,
-        });
     }
     Ok(out)
 }

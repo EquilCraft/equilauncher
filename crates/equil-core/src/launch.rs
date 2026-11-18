@@ -189,7 +189,7 @@ mod tests {
     // Tests unwrap on purpose: a failure is the assertion.
     #![allow(clippy::unwrap_used)]
 
-    use equil_format::manifest::{JavaRef, PlatformLaunch};
+    use equil_format::manifest::{JavaRef, PlatformJava, PlatformLaunch};
     use equil_format::platform::Arch;
 
     use super::*;
@@ -285,7 +285,10 @@ mod tests {
         let mut ctx = ctx(LINUX);
         ctx.assets = Some(assets("/data/assets/virtual/1.7.10"));
         let spec = build_command(&launch, &ctx).unwrap();
-        assert_eq!(spec.program, PathBuf::from("/data/java/jre/17/bin/java"));
+        assert_eq!(
+            spec.program,
+            PathBuf::from("/data/java/jre/17-linux-x86_64/bin/java")
+        );
         assert_eq!(spec.cwd, PathBuf::from("/data/clients/p"));
         assert_eq!(
             spec.args,
@@ -362,9 +365,8 @@ mod tests {
                 PlatformLaunch {
                     os: Os::Linux,
                     arch: None,
-                    java: Some(JavaRef {
+                    java: Some(PlatformJava {
                         dir: rel("jre/linux"),
-                        executable: rel("bin/java"),
                     }),
                     natives_dir: None,
                     classpath: Vec::new(),
@@ -386,7 +388,10 @@ mod tests {
             ..base_launch()
         };
         let spec = build_command(&launch, &ctx(LINUX)).unwrap();
-        assert_eq!(spec.program, PathBuf::from("/data/java/jre/linux/bin/java"));
+        assert_eq!(
+            spec.program,
+            PathBuf::from("/data/java/jre/linux-linux-x86_64/bin/java")
+        );
         assert_eq!(
             spec.args,
             strings(&[

@@ -25,8 +25,8 @@ executable = "bin/java"
 "#;
 
 /// A client repository on disk: one profile `main` with a library, a config
-/// and an executable script, plus the repo-level Java directory
-/// `runtimes/java17`. There is no `asset_index`, so Mojang is never contacted.
+/// and an executable script, plus the Java runtime `runtimes/java17` of
+/// linux-x86_64. There is no `asset_index`, so Mojang is never contacted.
 pub struct FixtureRepo {
     _dir: TempDir,
     pub root: PathBuf,
@@ -41,12 +41,12 @@ impl FixtureRepo {
         repo.write("main/client/libraries/lib.jar", b"library");
         repo.write("main/client/config/options.txt", b"fov=70");
         repo.write("main/client/run.sh", b"#!/bin/sh\n");
-        repo.write("runtimes/java17/bin/java", b"#!java17");
-        repo.write("runtimes/java17/lib/modules", b"java modules");
+        repo.write("runtimes/java17-linux-x86_64/bin/java", b"#!java17");
+        repo.write("runtimes/java17-linux-x86_64/lib/modules", b"java modules");
         #[cfg(unix)]
         {
             repo.set_mode("main/client/run.sh", 0o755);
-            repo.set_mode("runtimes/java17/bin/java", 0o755);
+            repo.set_mode("runtimes/java17-linux-x86_64/bin/java", 0o755);
         }
         repo
     }

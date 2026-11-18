@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::FormatError;
-use crate::manifest::{JavaRef, Launch, Linked, PlatformLaunch};
+use crate::manifest::{JavaRef, Launch, Linked, PlatformJava, PlatformLaunch};
 use crate::paths::RelPath;
 use crate::platform::{Arch, Os};
 
@@ -20,6 +20,18 @@ fn java_def<'de, D: Deserializer<'de>>(d: D) -> Result<Option<JavaRef>, D::Error
         dir: j.dir,
         executable: j.executable,
     }))
+}
+
+/// `deny_unknown_fields` twin of [`PlatformJava`]: a section may only name
+/// another edition, never another executable.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformJavaDef {
+    dir: RelPath,
+}
+
+fn platform_java_def<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PlatformJava>, D::Error> {
+    Ok(Option::<PlatformJavaDef>::deserialize(d)?.map(|j| PlatformJava { dir: j.dir }))
 }
 
 /// An optional mod group. `files` are relative to the client directory.
@@ -46,10 +58,10 @@ pub struct ProfilePlatform {
     pub arch: Option<Arch>,
     #[serde(
         default,
-        deserialize_with = "java_def",
+        deserialize_with = "platform_java_def",
         skip_serializing_if = "Option::is_none"
     )]
-    pub java: Option<JavaRef>,
+    pub java: Option<PlatformJava>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub natives_dir: Option<RelPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -65,7 +77,8 @@ pub struct ProfilePlatform {
 }
 
 /// Launch fields sit at the top level. Paths are relative to the client
-/// directory, except `java.dir`, which is relative to the repository root.
+/// directory, except `java.dir`, the Java edition relative to the repository
+/// root (the platform is appended, see [`crate::manifest::runtime_dir`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileFile {

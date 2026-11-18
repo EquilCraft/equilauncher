@@ -52,8 +52,6 @@ pub enum PublishError {
     Symlink(PathBuf),
     #[error("{} is not a regular file", .0.display())]
     SpecialFile(PathBuf),
-    #[error("profile `{profile}`: Java directory `{dir}` does not exist")]
-    MissingJavaDir { profile: ProfileId, dir: String },
     #[error("profile `{profile}`: Java directory `{dir}` overlaps the client directory `{client}`")]
     JavaDirInClient {
         profile: ProfileId,

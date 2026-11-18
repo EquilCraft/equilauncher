@@ -87,6 +87,7 @@ impl Env {
         repo.write("main/client/config/extra.cfg", b"extra=1");
         repo.write("main/client/natives/win.dll", b"win");
         repo.write("main/client/natives/linux.so", b"linux");
+        repo.write("runtimes/java17-windows-x86_64/bin/java", b"windows java");
         repo.write("other/profile.toml", PROFILE.as_bytes());
         repo.write("other/client/mods/fun.jar", b"fun");
         let (storage, _) = publish_fixture(&repo).await;
@@ -204,7 +205,7 @@ async fn first_sync_downloads_only_this_platforms_files() {
         b"library"
     );
     assert_eq!(
-        fs::read(env.java("runtimes/java17/bin/java")).unwrap(),
+        fs::read(env.java("runtimes/java17-linux-x86_64/bin/java")).unwrap(),
         b"#!java17"
     );
     assert!(!env.client("natives/win.dll").exists());
@@ -215,9 +216,21 @@ async fn first_sync_downloads_only_this_platforms_files() {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o111;
         assert_ne!(mode(env.client("run.sh")), 0);
-        assert_ne!(mode(env.java("runtimes/java17/bin/java")), 0);
+        assert_ne!(mode(env.java("runtimes/java17-linux-x86_64/bin/java")), 0);
         assert_eq!(mode(env.client("libraries/lib.jar")), 0);
     }
+}
+
+#[tokio::test]
+async fn another_platforms_runtime_is_published_but_not_synced() {
+    let env = Env::new().await;
+    assert!(env.manifest.files.iter().any(|f| {
+        f.root == FileRoot::Java && f.path.as_str() == "runtimes/java17-windows-x86_64/bin/java"
+    }));
+    let report = env.full().await;
+    assert_eq!(report.downloaded, DEFAULT_FILES);
+    assert!(!env.java("runtimes/java17-windows-x86_64").exists());
+    assert!(env.java("runtimes/java17-linux-x86_64/bin/java").exists());
 }
 
 #[tokio::test]
@@ -255,7 +268,11 @@ async fn edited_strict_file_is_downloaded_again() {
     env.full().await;
     // Same size, so only the hash tells.
     fs::write(env.client("libraries/lib.jar"), b"LIBRARY").unwrap();
-    fs::write(env.java("runtimes/java17/lib/modules"), b"JAVA MODULES").unwrap();
+    fs::write(
+        env.java("runtimes/java17-linux-x86_64/lib/modules"),
+        b"JAVA MODULES",
+    )
+    .unwrap();
     let report = env.full().await;
     assert_eq!(report.downloaded, 2);
     assert_eq!(
@@ -263,7 +280,7 @@ async fn edited_strict_file_is_downloaded_again() {
         b"library"
     );
     assert_eq!(
-        fs::read(env.java("runtimes/java17/lib/modules")).unwrap(),
+        fs::read(env.java("runtimes/java17-linux-x86_64/lib/modules")).unwrap(),
         b"java modules"
     );
 }
@@ -342,13 +359,19 @@ async fn disabled_group_files_go_inside_strict_paths_only() {
 async fn runtime_dir_extras_go_and_other_runtimes_stay() {
     let env = Env::new().await;
     env.full().await;
-    write(&env.java("runtimes/java17/bin/extra"), b"x");
-    write(&env.java("runtimes/java17/legal/notes.txt"), b"x");
+    write(&env.java("runtimes/java17-linux-x86_64/bin/extra"), b"x");
+    write(
+        &env.java("runtimes/java17-linux-x86_64/legal/notes.txt"),
+        b"x",
+    );
     write(&env.java("runtimes/java21/bin/java"), b"other");
     let report = env.full().await;
     assert_eq!(report.deleted, 2);
-    assert!(!env.java("runtimes/java17/bin/extra").exists());
-    assert!(!env.java("runtimes/java17/legal/notes.txt").exists());
+    assert!(!env.java("runtimes/java17-linux-x86_64/bin/extra").exists());
+    assert!(
+        !env.java("runtimes/java17-linux-x86_64/legal/notes.txt")
+            .exists()
+    );
     assert_eq!(
         fs::read(env.java("runtimes/java21/bin/java")).unwrap(),
         b"other"
@@ -482,7 +505,7 @@ async fn ref_of_another_profile_is_rejected() {
 }
 
 fn java17() -> RelPath {
-    RelPath::new("runtimes/java17").unwrap()
+    RelPath::new("runtimes/java17-linux-x86_64").unwrap()
 }
 
 fn assert_busy(result: Result<SyncOutcome, SyncError>) {
@@ -496,7 +519,7 @@ fn assert_busy(result: Result<SyncOutcome, SyncError>) {
 async fn a_busy_runtime_that_needs_a_change_fails_and_nothing_is_deleted() {
     let env = Env::new().await;
     env.full().await;
-    let modules = env.java("runtimes/java17/lib/modules");
+    let modules = env.java("runtimes/java17-linux-x86_64/lib/modules");
     fs::write(&modules, b"JAVA MODULES").unwrap();
     let extra = env.client("mods/extra_mod.jar");
     write(&extra, b"x");
@@ -511,7 +534,7 @@ async fn a_busy_runtime_that_needs_a_change_fails_and_nothing_is_deleted() {
 async fn a_busy_runtime_with_an_extra_file_fails() {
     let env = Env::new().await;
     env.full().await;
-    let extra = env.java("runtimes/java17/extra.txt");
+    let extra = env.java("runtimes/java17-linux-x86_64/extra.txt");
     write(&extra, b"x");
     let extra_in_client = env.client("mods/extra_mod.jar");
     write(&extra_in_client, b"x");
@@ -541,11 +564,11 @@ async fn a_busy_runtime_that_is_intact_syncs_the_client() {
 async fn the_sync_repairs_everything_once_the_runtime_is_free() {
     let env = Env::new().await;
     env.full().await;
-    let modules = env.java("runtimes/java17/lib/modules");
+    let modules = env.java("runtimes/java17-linux-x86_64/lib/modules");
     fs::write(&modules, b"JAVA MODULES").unwrap();
     let extra = env.client("mods/extra_mod.jar");
     write(&extra, b"x");
-    write(&env.java("runtimes/java17/extra.txt"), b"x");
+    write(&env.java("runtimes/java17-linux-x86_64/extra.txt"), b"x");
 
     let game = lock_runtime_shared(&env.layout, &java17()).await.unwrap();
     assert_busy(env.try_full().await);
@@ -556,14 +579,18 @@ async fn the_sync_repairs_everything_once_the_runtime_is_free() {
     assert_eq!(outcome.report.deleted, 2);
     assert_eq!(fs::read(&modules).unwrap(), b"java modules");
     assert!(!extra.exists());
-    assert!(!env.java("runtimes/java17/extra.txt").exists());
+    assert!(!env.java("runtimes/java17-linux-x86_64/extra.txt").exists());
 }
 
 #[tokio::test]
 async fn a_shared_lock_on_another_runtime_blocks_nothing() {
     let env = Env::new().await;
     env.full().await;
-    fs::write(env.java("runtimes/java17/lib/modules"), b"JAVA MODULES").unwrap();
+    fs::write(
+        env.java("runtimes/java17-linux-x86_64/lib/modules"),
+        b"JAVA MODULES",
+    )
+    .unwrap();
 
     let other = RelPath::new("runtimes/java21").unwrap();
     let _game = lock_runtime_shared(&env.layout, &other).await.unwrap();

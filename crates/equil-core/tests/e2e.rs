@@ -52,6 +52,11 @@ executable = "bin/java"
 /// Records its arguments one per line in `args.txt` and then `started`. When
 /// `wait` exists in the working directory it keeps running until `stop` does
 /// (at most 20 s).
+/// The repo-relative Java runtime of the platform the test runs on.
+fn runtime_dir() -> String {
+    format!("runtimes/java17-{}", Platform::current().unwrap())
+}
+
 const STUB_JAVA: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > args.txt
 echo out-line
@@ -276,9 +281,10 @@ impl Env {
             repo.write("second/profile.toml", profile.as_bytes());
             repo.write("second/client/libraries/lib.jar", b"library");
         }
-        repo.write("runtimes/java17/bin/java", STUB_JAVA.as_bytes());
-        repo.write("runtimes/java17/lib/modules", b"java modules");
-        repo.set_mode("runtimes/java17/bin/java", 0o755);
+        let runtime = runtime_dir();
+        repo.write(&format!("{runtime}/bin/java"), STUB_JAVA.as_bytes());
+        repo.write(&format!("{runtime}/lib/modules"), b"java modules");
+        repo.set_mode(&format!("{runtime}/bin/java"), 0o755);
         let storage = tempfile::tempdir().unwrap();
         let key = signing_key();
         publish_options(&repo, &key, mojang.as_ref(), &storage).await;
@@ -329,12 +335,13 @@ impl Env {
     }
 
     fn modules(&self) -> PathBuf {
-        self.java_dir().join("runtimes/java17/lib/modules")
+        self.java_dir().join(runtime_dir()).join("lib/modules")
     }
 
     /// Publishes a changed Java runtime file.
     async fn republish_java(&self, content: &[u8]) {
-        self.repo.write("runtimes/java17/lib/modules", content);
+        self.repo
+            .write(&format!("{}/lib/modules", runtime_dir()), content);
         self.republish().await;
     }
 

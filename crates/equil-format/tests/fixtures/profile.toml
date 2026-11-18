@@ -1,4 +1,4 @@
-# A 1.20.1 Forge client with Java 17 per platform and one optional mod group.
+# A 1.20.1 Forge client with a Java 17 runtime per platform and one optional mod group.
 main_class = "cpw.mods.bootstraplauncher.BootstrapLauncher"
 classpath = ["libraries/forge.jar", "libraries/asm.jar"]
 module_path = ["libraries/bootstraplauncher.jar"]
@@ -12,7 +12,7 @@ strict = ["mods", "libraries"]
 linked = ["config", "saves"]
 
 [java]
-dir = "runtimes/java17-linux"
+dir = "runtimes/java17"
 executable = "bin/java"
 
 [[mod_groups]]
@@ -34,11 +34,10 @@ natives_dir = "natives/windows"
 files = ["natives/windows"]
 
 [platforms.java]
-dir = "runtimes/java17-windows"
-executable = "bin/javaw.exe"
+dir = "runtimes/zulu17"
 
 [[platforms]]
 os = "macos"
-arch = "aarch64"
+arch = "arm64"
 jvm_args = ["-XstartOnFirstThread"]
 game_args = ["--fullscreen"]

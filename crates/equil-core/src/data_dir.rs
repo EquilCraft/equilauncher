@@ -44,7 +44,7 @@ fn current_os() -> Os {
     } else if cfg!(target_os = "macos") {
         Os::Macos
     } else if cfg!(target_os = "freebsd") {
-        Os::Freebsd
+        Os::Bsd
     } else {
         Os::Linux
     }
@@ -71,7 +71,7 @@ pub fn default_root(project_name: &str) -> Result<PathBuf, DataDirError> {
 pub fn default_root_for(os: Os, home: &Path, roaming: &Path, name: &str) -> PathBuf {
     match os {
         Os::Windows => roaming.join(name),
-        Os::Linux | Os::Macos | Os::Freebsd => home.join(format!(".{name}")),
+        Os::Linux | Os::Macos | Os::Bsd => home.join(format!(".{name}")),
     }
 }
 

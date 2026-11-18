@@ -109,28 +109,22 @@ pub struct SyncOutcome {
     pub runtime: Option<FileLock>,
 }
 
-/// Every runtime directory the manifest names, each once.
-fn runtime_dirs(manifest: &Manifest) -> Vec<RelPath> {
-    let mut dirs: Vec<RelPath> = Vec::new();
-    let named = manifest.launch.java.iter().chain(
-        manifest
-            .launch
-            .platforms
-            .iter()
-            .filter_map(|p| p.java.as_ref()),
-    );
-    for java in named {
-        if !dirs.contains(&java.dir) {
-            dirs.push(java.dir.clone());
-        }
-    }
-    dirs
+/// The runtime directory of `platform`; empty without Java. Runtimes of other
+/// platforms are never touched.
+fn runtime_dirs(manifest: &Manifest, platform: Platform) -> Vec<RelPath> {
+    manifest
+        .launch
+        .for_platform(platform)
+        .java
+        .map(|java| java.dir)
+        .into_iter()
+        .collect()
 }
 
 /// Brings the client directory and the Java runtime to `req.manifest`; the
 /// caller holds the profile sync lock.
 ///
-/// Under the `java` lock it tries to lock every runtime of the manifest
+/// Under the `java` lock it tries to lock the runtime of `req.platform`
 /// exclusively. A runtime it cannot lock is used by a running game: it is only
 /// checked, and the sync fails with [`SyncError::RuntimeBusy`] if it would
 /// have to change.
@@ -143,7 +137,7 @@ pub async fn sync_profile(
     let _java_lock = lock_named(layout, "java").await?;
     let mut exclusive = Vec::new();
     let mut frozen = Vec::new();
-    for dir in runtime_dirs(req.manifest) {
+    for dir in runtime_dirs(req.manifest, req.platform) {
         match try_lock_runtime(layout, &dir)? {
             Some(lock) => exclusive.push(lock),
             None => {

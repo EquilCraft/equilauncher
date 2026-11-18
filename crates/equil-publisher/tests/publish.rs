@@ -7,7 +7,7 @@ use std::fs;
 
 use equil_format::hash::{Blake3Hash, hash_bytes};
 use equil_format::manifest::{Category, FileEntry, FileRoot, Manifest, ObjectRef};
-use equil_format::platform::{Os, PlatformFilter};
+use equil_format::platform::{Arch, Os, PlatformFilter};
 use equil_format::sign::{SecretKey, SignError};
 use equil_format::signed_ref::{VerifyError, verify_object};
 use equil_publisher::keygen::{KeyError, generate_key_file, load_signing_key};
@@ -27,6 +27,13 @@ fn windows() -> PlatformFilter {
     PlatformFilter {
         os: Os::Windows,
         arch: None,
+    }
+}
+
+fn exact(os: Os, arch: Arch) -> PlatformFilter {
+    PlatformFilter {
+        os,
+        arch: Some(arch),
     }
 }
 
@@ -58,9 +65,9 @@ async fn publishes_the_fixture() {
         verify_object(bytes, &target).unwrap_or_else(|e| panic!("{key}: {e}"));
     }
 
-    // 9 distinct file contents (the shared library is stored once) plus 2
+    // 10 distinct file contents (the shared library is stored once) plus 2
     // manifests.
-    assert_eq!(objects.len(), 9 + 2);
+    assert_eq!(objects.len(), 10 + 2);
     assert_eq!(report.uploaded, objects.len() + 2);
     let shared = hash_bytes(SHARED_LIB);
     assert_eq!(
@@ -107,9 +114,9 @@ async fn alpha_manifest_describes_every_file() {
             (FileRoot::Client, "mods/core.jar"),
             (FileRoot::Client, "mods/minimap.jar"),
             (FileRoot::Client, "natives/windows/lwjgl.dll"),
-            (FileRoot::Java, "runtimes/java-win/bin/javaw.exe"),
-            (FileRoot::Java, "runtimes/java17/bin/java"),
-            (FileRoot::Java, "runtimes/java17/lib/modules"),
+            (FileRoot::Java, "runtimes/java17-linux-x86_64/bin/java"),
+            (FileRoot::Java, "runtimes/java17-linux-x86_64/lib/modules"),
+            (FileRoot::Java, "runtimes/zulu17-windows-x86_64/bin/java"),
         ]
     );
 
@@ -129,23 +136,38 @@ async fn alpha_manifest_describes_every_file() {
 
     let java = |p| entry(&m, FileRoot::Java, p);
     for path in [
-        "runtimes/java17/bin/java",
-        "runtimes/java17/lib/modules",
-        "runtimes/java-win/bin/javaw.exe",
+        "runtimes/java17-linux-x86_64/bin/java",
+        "runtimes/java17-linux-x86_64/lib/modules",
+        "runtimes/zulu17-windows-x86_64/bin/java",
     ] {
         assert_eq!(java(path).category, Category::Strict, "{path}");
         assert_eq!(java(path).group, None, "{path}");
     }
-    // Top-level `java` serves every platform; the section's only Windows.
-    assert!(java("runtimes/java17/bin/java").platforms.is_empty());
+    // Each runtime directory serves exactly its own platform.
+    let linux = [exact(Os::Linux, Arch::X86_64)];
+    let win = [exact(Os::Windows, Arch::X86_64)];
     assert_eq!(
-        java("runtimes/java-win/bin/javaw.exe").platforms,
-        [windows()]
+        java("runtimes/java17-linux-x86_64/bin/java").platforms,
+        linux
     );
+    assert_eq!(
+        java("runtimes/java17-linux-x86_64/lib/modules").platforms,
+        linux
+    );
+    assert_eq!(
+        java("runtimes/zulu17-windows-x86_64/bin/java").platforms,
+        win
+    );
+    // Alpha's Windows override replaces java17 there.
+    assert!(!m.files.iter().any(|f| {
+        f.path
+            .as_str()
+            .starts_with("runtimes/java17-windows-x86_64")
+    }));
     #[cfg(unix)]
     {
-        assert!(java("runtimes/java17/bin/java").executable);
-        assert!(!java("runtimes/java17/lib/modules").executable);
+        assert!(java("runtimes/java17-linux-x86_64/bin/java").executable);
+        assert!(!java("runtimes/java17-linux-x86_64/lib/modules").executable);
         assert!(!client("mods/core.jar").executable);
     }
 }
@@ -162,14 +184,30 @@ async fn beta_shares_objects_and_has_no_alpha_extras() {
     );
     assert!(beta.strict.is_empty());
     assert!(beta.mod_groups.is_empty());
-    // Beta uses java17 only, for every platform.
+    // Beta uses java17 on every platform, so it lists the Windows one too.
     let java: Vec<_> = beta
         .files
         .iter()
         .filter(|f| f.root == FileRoot::Java)
+        .map(|f| (f.path.as_str(), f.platforms.clone()))
         .collect();
-    assert_eq!(java.len(), 2);
-    assert!(java.iter().all(|f| f.platforms.is_empty()));
+    assert_eq!(
+        java,
+        [
+            (
+                "runtimes/java17-linux-x86_64/bin/java",
+                vec![exact(Os::Linux, Arch::X86_64)]
+            ),
+            (
+                "runtimes/java17-linux-x86_64/lib/modules",
+                vec![exact(Os::Linux, Arch::X86_64)]
+            ),
+            (
+                "runtimes/java17-windows-x86_64/bin/java",
+                vec![exact(Os::Windows, Arch::X86_64)]
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -220,15 +258,15 @@ async fn a_new_executable_bit_is_a_change() {
     fx.publish().await;
     #[cfg(unix)]
     {
-        fx.set_mode("runtimes/java17/lib/modules", 0o755);
+        fx.set_mode("runtimes/java17-linux-x86_64/lib/modules", 0o755);
         let report = fx.publish().await;
-        // Both profiles use the Java directory.
+        // Both profiles use the Linux Java directory.
         assert!(report.profiles.iter().all(|p| p.changed && p.sequence == 2));
         assert!(
             entry(
                 &fx.manifest("beta"),
                 FileRoot::Java,
-                "runtimes/java17/lib/modules"
+                "runtimes/java17-linux-x86_64/lib/modules"
             )
             .executable
         );
@@ -312,7 +350,7 @@ async fn a_symlink_is_an_error() {
 #[tokio::test]
 async fn a_symlink_in_the_java_dir_is_an_error() {
     let fx = Fixture::new();
-    std::os::unix::fs::symlink("java", fx.path("runtimes/java17/bin/jre")).unwrap();
+    std::os::unix::fs::symlink("java", fx.path("runtimes/java17-linux-x86_64/bin/jre")).unwrap();
     let err = publish(fx.store(), &fx.options()).await.unwrap_err();
     assert!(matches!(err, PublishError::Symlink(_)), "{err}");
 }
@@ -329,11 +367,68 @@ async fn a_file_in_two_mod_groups_is_an_error() {
 }
 
 #[tokio::test]
-async fn a_missing_java_dir_is_an_error() {
+async fn missing_runtime_dirs_are_skipped() {
     let fx = Fixture::new();
-    fs::remove_dir_all(fx.path("runtimes/java-win")).unwrap();
+    fs::remove_dir_all(fx.path("runtimes/zulu17-windows-x86_64")).unwrap();
+    fx.publish().await;
+    let m = fx.manifest("alpha");
+    assert!(m.files.iter().all(|f| f.root != FileRoot::Java
+        || f.path.as_str().starts_with("runtimes/java17-linux-x86_64/")));
+}
+
+#[tokio::test]
+async fn a_profile_without_any_runtime_dir_publishes() {
+    let fx = Fixture::new();
+    fs::remove_dir_all(fx.path("runtimes")).unwrap();
+    fx.publish().await;
+    for id in ["alpha", "beta"] {
+        assert!(
+            fx.manifest(id)
+                .files
+                .iter()
+                .all(|f| f.root == FileRoot::Client)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_runtime_path_that_is_a_file_is_an_error() {
+    let fx = Fixture::new();
+    fs::remove_dir_all(fx.path("runtimes/zulu17-windows-x86_64")).unwrap();
+    fx.write("runtimes/zulu17-windows-x86_64", b"not a directory");
     let err = publish(fx.store(), &fx.options()).await.unwrap_err();
-    assert!(matches!(err, PublishError::MissingJavaDir { .. }), "{err}");
+    assert!(matches!(err, PublishError::BadPath { .. }), "{err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runtime_dir_symlink_is_an_error() {
+    let fx = Fixture::new();
+    fs::remove_dir_all(fx.path("runtimes/zulu17-windows-x86_64")).unwrap();
+    std::os::unix::fs::symlink(
+        "java17-windows-x86_64",
+        fx.path("runtimes/zulu17-windows-x86_64"),
+    )
+    .unwrap();
+    let err = publish(fx.store(), &fx.options()).await.unwrap_err();
+    assert!(matches!(err, PublishError::Symlink(_)), "{err}");
+}
+
+#[tokio::test]
+async fn a_java_override_without_top_level_java_is_an_error() {
+    let fx = Fixture::new();
+    let toml = fs::read_to_string(fx.path("alpha/profile.toml")).unwrap();
+    let toml = toml.replace(
+        "[java]\ndir = \"runtimes/java17\"\nexecutable = \"bin/java\"\n",
+        "",
+    );
+    assert!(!toml.contains("executable"));
+    fx.write("alpha/profile.toml", toml.as_bytes());
+    let err = publish(fx.store(), &fx.options()).await.unwrap_err();
+    assert!(
+        matches!(&err, PublishError::Profile { dir, reason } if dir == "alpha" && reason.contains("top-level")),
+        "{err}"
+    );
 }
 
 #[tokio::test]
