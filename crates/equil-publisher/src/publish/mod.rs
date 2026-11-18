@@ -1,6 +1,7 @@
 //! Publishing a client repository: hash everything, upload what is missing,
 //! switch the signed refs last.
 
+mod config;
 mod mojang;
 mod repo;
 mod upload;
@@ -33,6 +34,8 @@ pub enum PublishError {
     BadPath { path: PathBuf, reason: String },
     #[error("profile `{dir}`: {reason}")]
     Profile { dir: String, reason: String },
+    #[error("{}: {reason}", path.display())]
+    Config { path: PathBuf, reason: String },
     #[error("{}: {source}", path.display())]
     Io {
         path: PathBuf,

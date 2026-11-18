@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use equil_format::assets::{AssetList, AssetObject, MojangIndex};
+use equil_format::contacts::Contacts;
 use equil_format::hash::{Blake3Hash, hash_bytes};
 use equil_format::manifest::{
     AssetsRef, Category, FileEntry, FileRoot, JavaRef, Launch, Linked, Manifest, ModGroup,
@@ -792,4 +793,28 @@ fn storage_keys() {
         "profiles/survival/current.json"
     );
     assert_eq!(RELEASE_REF_KEY, "launcher/current.json");
+}
+
+// ---------------------------------------------------------------- contacts
+
+#[test]
+fn manifest_with_contacts_round_trips() {
+    let mut m = sample_manifest();
+    m.contacts = Contacts(vec![
+        "Discord: [our server](https://discord.gg/x)".into(),
+        "E-mail: admin@example.org".into(),
+    ]);
+    let json = json_text(m.to_json());
+    assert!(
+        json.contains(
+            r#""contacts":["Discord: [our server](https://discord.gg/x)","E-mail: admin@example.org"]"#
+        ),
+        "{json}"
+    );
+    assert_eq!(Manifest::from_json(json.as_bytes()).unwrap(), m);
+}
+
+#[test]
+fn manifest_without_contacts_has_no_key() {
+    assert!(!json_text(sample_manifest().to_json()).contains("contacts"));
 }

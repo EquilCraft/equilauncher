@@ -1,6 +1,7 @@
 //! Wire and storage formats shared by the launcher, the publisher and the prestarter.
 
 pub mod assets;
+pub mod contacts;
 pub mod hash;
 pub mod manifest;
 pub mod paths;

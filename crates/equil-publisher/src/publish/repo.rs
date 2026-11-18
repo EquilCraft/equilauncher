@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use equil_format::contacts::Contacts;
 use equil_format::hash::{Blake3Hash, hash_file};
 use equil_format::manifest::{AssetsRef, Category, FileEntry, FileRoot, Manifest, ModGroup};
 use equil_format::paths::{ProfileId, RelPath};
@@ -13,6 +14,7 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use super::PublishError;
+use super::config;
 use super::upload::{Source, Upload};
 
 const PROFILE_FILE: &str = "profile.toml";
@@ -24,6 +26,7 @@ pub(crate) struct ProfileBuild {
     pub id: ProfileId,
     profile: ProfileFile,
     files: Vec<FileEntry>,
+    contacts: Contacts,
 }
 
 impl ProfileBuild {
@@ -47,6 +50,7 @@ impl ProfileBuild {
                 enabled: g.enabled,
             })
             .collect();
+        manifest.contacts = self.contacts.clone();
         manifest.assets = assets;
         manifest.files = self.files.clone();
         manifest
@@ -128,6 +132,7 @@ struct LoadedProfile {
 
 /// Reads every profile of the repository and hashes every file.
 pub(crate) fn scan(repo: &Path) -> Result<Scanned, PublishError> {
+    let config = config::load(repo)?;
     let ids = discover(repo)?;
     if ids.is_empty() {
         return Err(PublishError::NoProfiles(repo.to_owned()));
@@ -185,6 +190,7 @@ pub(crate) fn scan(repo: &Path) -> Result<Scanned, PublishError> {
             id: loaded.id,
             profile: loaded.profile,
             files: entries,
+            contacts: config.contacts.clone(),
         });
     }
     Ok(Scanned {

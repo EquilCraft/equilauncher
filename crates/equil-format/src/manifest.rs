@@ -4,6 +4,7 @@ use serde::de;
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::contacts::Contacts;
 use crate::hash::Blake3Hash;
 use crate::paths::{ProfileId, RelPath};
 use crate::platform::{Arch, Os, Platform, PlatformFilter};
@@ -250,6 +251,9 @@ pub struct Manifest {
     pub linked: Linked,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mod_groups: Vec<ModGroup>,
+    /// Admin contact lines, shown when the profile cannot start.
+    #[serde(default, skip_serializing_if = "Contacts::is_empty")]
+    pub contacts: Contacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<AssetsRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -266,6 +270,7 @@ impl Manifest {
             strict: Vec::new(),
             linked: Linked::default(),
             mod_groups: Vec::new(),
+            contacts: Contacts::default(),
             assets: None,
             files: Vec::new(),
         }
