@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use equil_format::sign::{PublicKey, SecretKey, SignError};
 
 /// Environment variable that holds the base64 seed when no key file is given.
-pub const SIGNING_KEY_ENV: &str = "EQUIl_SIGNING_KEY";
+pub const SIGNING_KEY_ENV: &str = "EQUIL_SIGNING_KEY";
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {

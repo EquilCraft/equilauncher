@@ -34,7 +34,7 @@ enum Command {
         /// A local directory, or `s3://bucket[/prefix]`.
         #[arg(long)]
         storage: String,
-        /// The secret key file; falls back to the EQUIl_SIGNING_KEY variable.
+        /// The secret key file; falls back to the EQUIL_SIGNING_KEY variable.
         #[arg(long)]
         key_file: Option<PathBuf>,
         /// Called with a POST once everything is published. Its failure makes
