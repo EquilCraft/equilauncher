@@ -49,14 +49,14 @@ dir = "runtimes/java17"
 executable = "bin/java"
 "#;
 
-/// Records its arguments one per line in `args.txt` and then `started`. When
-/// `wait` exists in the working directory it keeps running until `stop` does
-/// (at most 20 s).
 /// The repo-relative Java runtime of the platform the test runs on.
 fn runtime_dir() -> String {
     format!("runtimes/java17-{}", Platform::current().unwrap())
 }
 
+/// Records its arguments one per line in `args.txt` and then `started`. When
+/// `wait` exists in the working directory it keeps running until `stop` does
+/// (at most 20 s).
 const STUB_JAVA: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > args.txt
 echo out-line
@@ -151,7 +151,7 @@ async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Resp
     response.body(Body::from(bytes)).unwrap()
 }
 
-async fn publish_options(
+async fn publish_repo(
     repo: &FixtureRepo,
     key: &SecretKey,
     mojang: Option<&MojangUrls>,
@@ -287,7 +287,7 @@ impl Env {
         repo.set_mode(&format!("{runtime}/bin/java"), 0o755);
         let storage = tempfile::tempdir().unwrap();
         let key = signing_key();
-        publish_options(&repo, &key, mojang.as_ref(), &storage).await;
+        publish_repo(&repo, &key, mojang.as_ref(), &storage).await;
         // Sessions live 3 s, so they are extended every second.
         let (server, api) = start_backend(&storage, |o| {
             o.session_ttl = Duration::from_secs(3);
@@ -318,7 +318,7 @@ impl Env {
 
     /// Publishes the repo again, e.g. after a file of it changed.
     async fn republish(&self) {
-        publish_options(&self.repo, &self.key, self.mojang.as_ref(), &self.storage).await;
+        publish_repo(&self.repo, &self.key, self.mojang.as_ref(), &self.storage).await;
     }
 
     fn instance(&self) -> Instance {
@@ -615,23 +615,7 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     let second = Arc::new(env.instance());
     let alt_play = spawn_play(&second, &alex, &profile);
     // The copy starts with the real args.txt (Steve); wait for Alex's.
-    let args_in_alt = || {
-        alt_dir(&env)
-            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
-            .unwrap_or_default()
-    };
-    for _ in 0..500 {
-        if args_in_alt().lines().any(|l| l == "Alex") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        args_in_alt().lines().any(|l| l == "Alex"),
-        "{}",
-        args_in_alt()
-    );
-    let alt = alt_dir(&env).unwrap();
+    let alt = wait_for_alt_of(&env, "Alex").await;
     assert!(
         alt.join("config")
             .symlink_metadata()
@@ -703,23 +687,7 @@ async fn a_republish_gives_a_running_game_an_alt_copy_of_its_old_files() {
         let alex = alex.clone();
         tokio::spawn(async move { second.play(&alex, alex_request, events()).await })
     };
-    let args_in_alt = || {
-        alt_dir(&env)
-            .and_then(|dir| fs::read_to_string(dir.join("args.txt")).ok())
-            .unwrap_or_default()
-    };
-    for _ in 0..500 {
-        if args_in_alt().lines().any(|l| l == "Alex") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        args_in_alt().lines().any(|l| l == "Alex"),
-        "{}",
-        args_in_alt()
-    );
-    let alt = alt_dir(&env).unwrap();
+    let alt = wait_for_alt_of(&env, "Alex").await;
     // Nothing is synced into the copy: it has the old library.
     assert_eq!(fs::read(alt.join("libraries/lib.jar")).unwrap(), b"library");
     assert_eq!(snapshot(&env.game_dir()), real_before);
@@ -814,7 +782,7 @@ async fn strict_resources_keep_the_map_to_resources_copies() {
     check_copies();
 }
 
-/// Waits until the alt copy's stub of `account` wrote its arguments.
+/// Waits until the alt copy's stub of `username` wrote its arguments.
 async fn wait_for_alt_of(env: &Env, username: &str) -> PathBuf {
     let args_in_alt = || {
         alt_dir(env)
@@ -967,12 +935,12 @@ async fn play_without_a_runtime_for_this_platform_shows_the_contacts() {
     };
     assert_eq!(platform, current);
     assert_eq!(contacts.0, ["Discord: [our server](https://discord.gg/x)"]);
-    let message = err.to_string();
-    assert!(message.contains("Java"), "{message}");
-    assert!(message.contains(&current.to_string()), "{message}");
-    assert!(
-        message.contains("Discord: our server (https://discord.gg/x)"),
-        "{message}"
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "this profile has no Java for {current}, contact the administrator: \
+             Discord: our server (https://discord.gg/x)"
+        )
     );
     // Nothing was synced and no session started.
     assert!(!env.game_dir().join("libraries/lib.jar").exists());
@@ -1013,6 +981,12 @@ strict = ["libraries"]
         panic!("{err:?}");
     };
     assert!(contacts.is_empty());
-    assert!(!err.to_string().contains(':'), "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "this profile has no Java for {}, contact the administrator",
+            Platform::current().unwrap()
+        )
+    );
     assert!(env.proxy.session_ids().is_empty());
 }
