@@ -2,9 +2,9 @@
 
 This page describes the HTTP+JSON API that a project backend implements for the launcher: the metadata handshake, the login flow, tokens, the account, the profile list and game sessions. The normative, machine-readable schema is [openapi.yaml](../../openapi.yaml). This page explains it in prose and adds the behaviour that a backend author relies on. The primitives used here (versions, durations, placeholders, hashes) are defined in [conventions.md](conventions.md).
 
-The API has one more, optional section: the Yggdrasil endpoints under `/yggdrasil` for authlib-injector. It is described in `yggdrasil.md` and is not part of this page.
+The API has one more, optional section: the Yggdrasil endpoints under `/yggdrasil` for authlib-injector. It is described in [yggdrasil.md](yggdrasil.md) and is not part of this page.
 
-The backend never serves client files. It tells the launcher where static storage is (`storage` in `GET /meta`) and where the signed reference to each profile manifest is (`manifest_url` in `GET /profiles`). The documents behind those URLs are described in `manifest.md`, `release.md` and `storage.md`, and the profile format is in `profile.md`.
+The backend never serves client files. It tells the launcher where static storage is (`storage` in `GET /meta`) and where the signed reference to each profile manifest is (`manifest_url` in `GET /profiles`). The documents behind those URLs are described in [manifest.md](manifest.md), [release.md](release.md) and [storage.md](storage.md), and the profile format is in [profile.md](profile.md).
 
 ## API conventions
 
@@ -443,7 +443,7 @@ A game session is created when the game is launched, kept alive while the game p
 
 If the launcher is killed, nobody deletes the session. The game token then lives until `expires_in` runs out, counted from the last create or extend. This is the reason that `extend_interval` is shorter than `expires_in`: a session survives a missed extend.
 
-The `values` object of a created session carries extra placeholders for the profile. In the text of the profile, `${name}` is replaced with `values.name`. The built-in placeholders win over these when the names are equal. The names and the fields where placeholders are replaced are listed in `profile.md`, and the syntax is in [conventions.md](conventions.md). A backend that offers the Yggdrasil section passes the root URL of it as the value `auth_url`.
+The `values` object of a created session carries extra placeholders for the profile. In the text of the profile, `${name}` is replaced with `values.name`. The built-in placeholders win over these when the names are equal. The names and the fields where placeholders are replaced are listed in [profile.md](profile.md), and the syntax is in [conventions.md](conventions.md). A backend that offers the Yggdrasil section passes the root URL of it as the value `auth_url`.
 
 A session belongs to the account that created it. Another account cannot extend or delete it, and the backend answers `not_found` as if the session did not exist.
 
@@ -528,4 +528,4 @@ Errors:
 
 ## Yggdrasil section
 
-The optional Yggdrasil section serves authlib-injector or a patched authlib. It is a separate set of endpoints under `/yggdrasil`, with its own error format and without the spec version header. The game authenticates there with its game token. It is described in `yggdrasil.md`.
+The optional Yggdrasil section serves authlib-injector or a patched authlib. It is a separate set of endpoints under `/yggdrasil`, with its own error format and without the spec version header. The game authenticates there with its game token. It is described in [yggdrasil.md](yggdrasil.md).

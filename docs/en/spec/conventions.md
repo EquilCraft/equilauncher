@@ -29,7 +29,7 @@ The next example is a signed ref. Its `format` field and its signature object ar
 }
 ```
 
-The documents are described in `repository.md` and `manifest.md`.
+The documents are described in [repository.md](repository.md) and [manifest.md](manifest.md).
 
 ## JSON
 
@@ -113,7 +113,7 @@ A placeholder is written as `${name}`. The name is one or more characters from `
 - There are no escapes.
 - A value is inserted as it is and is never scanned again, so a value that contains `${x}` does not expand it.
 
-The list of names and the fields where placeholders are replaced are in `profile.md`.
+The list of names and the fields where placeholders are replaced are in [profile.md](profile.md).
 
 ## Contact lines
 

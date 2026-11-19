@@ -1,6 +1,6 @@
 # The client repository
 
-The client repository is the directory tree that an admin writes by hand and that the publisher reads. It holds the profiles of a project, the files of their clients and the Java runtimes. The publisher hashes the files, uploads them to storage and writes one signed manifest per profile. The storage layout is described in `storage.md` and the manifest in `manifest.md`. Paths, platforms and profile ids follow [conventions.md](conventions.md).
+The client repository is the directory tree that an admin writes by hand and that the publisher reads. It holds the profiles of a project, the files of their clients and the Java runtimes. The publisher hashes the files, uploads them to storage and writes one signed manifest per profile. The storage layout is described in [storage.md](storage.md) and the manifest in [manifest.md](manifest.md). Paths, platforms and profile ids follow [conventions.md](conventions.md).
 
 ## Layout
 
@@ -15,7 +15,7 @@ The client repository is the directory tree that an admin writes by hand and tha
 
 | Entry | Required | Meaning |
 | --- | --- | --- |
-| `<repo>/<profile-id>/profile.toml` | yes | The profile of one game profile. Its keys are described in `profile.md`. |
+| `<repo>/<profile-id>/profile.toml` | yes | The profile of one game profile. Its keys are described in [profile.md](profile.md). |
 | `<repo>/<profile-id>/client/` | no | The client directory: the files of the game that are published for the profile. |
 | `<repo>/publisher.toml` | no | Settings of the whole repository. |
 | Java runtime directories | no | One directory per edition and platform. They live anywhere in the repository outside the client directories. |
@@ -49,7 +49,7 @@ A Java runtime is a complete Java installation for one platform, kept as a direc
 
 The edition is the value of `java.dir` in `profile.toml`, a relative path in the repository root such as `runtimes/graalvm-25`. The publisher appends a hyphen and the platform name to its last component. For the edition `runtimes/graalvm-25` the runtime of Linux on x86_64 is the directory `runtimes/graalvm-25-linux-x86_64`. The eight platform names are in [conventions.md](conventions.md).
 
-For each of the eight platforms the publisher resolves the edition of the profile for that platform (see `profile.md`) and looks for the matching directory.
+For each of the eight platforms the publisher resolves the edition of the profile for that platform (see [profile.md](profile.md)) and looks for the matching directory.
 
 - A directory that does not exist is skipped. The platform then has no Java in the manifest, and a launcher on that platform cannot start the profile.
 - A directory that exists is published completely, as described below.
@@ -112,9 +112,9 @@ The publisher fails with an error that names the path when it finds any of the f
 | An overlap | A runtime directory that is the same as the `client/` directory of a profile of the repository, or lies inside it, or contains it. |
 | A file in two groups | A client file that belongs to two `[[mod_groups]]` entries with different ids. |
 | A bad profile directory | A name that is not a valid profile id. |
-| A bad `profile.toml` | Invalid TOML, a missing required key, a key that is not listed in `profile.md`, a value of the wrong type or an invalid path. |
+| A bad `profile.toml` | Invalid TOML, a missing required key, a key that is not listed in [profile.md](profile.md), a value of the wrong type or an invalid path. |
 | A `[platforms.java]` without `[java]` | A platform section names a Java edition, but the profile has no top-level `[java]` that gives the executable. |
 | A bad `publisher.toml` | Invalid TOML or a key that is not listed above. |
 | A file that changes | A file that is modified while it is being published. |
 
-Mojang assets are not part of the repository. A profile only names the asset index it needs, and the publisher fetches the assets itself while it runs. See `profile.md`.
+Mojang assets are not part of the repository. A profile only names the asset index it needs, and the publisher fetches the assets itself while it runs. See [profile.md](profile.md).

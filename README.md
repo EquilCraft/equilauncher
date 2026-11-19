@@ -7,7 +7,7 @@ storage and verified through signed manifests and BLAKE3 hashes.
 
 ## Status
 
-Pre-alpha, see [ROADMAP.md](ROADMAP.md). Russian documentation comes in M10.
+Pre-alpha, see [ROADMAP.md](ROADMAP.md). Specification: [English](docs/en/spec/README.md), [Russian](docs/ru/spec/README.md).
 
 ## Layout
 

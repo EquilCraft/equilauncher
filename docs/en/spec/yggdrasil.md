@@ -1,6 +1,6 @@
 # Yggdrasil section
 
-This page defines the optional Yggdrasil section of the backend API. The paths and status codes of the section are also in [openapi.yaml](../../openapi.yaml), under `/yggdrasil`, which is the machine-readable source of truth. The launcher API itself is described in `api.md`, and the primitives used here (JSON, versions) are in [conventions.md](conventions.md).
+This page defines the optional Yggdrasil section of the backend API. The paths and status codes of the section are also in [openapi.yaml](../../openapi.yaml), under `/yggdrasil`, which is the machine-readable source of truth. The launcher API itself is described in [api.md](api.md), and the primitives used here (JSON, versions) are in [conventions.md](conventions.md).
 
 ## When it is needed
 

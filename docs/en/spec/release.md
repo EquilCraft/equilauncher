@@ -2,7 +2,7 @@
 
 The release manifest describes one build of the launcher and of the prestarter: the files that make it up, for each platform. The publisher of the project writes it, and it is read to find out which build is current and where its files are. This page defines every key of it. The primitives (hashes, platforms, versions) are defined in [conventions.md](conventions.md).
 
-A release manifest is an object of the storage, and a signed ref points to it, as described in [storage.md](storage.md). The signed ref is checked in the same order as the ref of a profile manifest. The API call that tells a launcher where to look, `GET /meta`, is defined by [openapi.yaml](../../openapi.yaml) and described in `api.md`. The profile manifest is described in [manifest.md](manifest.md).
+A release manifest is an object of the storage, and a signed ref points to it, as described in [storage.md](storage.md). The signed ref is checked in the same order as the ref of a profile manifest. The API call that tells a launcher where to look, `GET /meta`, is defined by [openapi.yaml](../../openapi.yaml) and described in [api.md](api.md). The profile manifest is described in [manifest.md](manifest.md).
 
 ## Release manifest
 

@@ -1,6 +1,6 @@
 # The profile file
 
-The file `<repo>/<profile-id>/profile.toml` is written by the admin. It describes how to start one game profile and which parts of the client are strict, linked or optional. The publisher reads it, copies the launch description and the lists into the manifest, and the launcher builds the command line from the manifest and nothing else: the launcher has no code for any Minecraft version. The layout of the repository is described in `repository.md`, and the manifest in `manifest.md`. Paths, platforms and the placeholder syntax follow [conventions.md](conventions.md).
+The file `<repo>/<profile-id>/profile.toml` is written by the admin. It describes how to start one game profile and which parts of the client are strict, linked or optional. The publisher reads it, copies the launch description and the lists into the manifest, and the launcher builds the command line from the manifest and nothing else: the launcher has no code for any Minecraft version. The layout of the repository is described in [repository.md](repository.md), and the manifest in [manifest.md](manifest.md). Paths, platforms and the placeholder syntax follow [conventions.md](conventions.md).
 
 The file is TOML. Every table of the file rejects keys that are not listed on this page, so a typo is an error and not a silently ignored key. A relative path of the file is a valid relative path of [conventions.md](conventions.md). Paths are relative to the client directory `<repo>/<profile-id>/client/`, with one exception: `java.dir` is relative to the repository root.
 
@@ -62,7 +62,7 @@ The table `[platforms.java]` follows its `[[platforms]]` entry and has one key:
 
 A profile that has a `[platforms.java]` table must also have a top-level `[java]`, because that is where the executable comes from. The `main_class`, `working_dir` and `auth_jvm_arg` keys exist at the top level only.
 
-The `files` list and the `natives_dir` of a section also give the files under them the platform filter of the section when the publisher builds the manifest, so players of other platforms do not download them. Nothing else in a section filters files. See `repository.md`.
+The `files` list and the `natives_dir` of a section also give the files under them the platform filter of the section when the publisher builds the manifest, so players of other platforms do not download them. Nothing else in a section filters files. See [repository.md](repository.md).
 
 ## Mod groups
 
@@ -142,7 +142,7 @@ The entries of `classpath` and `module_path` are joined with `;` on Windows and 
 
 The value of `game_assets` depends on the flags of the Mojang asset index. For an index with the `virtual` flag it is the directory `virtual/<index id>` of the assets directory, for an index with the `map_to_resources` flag it is the `resources` directory of the client directory, and otherwise it is the same as `assets_dir`.
 
-Every other name comes from the game session. The backend returns a `values` object when the launcher creates the session, and each of its names becomes a placeholder with its value. They are described in `api.md`. A built-in name always wins: the backend cannot override it, even when the launcher has no value for it. A built-in name without a value stays in the text as written.
+Every other name comes from the game session. The backend returns a `values` object when the launcher creates the session, and each of its names becomes a placeholder with its value. They are described in [api.md](api.md). A built-in name always wins: the backend cannot override it, even when the launcher has no value for it. A built-in name without a value stays in the text as written.
 
 ## The Java environment
 

@@ -2,7 +2,7 @@
 
 The profile manifest is the signed document that describes one profile: how to start the game, which files make up the client and the Java runtime, which optional mod groups exist and where the Mojang assets are. The publisher writes it, and the launcher verifies it and brings the player's disk to it. This page defines every key of it, how a launcher applies the file list, and the asset list that the manifest refers to.
 
-A manifest is an object of the storage, and a signed ref points to it, as described in `storage.md`. The primitives (hashes, paths, platforms, placeholders) are defined in [conventions.md](conventions.md). The `profile.toml` file from which the publisher builds the manifest is described in `profile.md`, and the client repository that holds the files in `repository.md`. The list of profiles that a backend returns, with the URL of each ref, is part of `api.md`.
+A manifest is an object of the storage, and a signed ref points to it, as described in [storage.md](storage.md). The primitives (hashes, paths, platforms, placeholders) are defined in [conventions.md](conventions.md). The `profile.toml` file from which the publisher builds the manifest is described in [profile.md](profile.md), and the client repository that holds the files in [repository.md](repository.md). The list of profiles that a backend returns, with the URL of each ref, is part of [api.md](api.md).
 
 ## Manifest
 
@@ -123,7 +123,7 @@ The `launch` object has everything that the launcher needs to build the command 
 | `java` | object | none | The Java runtime, see below. |
 | `platforms` | array of objects | empty | The platform sections, see below. |
 
-The command line is the Java executable, then `jvm_args`, then `auth_jvm_arg`, then `main_class`, then `game_args`. Placeholders, written as `${name}`, are replaced in every argument. The launcher adds nothing to this: a class path flag, for example, is written by the admin in `jvm_args`, with `${classpath}`. The names that the launcher fills, and the rules of the replacement, are in `profile.md`.
+The command line is the Java executable, then `jvm_args`, then `auth_jvm_arg`, then `main_class`, then `game_args`. Placeholders, written as `${name}`, are replaced in every argument. The launcher adds nothing to this: a class path flag, for example, is written by the admin in `jvm_args`, with `${classpath}`. The names that the launcher fills, and the rules of the replacement, are in [profile.md](profile.md).
 
 ### Java runtime
 
