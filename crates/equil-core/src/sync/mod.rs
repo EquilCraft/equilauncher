@@ -17,7 +17,7 @@ use equil_format::platform::Platform;
 use equil_format::signed_ref::VerifyError;
 use tokio::sync::watch;
 
-pub use manifest::fetch_manifest;
+pub use manifest::{fetch_manifest, last_contacts};
 
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};

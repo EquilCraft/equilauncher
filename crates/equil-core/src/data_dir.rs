@@ -107,6 +107,12 @@ impl Layout {
         self.root.join("state").join(format!("{profile}.json"))
     }
 
+    /// The contact lines of the last verified manifest. It sits in the root,
+    /// not under `state/`, where a profile named `contacts` would collide.
+    pub fn last_contacts(&self) -> PathBuf {
+        self.root.join("contacts.json")
+    }
+
     pub fn locks(&self) -> PathBuf {
         self.root.join("locks")
     }

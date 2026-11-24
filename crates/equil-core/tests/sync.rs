@@ -12,8 +12,9 @@ use equil_core::download::{Downloader, Progress};
 use equil_core::locks::{lock_runtime_shared, try_lock_runtime};
 use equil_core::sync::{
     ModSelection, SyncError, SyncOutcome, SyncReport, SyncRequest, VerifyMode, fetch_manifest,
-    sync_profile,
+    last_contacts, sync_profile,
 };
+use equil_format::contacts::Contacts;
 use equil_format::manifest::{FileRoot, Manifest};
 use equil_format::paths::{ProfileId, RelPath};
 use equil_format::platform::{Arch, Os, Platform};
@@ -170,6 +171,32 @@ impl Env {
     async fn full(&self) -> SyncReport {
         self.sync(&ModSelection::defaults(&self.manifest), VerifyMode::Full)
             .await
+    }
+
+    /// Writes `publisher.toml` with `lines` (or removes it) and republishes.
+    async fn republish_with(&self, lines: &[&str]) {
+        let path = self.repo.root.join("publisher.toml");
+        if lines.is_empty() {
+            let _ = fs::remove_file(&path);
+        } else {
+            let quoted: Vec<String> = lines.iter().map(|l| format!("{l:?}")).collect();
+            let toml = format!("contacts = [{}]\n", quoted.join(", "));
+            self.repo.write("publisher.toml", toml.as_bytes());
+        }
+        let store = open_store(self.storage.path().to_str().unwrap()).unwrap();
+        publish(
+            store,
+            &PublishOptions::new(self.repo.root.clone(), signing_key()),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn fetch(&self) -> Result<Manifest, SyncError> {
+        let keys = [signing_key().public_key()];
+        fetch_manifest(&self.dl, &self.manifest_url, &self.id, &keys, &self.layout)
+            .await
+            .map(|(manifest, _)| manifest)
     }
 
     fn client(&self, rel: &str) -> PathBuf {
@@ -462,6 +489,71 @@ async fn sequence_is_stored_and_rollback_is_rejected() {
     let state: serde_json::Value =
         serde_json::from_slice(&fs::read(env.layout.state(&env.id)).unwrap()).unwrap();
     assert_eq!(state["max_sequence"], 2);
+}
+
+fn lines(items: &[&str]) -> Contacts {
+    Contacts(items.iter().map(|l| (*l).to_owned()).collect())
+}
+
+#[tokio::test]
+async fn last_contacts_follow_the_verified_manifests() {
+    let env = Env::new().await;
+    let fresh = Layout::new(env.data.path().join("fresh"));
+    assert_eq!(last_contacts(&fresh).unwrap(), Contacts::default());
+    assert_eq!(last_contacts(&env.layout).unwrap(), Contacts::default());
+    assert!(!env.layout.last_contacts().exists());
+
+    env.republish_with(&["Discord: [join](https://example.com/d)", "mail me"])
+        .await;
+    env.fetch().await.unwrap();
+    let first = lines(&["Discord: [join](https://example.com/d)", "mail me"]);
+    assert_eq!(last_contacts(&env.layout).unwrap(), first);
+    assert_eq!(
+        env.layout.last_contacts(),
+        env.data.path().join("contacts.json")
+    );
+
+    // A rolled-back manifest with other lines stores nothing.
+    let ref_path = env.storage.path().join("profiles/main/current.json");
+    let old_ref = fs::read(&ref_path).unwrap();
+    env.republish_with(&["new line"]).await;
+    env.fetch().await.unwrap();
+    let second = lines(&["new line"]);
+    assert_eq!(last_contacts(&env.layout).unwrap(), second);
+    let newest_ref = fs::read(&ref_path).unwrap();
+    fs::write(&ref_path, old_ref).unwrap();
+    let err = env.fetch().await.unwrap_err();
+    assert!(matches!(err, SyncError::Rollback { .. }), "{err:?}");
+    assert_eq!(last_contacts(&env.layout).unwrap(), second);
+
+    // So does a manifest of an untrusted key.
+    fs::write(&ref_path, newest_ref).unwrap();
+    env.republish_with(&["other line"]).await;
+    let other = SecretKey::from_base64("CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=").unwrap();
+    let err = fetch_manifest(
+        &env.dl,
+        &env.manifest_url,
+        &env.id,
+        &[other.public_key()],
+        &env.layout,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, SyncError::Verify(_)), "{err:?}");
+    assert_eq!(last_contacts(&env.layout).unwrap(), second);
+
+    // A manifest without lines clears them.
+    env.republish_with(&[]).await;
+    env.fetch().await.unwrap();
+    assert_eq!(last_contacts(&env.layout).unwrap(), Contacts::default());
+}
+
+#[tokio::test]
+async fn corrupt_contacts_file_is_a_state_error() {
+    let env = Env::new().await;
+    fs::write(env.layout.last_contacts(), b"{ not json").unwrap();
+    let err = last_contacts(&env.layout).unwrap_err();
+    assert!(matches!(err, SyncError::State { .. }), "{err:?}");
 }
 
 #[tokio::test]

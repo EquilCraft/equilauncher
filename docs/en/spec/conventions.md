@@ -123,7 +123,7 @@ An admin lists contact lines in the optional file `publisher.toml` in the root o
 | --- | --- | --- | --- |
 | `contacts` | array of strings | empty | Contact lines for players. |
 
-The publisher copies the lines unchanged into the `contacts` key of every profile manifest. When the list is empty the key is left out. The launcher shows the lines to the player when a profile cannot start. A line is plain text with links:
+The publisher copies the lines unchanged into the `contacts` key of every profile manifest. When the list is empty the key is left out. The launcher shows the lines to the player when a profile cannot start. It also keeps the lines of the last manifest it verified and shows them when the start fails before a manifest can be fetched, for example when the backend is unreachable. A launcher that has never verified a manifest has no lines to show then. A line is plain text with links:
 
 | Part | Rule |
 | --- | --- |

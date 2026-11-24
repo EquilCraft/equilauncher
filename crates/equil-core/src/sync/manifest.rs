@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use equil_format::contacts::Contacts;
 use equil_format::hash::Blake3Hash;
 use equil_format::manifest::{Manifest, ObjectRef};
 use equil_format::paths::ProfileId;
@@ -59,13 +60,43 @@ pub async fn fetch_manifest(
     }
     let path = layout.state(expected);
     let sequence = manifest.sequence;
-    tokio::task::spawn_blocking(move || check_and_store(&path, sequence))
-        .await
-        .map_err(|e| SyncError::Io {
-            path: layout.state(expected),
-            source: io::Error::other(e),
-        })??;
+    let contacts_path = layout.last_contacts();
+    let contacts = manifest.contacts.clone();
+    tokio::task::spawn_blocking(move || {
+        check_and_store(&path, sequence)?;
+        store_contacts(&contacts_path, &contacts)
+    })
+    .await
+    .map_err(|e| SyncError::Io {
+        path: layout.state(expected),
+        source: io::Error::other(e),
+    })??;
     Ok((manifest, signed.hash))
+}
+
+/// The contact lines of the last manifest [`fetch_manifest`] accepted; empty
+/// when none was stored yet.
+pub fn last_contacts(layout: &Layout) -> Result<Contacts, SyncError> {
+    load_contacts(&layout.last_contacts())
+}
+
+fn load_contacts(path: &Path) -> Result<Contacts, SyncError> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| state_error(path, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Contacts::default()),
+        Err(e) => Err(io_at(path)(e)),
+    }
+}
+
+fn store_contacts(path: &Path, contacts: &Contacts) -> Result<(), SyncError> {
+    if load_contacts(path)? == *contacts {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(io_at(path))?;
+    }
+    let bytes = serde_json::to_vec(contacts).map_err(|e| state_error(path, e))?;
+    write_atomic(path, &bytes, false).map_err(io_at(path))
 }
 
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> SyncError {
