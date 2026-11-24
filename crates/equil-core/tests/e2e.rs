@@ -551,7 +551,7 @@ async fn editing_a_strict_file_kills_the_game_and_the_next_play_restores_it() {
 }
 
 #[tokio::test]
-async fn a_second_play_in_one_instance_is_refused() {
+async fn the_same_account_cannot_play_a_profile_twice() {
     let env = Env::new().await;
     let steve = env.log_in("Steve").await;
     let profile = env.profile(&steve).await;
@@ -560,15 +560,67 @@ async fn a_second_play_in_one_instance_is_refused() {
     let instance = Arc::new(env.instance());
     let play = spawn_play(&instance, &steve, &profile);
     wait_for(&env.game_dir().join("started")).await;
+    let before = snapshot(&env.game_dir());
 
     let err = instance
         .play(&steve, request(&profile), events())
         .await
         .unwrap_err();
-    assert!(matches!(err, InstanceError::AlreadyRunning), "{err:?}");
+    assert!(matches!(err, InstanceError::AlreadyPlaying), "{err:?}");
+    let other = env.instance();
+    let err = other
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstanceError::AlreadyPlaying), "{err:?}");
+    assert_eq!(snapshot(&env.game_dir()), before);
+    assert_eq!(alt_dir(&env), None);
 
     fs::write(env.game_dir().join("stop"), b"").unwrap();
     assert!(play.await.unwrap().unwrap().exit.session_ok);
+
+    fs::remove_file(env.game_dir().join("wait")).unwrap();
+    let again = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn one_launcher_runs_several_games() {
+    let env = Env::two_profiles().await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let main = env.profile_by_id(&steve, "main").await;
+    let second = env.profile_by_id(&steve, "second").await;
+    env.set_wait_mode();
+    let second_dir = env.data.path().join("clients/second");
+    fs::create_dir_all(&second_dir).unwrap();
+    fs::write(second_dir.join("wait"), b"").unwrap();
+
+    let instance = Arc::new(env.instance());
+    let steve_main = spawn_play(&instance, &steve, &main);
+    wait_for(&env.game_dir().join("started")).await;
+    let alex_main = spawn_play(&instance, &alex, &main);
+    let alt = wait_for_alt_of(&env, "Alex").await;
+    let steve_second = spawn_play(&instance, &steve, &second);
+    wait_for(&second_dir.join("started")).await;
+
+    // All three games run at the same time.
+    assert!(!steve_main.is_finished());
+    assert!(!alex_main.is_finished());
+    assert!(!steve_second.is_finished());
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    fs::write(second_dir.join("stop"), b"").unwrap();
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    for play in [steve_main, alex_main, steve_second] {
+        let outcome = play.await.unwrap().unwrap();
+        assert_eq!(outcome.exit.code, Some(0));
+        assert!(outcome.exit.session_ok);
+    }
+    assert_eq!(alt_dir(&env), None);
 }
 
 /// Every file under `dir` as relative path and content.

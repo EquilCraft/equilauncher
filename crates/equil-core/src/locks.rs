@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 
 use equil_format::paths::{ProfileId, RelPath};
+use uuid::Uuid;
 
 use crate::data_dir::Layout;
 
@@ -89,6 +90,23 @@ pub(crate) fn try_lock_path(path: &Path) -> Result<Option<FileLock>, LockError> 
 /// Held for as long as the game of that profile runs.
 pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileLock>, LockError> {
     try_lock_path(&layout.locks().join(format!("{profile}.run.lock")))
+}
+
+/// Takes the play lock of `account` on a profile
+/// (`play/<id>/<uuid>.lock`) if nobody holds it. Held for as long as that
+/// account plays the profile, in any launcher process.
+pub fn try_lock_play(
+    layout: &Layout,
+    profile: &ProfileId,
+    account: Uuid,
+) -> Result<Option<FileLock>, LockError> {
+    try_lock_path(
+        &layout
+            .locks()
+            .join("play")
+            .join(profile.as_str())
+            .join(format!("{account}.lock")),
+    )
 }
 
 /// Waits for the exclusive lock `<name>.lock`, for resources shared by all

@@ -3,7 +3,6 @@
 //! assets, starts a game session and runs the game.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::ProfileInfo;
@@ -22,7 +21,9 @@ use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
 use crate::game::{self, GameError, GameExit, GameOutputLine, SessionKeeper};
 use crate::launch::{LaunchContext, LaunchError, build_command};
-use crate::locks::{FileLock, LockError, lock_runtime_shared, lock_sync, try_lock_run};
+use crate::locks::{
+    FileLock, LockError, lock_runtime_shared, lock_sync, try_lock_play, try_lock_run,
+};
 use crate::sync::{
     ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
 };
@@ -30,8 +31,8 @@ use crate::verify::{TamperGuard, VerifyCache, VerifyError, watch_set};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
-    #[error("a game is already running in this launcher")]
-    AlreadyRunning,
+    #[error("this account already plays this profile")]
+    AlreadyPlaying,
     #[error("invalid profile id: {0}")]
     ProfileId(#[from] PathError),
     /// A backend error; its message is for the player.
@@ -98,25 +99,6 @@ pub struct PlayOutcome {
     pub alt_warnings: Vec<AltWarning>,
 }
 
-/// Marks the instance as running a game for as long as it lives.
-struct RunningGuard<'a>(&'a AtomicBool);
-
-impl<'a> RunningGuard<'a> {
-    fn acquire(flag: &'a AtomicBool) -> Option<Self> {
-        if flag.swap(true, Ordering::SeqCst) {
-            None
-        } else {
-            Some(Self(flag))
-        }
-    }
-}
-
-impl Drop for RunningGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
 /// What one Play works on, borrowed from [`Instance::play`].
 struct Job<'a> {
     dl: &'a Downloader,
@@ -153,7 +135,6 @@ pub struct Instance {
     platform: Platform,
     api: ApiClient,
     cache: VerifyCache,
-    running: AtomicBool,
 }
 
 impl Instance {
@@ -171,20 +152,23 @@ impl Instance {
             platform,
             api,
             cache: VerifyCache::default(),
-            running: AtomicBool::new(false),
         })
     }
 
     /// Syncs the profile and runs its game for `account`; returns when the
-    /// game has ended. One game runs per instance.
+    /// game has ended. An instance runs any number of games at once, but
+    /// never one profile twice for the same account, here or in another
+    /// launcher process.
     pub async fn play(
         &self,
         account: &ActiveAccount,
         req: PlayRequest,
         events: PlayEvents,
     ) -> Result<PlayOutcome, InstanceError> {
-        let _running = RunningGuard::acquire(&self.running).ok_or(InstanceError::AlreadyRunning)?;
         let id = ProfileId::new(&req.profile.id)?;
+        // Held until this function returns, after the alt copy is removed.
+        let _playing = try_lock_play(&self.layout, &id, account.info().uuid)?
+            .ok_or(InstanceError::AlreadyPlaying)?;
 
         let meta = self.api.meta().await?;
         let dl = Downloader::new(meta.storage, self.config.parallel_downloads)?;
