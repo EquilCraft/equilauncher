@@ -111,6 +111,7 @@ pub(super) async fn list(
                 name: id.to_string(),
                 id: id.to_string(),
                 description: None,
+                version: None,
                 manifest_url,
             })
         })

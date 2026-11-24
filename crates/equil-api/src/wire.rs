@@ -149,6 +149,10 @@ pub struct ProfileInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The version line shown under the name, e.g. `1.20.1 Fabric`. Display
+    /// text only: the launcher never parses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// URL of the SignedRef to the profile manifest.
     pub manifest_url: Url,
 }
@@ -213,6 +217,26 @@ mod tests {
         let parsed: T = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
         parsed
+    }
+
+    #[test]
+    fn profile_info_version_is_optional() {
+        let with: ProfileInfo = round_trip(json!({
+            "id": "main",
+            "name": "Main server",
+            "description": "Survival",
+            "version": "1.20.1 Fabric",
+            "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
+        }));
+        assert_eq!(with.version.as_deref(), Some("1.20.1 Fabric"));
+
+        // Without the key it parses to `None` and is not written back.
+        let without: ProfileInfo = round_trip(json!({
+            "id": "main",
+            "name": "Main server",
+            "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
+        }));
+        assert_eq!(without.version, None);
     }
 
     #[test]

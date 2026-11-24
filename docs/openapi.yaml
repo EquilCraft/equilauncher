@@ -971,6 +971,11 @@ components:
         description:
           type: string
           description: Short description.
+        version:
+          type: string
+          description: |
+            Version line shown under the name, for example `1.20.1 Fabric`.
+            Display text only; the launcher never parses it.
         manifest_url:
           type: string
           format: uri
