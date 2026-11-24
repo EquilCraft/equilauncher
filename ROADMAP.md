@@ -63,12 +63,16 @@ workspace are green in CI on all three OSes.
 
 - **Profile format** (in the client repository): Java per OS/arch, main
   class, ordered classpath, optional module path, JVM and game args with
-  placeholders, natives dir, working dir, per-OS/arch sections, Mojang asset
-  index id, `strict` list, `linked` list (default `["config"]`, may be empty,
-  `*` = whole directory), optional mod groups, optional auth JVM argument.
+  placeholders, natives dir, working dir, per-OS/arch sections,
+  optional Minecraft version (data only: the publisher takes the asset
+  index from Mojang's version JSON, the launcher shows it as the server's
+  version), `strict` list, `linked` list (default `["config"]`, may be
+  empty, `*` = whole directory), optional mod groups, optional auth JVM
+  argument.
 - **Manifest:** files (path, BLAKE3, size, category, OS/arch filter, optional
-  group), launch description, asset index reference, detached Ed25519
-  signature. Decide rollback protection (e.g. sequence number).
+  group), launch description, Minecraft version, asset index reference,
+  detached Ed25519 signature. Decide rollback protection (e.g. sequence
+  number).
 - **Release manifest:** project build id; launcher and prestarter artifacts
   per OS/arch, including the Linux AppImage variant of the launcher.
 - **Storage layout:** content-addressed objects, stable manifest paths.
@@ -78,10 +82,10 @@ workspace are green in CI on all three OSes.
   launcher build, release manifest location, storage locations, project
   info, public key for the demo binary's trust-on-first-use); login with
   steps `form` / `external`; refresh; logout; account (username,
-  UUID, skin URL); profiles (with an optional display-only version line);
-  game sessions create / extend / revoke; one error format; spec-version
-  handshake; optional Yggdrasil section marked "needed for authlib-injector
-  or a patched authlib".
+  UUID, skin URL); profiles (with an optional version line that the backend
+  copies from the profile manifest); game sessions create / extend / revoke;
+  one error format; spec-version handshake; optional Yggdrasil section
+  marked "needed for authlib-injector or a patched authlib".
 
 **Done when:** round-trip and golden-file tests for every format; tampered
 signature/hash tests fail verification as expected; the OpenAPI document
@@ -93,8 +97,9 @@ lints clean.
 
 - Read a client repository holding one or more profiles; re-hash **every**
   file on every run.
-- Download Mojang assets for the profile's asset index (the only thing ever
-  fetched from Mojang) and treat them as published objects.
+- Download Mojang assets for the asset index of the profile's Minecraft version
+  (the only thing ever fetched from Mojang) and treat them as published
+  objects.
 - Upload only missing objects. Storage targets: local directory,
   S3-compatible.
 - Build and sign manifests; upload manifests last (atomic switch); optional
@@ -152,8 +157,8 @@ integration tests.
    (per-OS sections, placeholders including values the backend returns for
    the game session, `${max_memory}`, auth JVM argument when not `None`;
    natives are never extracted); clear `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`;
-   spawn; keep each game's output in a bounded in-memory log (never on
-   disk): last 5,000 lines or 2 MiB, debug mode or not; several games at
+   spawn; in debug mode, keep each running game's output in a bounded
+   in-memory log (last 5,000 lines or 2 MiB, never on disk); several games at
    once, but never one profile twice with the same account; game session
    create, extend while the game runs, revoke on exit.
 6. **Alt copies** — an alt is a second or third account on a profile that is
@@ -191,15 +196,15 @@ and a current Fabric or NeoForge) start through a dev harness.
   and exits. In that window the player switches servers and accounts and
   starts more games; Play refuses a server that the current account already
   plays.
-- Debug mode: the game's output shown live in the logs view. Without it the
-  output is still kept in memory (M4); when a game exits with an error, the
-  error offers «Показать логи», which opens the same view. The launcher
-  writes no game logs.
+- Debug mode: each running game's output is kept in a bounded in-memory
+  buffer (M4; nothing on disk) and shown live in the logs view, which
+  switches between the consoles of the running games (server and account).
+  The launcher writes no game logs.
 - RAM slider: upper bound `min(ram_cap_gb, physical RAM − ram_reserve_gb)`
   (defaults 24 and 4), lower bound 1 GB, default 4 GB, fixed at the lower
   bound if the upper bound is below it; value stored per profile.
-- Server list: each server's name and the optional `version` line from
-  `/profiles`, shown verbatim.
+- Server list: each server's name and its Minecraft version (`version` of
+  `/profiles`, copied from the profile manifest), shown verbatim.
 - Account skin with disk cache; backend errors shown verbatim; admin
   contacts in errors come from the manifest for Play errors and from the
   lines kept by M4 for start errors (none before the first verified
