@@ -8,6 +8,7 @@ pub mod config;
 pub mod data_dir;
 pub mod download;
 pub mod game;
+pub mod game_log;
 pub mod instance;
 pub mod launch;
 pub mod locks;

@@ -1,8 +1,9 @@
 //! Running the game: spawning Java, relaying its output, keeping the game
 //! session alive and killing the game when a protected file changes.
 //!
-//! The launcher writes no game logs. Output lines go to the caller's channel
-//! (debug mode) or are dropped.
+//! The launcher writes no game logs. In debug mode the output lines go into
+//! the caller's `GameLog`, which keeps them in memory only; otherwise they are
+//! drained and dropped.
 
 use std::io;
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::accounts::ActiveAccount;
+use crate::game_log::GameLog;
 use crate::launch::CommandSpec;
 use crate::verify::TamperGuard;
 
@@ -96,7 +98,7 @@ pub async fn run(
     spec: &CommandSpec,
     guard: (TamperGuard, mpsc::UnboundedReceiver<PathBuf>),
     keeper: SessionKeeper,
-    output: Option<mpsc::Sender<GameOutputLine>>,
+    log: Option<GameLog>,
 ) -> Result<GameExit, GameError> {
     let (_guard, mut tamper) = guard;
     // A `working_dir` below the client may not exist yet; spawning needs it.
@@ -121,11 +123,11 @@ pub async fn run(
         child
             .stdout
             .take()
-            .map(|pipe| spawn_reader(pipe, OutputStream::Stdout, output.clone())),
+            .map(|pipe| spawn_reader(pipe, OutputStream::Stdout, log.clone())),
         child
             .stderr
             .take()
-            .map(|pipe| spawn_reader(pipe, OutputStream::Stderr, output.clone())),
+            .map(|pipe| spawn_reader(pipe, OutputStream::Stderr, log.clone())),
     ]
     .into_iter()
     .flatten()
@@ -167,11 +169,10 @@ async fn kill_and_wait(child: &mut tokio::process::Child) -> io::Result<ExitStat
 fn spawn_reader(
     pipe: impl AsyncRead + Unpin + Send + 'static,
     stream: OutputStream,
-    output: Option<mpsc::Sender<GameOutputLine>>,
+    log: Option<GameLog>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut reader = BufReader::new(pipe);
-        let mut output = output;
         let mut buf = Vec::new();
         loop {
             buf.clear();
@@ -179,16 +180,14 @@ fn spawn_reader(
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            // The pipe is drained even when nobody listens, so the game
-            // never blocks on a full pipe.
-            let Some(tx) = &output else { continue };
+            // The pipe is drained even without a log, so the game never
+            // blocks on a full pipe.
+            let Some(log) = &log else { continue };
             while matches!(buf.last(), Some(b'\n' | b'\r')) {
                 buf.pop();
             }
             let line = String::from_utf8_lossy(&buf).into_owned();
-            if tx.send(GameOutputLine { stream, line }).await.is_err() {
-                output = None;
-            }
+            log.push(GameOutputLine { stream, line });
         }
     })
 }

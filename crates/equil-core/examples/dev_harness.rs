@@ -29,10 +29,11 @@ use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::download::Progress;
 use equil_core::game::{GameOutputLine, OutputStream};
+use equil_core::game_log::GameLog;
 use equil_core::instance::{Instance, PlayEvents, PlayRequest};
 use equil_format::platform::Platform;
 use equil_format::sign::PublicKey;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{oneshot, watch};
 use url::Url;
 
 #[derive(Parser)]
@@ -82,9 +83,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let instance = Instance::open(config, Layout::new(&args.data), platform)?;
 
     let (progress_tx, progress_rx) = watch::channel(Progress::default());
-    let (output_tx, output_rx) = mpsc::channel(256);
+    let log = GameLog::new();
     let progress = tokio::spawn(print_progress(progress_rx));
-    let output = tokio::spawn(print_output(output_rx));
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let output = tokio::spawn(print_output(log.clone(), stop_rx));
 
     let request = PlayRequest {
         profile: profile.clone(),
@@ -93,12 +95,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let events = PlayEvents {
         progress: progress_tx,
-        output: Some(output_tx),
+        log: Some(log.clone()),
     };
     let outcome = instance.play(&account, request, events).await?;
-    // Both senders are gone now, so the printers finish.
+    // The progress sender is gone now, so its printer finishes.
     progress.await?;
-    output.await?;
+    // Stop the live printer and print whatever it has not shown yet.
+    let _ = stop_tx.send(());
+    let seen = output.await?;
+    print_lines(&log.since(seen).0);
 
     println!(
         "synced: {} hashed, {} downloaded, {} deleted",
@@ -178,8 +183,27 @@ async fn print_progress(mut rx: watch::Receiver<Progress>) {
     }
 }
 
-async fn print_output(mut rx: mpsc::Receiver<GameOutputLine>) {
-    while let Some(GameOutputLine { stream, line }) = rx.recv().await {
+/// Prints the game's lines as they arrive; returns how many it has shown.
+async fn print_output(log: GameLog, mut stop: oneshot::Receiver<()>) -> u64 {
+    let mut total = log.subscribe();
+    let mut seen = 0;
+    loop {
+        let (lines, pushed) = log.since(seen);
+        print_lines(&lines);
+        seen = pushed;
+        tokio::select! {
+            changed = total.changed() => {
+                if changed.is_err() {
+                    return seen;
+                }
+            }
+            _ = &mut stop => return seen,
+        }
+    }
+}
+
+fn print_lines(lines: &[GameOutputLine]) {
+    for GameOutputLine { stream, line } in lines {
         match stream {
             OutputStream::Stdout => println!("{line}"),
             OutputStream::Stderr => eprintln!("{line}"),

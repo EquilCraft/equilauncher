@@ -19,7 +19,8 @@ use crate::assets::{AssetsInfo, sync_assets};
 use crate::config::CoreConfig;
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
-use crate::game::{self, GameError, GameExit, GameOutputLine, SessionKeeper};
+use crate::game::{self, GameError, GameExit, SessionKeeper};
+use crate::game_log::GameLog;
 use crate::launch::{LaunchContext, LaunchError, build_command};
 use crate::locks::{
     FileLock, LockError, lock_runtime_shared, lock_sync, try_lock_play, try_lock_run,
@@ -84,11 +85,12 @@ pub struct PlayRequest {
     pub max_memory_mib: u32,
 }
 
-/// Where progress and game output go.
+/// Where progress and the game console go.
 pub struct PlayEvents {
     pub progress: watch::Sender<Progress>,
-    /// Game output for debug mode; dropped when `None`.
-    pub output: Option<mpsc::Sender<GameOutputLine>>,
+    /// The console of this game, for debug mode; the output is dropped when
+    /// `None`.
+    pub log: Option<GameLog>,
 }
 
 #[derive(Debug)]
@@ -223,9 +225,7 @@ impl Instance {
             warnings,
             runtime,
         } = prepared;
-        let result = self
-            .launch(account, &req, &manifest, run, events.output)
-            .await;
+        let result = self.launch(account, &req, &manifest, run, events.log).await;
         if let Some(copy) = alt
             && let Err(error) = copy.remove()
         {
@@ -350,7 +350,7 @@ impl Instance {
         req: &PlayRequest,
         manifest: &Manifest,
         run: RunSetup,
-        output: Option<mpsc::Sender<GameOutputLine>>,
+        log: Option<GameLog>,
     ) -> Result<GameExit, InstanceError> {
         let RunSetup {
             dir: game_dir,
@@ -398,6 +398,6 @@ impl Instance {
                 return Err(error.into());
             }
         };
-        Ok(game::run(&spec, guard, keeper, output).await?)
+        Ok(game::run(&spec, guard, keeper, log).await?)
     }
 }

@@ -24,6 +24,7 @@ use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::download::Progress;
 use equil_core::game::{GameOutputLine, OutputStream};
+use equil_core::game_log::GameLog;
 use equil_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
 use equil_core::sync::{ModSelection, SyncError, SyncReport};
 use equil_format::platform::Platform;
@@ -33,7 +34,7 @@ use equil_publisher::serve::RunningServer;
 use equil_publisher::storage::open_store;
 use support::{FixtureRepo, signing_key, start_backend};
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use url::Url;
 
@@ -393,7 +394,7 @@ fn request(profile: &ProfileInfo) -> PlayRequest {
 fn events() -> PlayEvents {
     PlayEvents {
         progress: watch::channel(Progress::default()).0,
-        output: None,
+        log: None,
     }
 }
 
@@ -435,9 +436,9 @@ async fn play_runs_the_game_and_ends_the_session() {
     let profile = env.profile(&steve).await;
     let instance = env.instance();
 
-    let (tx, mut rx) = mpsc::channel(16);
+    let log = GameLog::new();
     let with_output = PlayEvents {
-        output: Some(tx),
+        log: Some(log.clone()),
         ..events()
     };
     let outcome = instance
@@ -465,10 +466,7 @@ async fn play_runs_the_game_and_ends_the_session() {
     assert_eq!(args.len(), 7);
     assert!(args[6].starts_with("g-"), "{}", args[6]);
 
-    let mut lines = Vec::new();
-    while let Some(line) = rx.recv().await {
-        lines.push(line);
-    }
+    let lines = log.lines();
     let line = |stream, text: &str| GameOutputLine {
         stream,
         line: text.to_owned(),
