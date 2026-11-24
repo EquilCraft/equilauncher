@@ -1114,7 +1114,7 @@ components:
           description: The player name.
         properties:
           type: array
-          description: Profile properties, usually `textures`.
+          description: Profile properties, usually `textures`. Always written, `[]` when the player has none.
           items:
             type: object
             description: One property.

@@ -45,6 +45,8 @@ pub struct GameProfile {
     /// The UUID without dashes.
     pub id: String,
     pub name: String,
+    /// Always written, as `[]` when there are none, because the Yggdrasil
+    /// protocol always has the key (docs/en/spec/conventions.md, JSON).
     #[serde(default)]
     pub properties: Vec<Property>,
 }
@@ -119,6 +121,19 @@ mod tests {
         }));
         assert_eq!(request.access_token.expose(), "g-secret");
         assert!(!format!("{request:?}").contains("g-secret"));
+    }
+
+    #[test]
+    fn an_empty_property_list_is_written() {
+        let profile = GameProfile {
+            id: "ab".into(),
+            name: "Alex".into(),
+            properties: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(profile).unwrap(),
+            json!({"id": "ab", "name": "Alex", "properties": []})
+        );
     }
 
     #[test]

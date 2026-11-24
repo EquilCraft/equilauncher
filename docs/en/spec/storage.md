@@ -79,7 +79,7 @@ A manifest refers to the files by their hash and size, never by a URL or a name 
 
 ## Publish order
 
-The publisher writes in this order. An error stops it at the step where it happened, and the steps before it stay in the storage as unused objects.
+The publisher writes in this order. An error stops it at the step where it happened. Everything written before the error stays in the storage: objects that no ref refers to yet stay unused, and refs already written stay switched.
 
 1. File objects: every file of every profile, client files and Java runtime files, each only when its key is missing. Equal contents are sent once. The publisher hashes every file on every run and re-checks the bytes it sends, and it stops with an error if a file changed while it was being published.
 2. Mojang asset objects, for the profiles that ask for an asset index: the objects, then the Mojang index, then the asset list.
@@ -99,7 +99,7 @@ After step 4 of a successful run the publisher sends one `POST` request to the U
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `profiles` | array | required | One entry for every profile of the repository, sorted by `id`. |
+| `profiles` | array of objects | required | One entry for every profile of the repository, sorted by `id`. |
 | `profiles[].id` | string | required | The profile id. |
 | `profiles[].sequence` | integer | required | The sequence number of the current manifest of the profile. |
 | `profiles[].changed` | boolean | required | `true` when this run wrote a new manifest and a new ref for the profile, `false` otherwise. |
@@ -123,7 +123,7 @@ After step 4 of a successful run the publisher sends one `POST` request to the U
 
 Any `2xx` status is success. Any other status, and a network error, make the publisher fail, but the refs are already switched and stay as they are. The publisher does not retry. It waits at most 10 seconds to connect and 60 seconds in total.
 
-The URL may carry a secret, so the publisher never prints it, in an error or anywhere else. There is no other authentication: the receiver is told apart only by the URL.
+The URL may carry a secret, so the publisher never prints it, in an error or anywhere else. There is no other authentication: the request is not signed, so a receiver can trust it only through a secret in the URL.
 
 ## Several storage bases
 

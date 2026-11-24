@@ -179,6 +179,8 @@ The profile object:
 | `properties[].value` | string | required | The property value, base64. |
 | `properties[].signature` | string | none | The signature of the value, base64. It is present only when the property is signed. |
 
+A backend always writes `properties`, as `[]` when the player has no properties, because the Yggdrasil protocol always has the key. This is an exception to the rule in [conventions.md](conventions.md#json). A reader treats a missing key as empty.
+
 | Status | Meaning |
 | --- | --- |
 | `200` | The profile. |
