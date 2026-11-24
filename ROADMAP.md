@@ -78,9 +78,10 @@ workspace are green in CI on all three OSes.
   launcher build, release manifest location, storage locations, project
   info, public key for the demo binary's trust-on-first-use); login with
   steps `form` / `external`; refresh; logout; account (username,
-  UUID, skin URL); profiles; game sessions create / extend / revoke; one
-  error format; spec-version handshake; optional Yggdrasil section marked
-  "needed for authlib-injector or a patched authlib".
+  UUID, skin URL); profiles (with an optional display-only version line);
+  game sessions create / extend / revoke; one error format; spec-version
+  handshake; optional Yggdrasil section marked "needed for authlib-injector
+  or a patched authlib".
 
 **Done when:** round-trip and golden-file tests for every format; tampered
 signature/hash tests fail verification as expected; the OpenAPI document
@@ -133,14 +134,16 @@ integration tests.
    without affecting running games.
 2. **Data directory and instances** — default `%APPDATA%\<project_name>` on
    Windows, `~/.<project_name>` elsewhere; pointer file at the default
-   location when moved; moving data; inter-process lock for profile sync;
-   several launcher instances at once.
+   location when moved; moving data; inter-process locks for profile sync
+   and running games, so launcher processes never collide; one launcher runs
+   every game (M6 hands a second start over to it).
 3. **Downloads and sync** — `parallel_downloads` (default 10) async tasks;
    progress events (bytes, speed); hashing while streaming; `strict` / `once`
    rules; extras deleted only inside strict paths; Java directory always
    strict; optional mod groups (disabled group files inside strict paths are
    deleted); assets shared per index with `virtual` / `map_to_resources`;
-   retries and resume.
+   retries and resume; the contact lines of the last verified manifest kept
+   in the data directory for errors before the backend answers.
 4. **Verification state and watchers** — verify on Play for the selected
    profile only; "verified" state tied to the optional-mod selection; OS
    change notifications on strict paths and Java; skip re-hashing when
@@ -149,8 +152,10 @@ integration tests.
    (per-OS sections, placeholders including values the backend returns for
    the game session, `${max_memory}`, auth JVM argument when not `None`;
    natives are never extracted); clear `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`;
-   spawn; capture game output for debug mode; game session create, extend
-   while the game runs, revoke on exit.
+   spawn; keep each game's output in a bounded in-memory log (never on
+   disk): last 5,000 lines or 2 MiB, debug mode or not; several games at
+   once, but never one profile twice with the same account; game session
+   create, extend while the game runs, revoke on exit.
 6. **Alt copies** — an alt is a second or third account on a profile that is
    already running; folders from `linked` become directory links (support
    detected first, copy fallback with a warning); the rest is copied with
@@ -177,20 +182,33 @@ and a current Fabric or NeoForge) start through a dev harness.
 **Depends on:** M5
 
 - GPUI pinned exactly. Screens as designed in M5. UI in Russian and English.
-- Tray: by default the launcher hides to the tray while the game runs and
-  when its window is closed; in tray mode it keeps no window and stays near
-  idle; a setting disables hiding.
-- Debug mode: live game output in the GUI (the launcher writes no game
-  logs).
+- Tray: one icon. By default the launcher hides to the tray while a game
+  runs and when its window is closed; in tray mode it keeps no window and
+  stays near idle; a setting disables hiding. «Открыть лаунчер» always shows
+  the launcher window, also while games run; the launcher never brings a
+  game window forward.
+- One launcher process: a second start shows the running launcher's window
+  and exits. In that window the player switches servers and accounts and
+  starts more games; Play refuses a server that the current account already
+  plays.
+- Debug mode: the game's output shown live in the logs view. Without it the
+  output is still kept in memory (M4); when a game exits with an error, the
+  error offers «Показать логи», which opens the same view. The launcher
+  writes no game logs.
 - RAM slider: upper bound `min(ram_cap_gb, physical RAM − ram_reserve_gb)`
   (defaults 24 and 4), lower bound 1 GB, default 4 GB, fixed at the lower
   bound if the upper bound is below it; value stored per profile.
-- Account skin with disk cache; backend errors shown verbatim.
+- Server list: each server's name and the optional `version` line from
+  `/profiles`, shown verbatim.
+- Account skin with disk cache; backend errors shown verbatim; admin
+  contacts in errors come from the manifest for Play errors and from the
+  lines kept by M4 for start errors (none before the first verified
+  manifest).
 - Play disabled until the prestarter reports its check finished (stubbed
   until M7).
 - Demo binary: asks for the backend URL, pins the key on first use, shows a
   permanent demo badge, no prestarter, no self-update.
-- Measure idle CPU/RAM in tray mode.
+- Measure idle CPU/RAM in tray mode with a game running.
 
 **Done when:** the demo binary plus `serve --memory` give the full flow
 (login → choose server → Play → game → exit) on Windows, Linux and macOS.
@@ -206,9 +224,11 @@ and a current Fabric or NeoForge) start through a dev harness.
   (required build from the backend, launcher BLAKE3 vs signed release
   manifest). No update → exit. Update → close the launcher, progress bar,
   write the new file at the same path with the same name, delete the old
-  one, start it, exit.
-- Windows: rename the old file aside while other instances run; delete it
-  later.
+  one, start it, exit. A launcher started while another one runs
+  hands over to it (M6); an update then closes the running launcher only
+  when no game runs, otherwise it waits for the next start.
+- Windows: rename the old file aside while an old launcher process still
+  runs; delete it later.
 - Linux: plain launcher binary by default; on a system conflict switch to
   the launcher AppImage and remember it.
 - Launcher started directly → starts the prestarter and exits (not the demo
@@ -302,7 +322,9 @@ behaviour.
   - crates for the HTTP client, file watcher and secret store;
   - how async I/O integrates with GPUI's executor;
   - resume, retry and timeout policy.
-- **M6:** tray crate, logging and crash report UI.
+- **M6:** tray crate, logging and crash report UI, and how a second start
+  reaches the running launcher (shared with M7's prestarter ↔ launcher
+  signalling).
 - **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
   launcher signalling.
 - **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
