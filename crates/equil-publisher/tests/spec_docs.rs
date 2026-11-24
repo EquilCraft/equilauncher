@@ -308,17 +308,62 @@ async fn example_problems(name: &str, text: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Relative links
 
+/// The GitHub slug of a heading: lowercased, spaces to `-`, anything but
+/// alphanumerics, `-` and `_` dropped.
+fn slug(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The anchors of a document in heading order. The n-th repeat of a slug
+/// gets the suffix `-n`.
+fn anchors(doc: &Doc) -> Vec<String> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for heading in &doc.headings {
+        let base = slug(&heading.text);
+        let repeats = seen.entry(base.clone()).or_insert(0);
+        out.push(if *repeats == 0 {
+            base
+        } else {
+            format!("{base}-{repeats}")
+        });
+        *repeats += 1;
+    }
+    out
+}
+
 /// Problems of the relative links of one document that lives at `file`.
 fn link_problems(file: &Path, text: &str) -> Vec<String> {
     let dir = file.parent().unwrap_or(Path::new(""));
+    let doc = parse(text);
     let mut out = Vec::new();
-    for link in parse(text).links {
+    for link in &doc.links {
         let target = link.target.as_str();
         let external = ["http://", "https://", "mailto:"]
             .iter()
             .any(|scheme| target.starts_with(scheme));
-        let path = target.split('#').next().unwrap_or("");
-        if external || path.is_empty() {
+        let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+        if external {
+            continue;
+        }
+        let anchor_problem = || {
+            format!(
+                "{}: line {}: broken anchor `{target}`",
+                file.display(),
+                link.line
+            )
+        };
+        if path.is_empty() {
+            if !fragment.is_empty() && !anchors(&doc).iter().any(|a| a == fragment) {
+                out.push(anchor_problem());
+            }
             continue;
         }
         let mut resolved = dir.to_path_buf();
@@ -337,6 +382,12 @@ fn link_problems(file: &Path, text: &str) -> Vec<String> {
                 file.display(),
                 link.line
             ));
+        } else if !fragment.is_empty()
+            && path.ends_with(".md")
+            && let Ok(content) = fs::read_to_string(&resolved)
+            && !anchors(&parse(&content)).iter().any(|a| a == fragment)
+        {
+            out.push(anchor_problem());
         }
     }
     out
@@ -578,17 +629,58 @@ mod tests {
     }
 
     #[test]
+    fn slugs_follow_github() {
+        for (heading, want) in [
+            ("Hashes, keys and signatures", "hashes-keys-and-signatures"),
+            ("`publisher.toml`", "publishertoml"),
+            ("GET /meta", "get-meta"),
+            ("POST /sessions/{id}/extend", "post-sessionsidextend"),
+            ("max_accounts", "max_accounts"),
+            (
+                "Порядковый номер и защита от отката",
+                "порядковый-номер-и-защита-от-отката",
+            ),
+        ] {
+            assert_eq!(slug(heading), want, "{heading}");
+        }
+    }
+
+    #[test]
+    fn repeated_headings_get_numbered_anchors() {
+        assert_eq!(anchors(&parse("# A\n## A\n### A\n")), ["a", "a-1", "a-2"]);
+    }
+
+    #[test]
     fn a_broken_relative_link_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("spec")).unwrap();
-        fs::write(dir.path().join("spec/real.md"), "").unwrap();
+        fs::write(
+            dir.path().join("spec/real.md"),
+            "# Real heading\n## Real heading\n",
+        )
+        .unwrap();
         fs::write(dir.path().join("top.yaml"), "").unwrap();
         let file = dir.path().join("spec/a.md");
-        let text = "[ok](real.md#x) [up](../top.yaml) [dot](./real.md) [web](https://x.org/y) \
-                    [mail](mailto:a@b.c) [self](#here) [bad](missing.md) [bad2](../nope/x.md#a)\n";
+        let text = "# Here\n[ok](real.md#real-heading-1) [self](#here) [yaml](../top.yaml#/paths) \
+                    [dot](./real.md) [web](https://x.org/y#z) [mail](mailto:a@b.c) \
+                    [x](real.md#x) [nope](#nope) [bad](missing.md) [bad2](../nope/x.md#a)\n";
         let problems = link_problems(&file, text);
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems[0].contains("`missing.md`"), "{problems:?}");
-        assert!(problems[1].contains("`../nope/x.md#a`"), "{problems:?}");
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(
+            problems[0].contains("broken anchor `real.md#x`"),
+            "{problems:?}"
+        );
+        assert!(
+            problems[1].contains("broken anchor `#nope`"),
+            "{problems:?}"
+        );
+        assert!(
+            problems[2].contains("broken link `missing.md`"),
+            "{problems:?}"
+        );
+        assert!(
+            problems[3].contains("broken link `../nope/x.md#a`"),
+            "{problems:?}"
+        );
     }
 }
