@@ -13,6 +13,7 @@ The document has the format `manifest`, and it is written as compact JSON. This 
   "format": 1,
   "profile": "main",
   "sequence": 7,
+  "minecraft_version": "1.20.1",
   "launch": {
     "main_class": "net.minecraft.client.main.Main",
     "classpath": ["libraries/lib.jar", "client.jar"],
@@ -94,6 +95,7 @@ The document has the format `manifest`, and it is written as compact JSON. This 
 | `format` | integer | required | The format version, `1`. |
 | `profile` | string | required | The profile id. The launcher rejects a manifest whose id differs from the profile it asked for. |
 | `sequence` | integer | required | The rollback counter, see the section on the sequence. |
+| `minecraft_version` | string | none | The Minecraft version of the profile, copied unchanged from `minecraft_version` of `profile.toml`. It is data only: the launcher shows it and never branches on it. A backend copies it into `profiles[].version` of the profile list, see [api.md](api.md). |
 | `launch` | object | required | How to start the game, see the section on the launch description. |
 | `strict` | array of relative paths | empty | The strict paths of the client directory, see the section on applying the file list. |
 | `linked` | array of strings | `["config"]` | The folders that an alt copy shares with the real client directory, see below. |
@@ -213,7 +215,7 @@ A profile for Minecraft needs the assets of the game, and these come from Mojang
 
 ### Asset reference
 
-The `assets` key of the manifest is an object that points to the asset list. A profile has it when its `profile.toml` names an asset index.
+The `assets` key of the manifest is an object that points to the asset list. A profile has it when its `profile.toml` names a Minecraft version; the publisher takes the asset index from that version.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |

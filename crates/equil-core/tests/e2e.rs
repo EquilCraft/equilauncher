@@ -264,8 +264,8 @@ impl Env {
     }
 
     /// `mojang` is where every publish of this env fetches the assets from;
-    /// without it the default URLs are used, which a profile without an
-    /// `asset_index` never contacts.
+    /// without it the default URLs are used, which a profile without a
+    /// `minecraft_version` never contacts.
     async fn with_mojang(profile: &str, mojang: Option<MojangUrls>) -> Self {
         Self::build(profile, mojang, false).await
     }
@@ -795,7 +795,7 @@ async fn the_working_dir_is_created_before_the_game_starts() {
 async fn strict_resources_keep_the_map_to_resources_copies() {
     let profile_toml = PROFILE.replace(
         "strict = [\"libraries\", \"mods\"]",
-        "strict = [\"libraries\", \"mods\", \"resources\"]\nasset_index = \"5\"",
+        "strict = [\"libraries\", \"mods\", \"resources\"]\nminecraft_version = \"1.8\"",
     );
     let env = Env::with_mojang(&profile_toml, Some(fake_mojang().await)).await;
     let steve = env.log_in("Steve").await;

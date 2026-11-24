@@ -423,6 +423,56 @@ async fn profiles_point_at_storage_that_opens_with_the_key() {
     }
 }
 
+/// Writes a profile's ref and manifest object by hand, as a publication would.
+fn store_manifest(storage: &std::path::Path, manifest: &Manifest, write_object: bool) {
+    let bytes = manifest.to_json();
+    let signed = SignedRef::create(&bytes, &key());
+    let ref_path = storage.join(format!("profiles/{}/current.json", manifest.profile));
+    std::fs::create_dir_all(ref_path.parent().unwrap()).unwrap();
+    std::fs::write(ref_path, signed.to_json()).unwrap();
+    if write_object {
+        let object = storage.join(object_key(&signed.hash));
+        std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+        std::fs::write(object, bytes).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn profiles_carry_the_version_of_their_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = |id: &str, version: Option<&str>| {
+        let profile =
+            equil_format::profile::ProfileFile::from_toml("main_class = \"M\"\n").unwrap();
+        let mut manifest = Manifest::new(support::profile_id(id), 1, profile.launch());
+        manifest.minecraft_version = version.map(str::to_owned);
+        manifest
+    };
+    store_manifest(dir.path(), &launch("modern", Some("1.20.1")), true);
+    store_manifest(dir.path(), &launch("plain", None), true);
+    // The object is missing: no version, but the list still works.
+    store_manifest(dir.path(), &launch("lost", Some("1.8")), false);
+
+    let backend = start(dir.path().to_owned(), None).await;
+    let (tokens, _) = backend.login("Steve").await;
+    let list: ProfileList = backend
+        .authed(Method::GET, "profiles", &tokens.access_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let versions: Vec<_> = list
+        .profiles
+        .iter()
+        .map(|p| (p.id.as_str(), p.version.as_deref()))
+        .collect();
+    assert_eq!(
+        versions,
+        [("lost", None), ("modern", Some("1.20.1")), ("plain", None)]
+    );
+}
+
 #[tokio::test]
 async fn profiles_are_read_on_every_request() {
     let fx = Fixture::new();

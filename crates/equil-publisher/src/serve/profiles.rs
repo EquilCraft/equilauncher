@@ -9,8 +9,10 @@ use axum::Json;
 use axum::extract::State;
 use equil_api::SPEC_VERSION;
 use equil_api::wire::{Meta, ProfileInfo, ProfileList, ProjectInfo};
+use equil_format::manifest::Manifest;
 use equil_format::paths::ProfileId;
 use equil_format::signed_ref::SignedRef;
+use equil_format::storage::object_key;
 use url::Url;
 
 use super::ApiError;
@@ -74,6 +76,34 @@ async fn first_public_key(storage_dir: &Path, ids: &[ProfileId]) -> Option<Strin
     None
 }
 
+/// Why a profile's current manifest could not be read.
+#[derive(Debug, thiserror::Error)]
+enum ManifestReadError {
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Format(#[from] equil_format::FormatError),
+}
+
+async fn read_manifest(storage_dir: &Path, id: &ProfileId) -> Result<Manifest, ManifestReadError> {
+    let signed = SignedRef::from_json(&tokio::fs::read(ref_path(storage_dir, id)).await?)?;
+    let object = storage_dir.join(object_key(&signed.hash));
+    Ok(Manifest::from_json(&tokio::fs::read(object).await?)?)
+}
+
+/// `minecraft_version` of the profile's current manifest. The demo trusts its
+/// own storage directory and does not verify the signature; a manifest that
+/// cannot be read gives no version.
+async fn minecraft_version(storage_dir: &Path, id: &ProfileId) -> Option<String> {
+    match read_manifest(storage_dir, id).await {
+        Ok(manifest) => manifest.minecraft_version,
+        Err(e) => {
+            tracing::warn!(profile = %id, "cannot read the manifest for the version line: {e}");
+            None
+        }
+    }
+}
+
 fn storage_url(state: &AppState) -> Result<Url, ApiError> {
     state.base_url.join("storage/").map_err(ApiError::internal)
 }
@@ -101,20 +131,18 @@ pub(super) async fn list(
         .await
         .map_err(ApiError::internal)?;
     let storage = storage_url(&state)?;
-    let profiles = ids
-        .into_iter()
-        .map(|id| {
-            let manifest_url = storage
-                .join(&equil_format::storage::profile_ref_key(&id))
-                .map_err(ApiError::internal)?;
-            Ok(ProfileInfo {
-                name: id.to_string(),
-                id: id.to_string(),
-                description: None,
-                version: None,
-                manifest_url,
-            })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
+    let mut profiles = Vec::with_capacity(ids.len());
+    for id in ids {
+        let manifest_url = storage
+            .join(&equil_format::storage::profile_ref_key(&id))
+            .map_err(ApiError::internal)?;
+        profiles.push(ProfileInfo {
+            name: id.to_string(),
+            id: id.to_string(),
+            description: None,
+            version: minecraft_version(&state.storage_dir, &id).await,
+            manifest_url,
+        });
+    }
     Ok(Json(ProfileList { profiles }))
 }

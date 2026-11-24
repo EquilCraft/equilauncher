@@ -77,8 +77,10 @@ pub enum PublishError {
         #[source]
         source: object_store::Error,
     },
-    #[error("asset index `{0}` was not found in Mojang's version manifest")]
-    AssetIndexNotFound(String),
+    #[error("Minecraft version `{0}` is not listed in Mojang's version manifest")]
+    MinecraftVersionNotFound(String),
+    #[error("the version JSON of Minecraft `{0}` has no `assetIndex`")]
+    NoAssetIndex(String),
     #[error("asset index `{index_id}` is unusable: {reason}")]
     AssetIndex { index_id: String, reason: String },
     #[error("`{0}` is not a SHA-1 asset hash")]
@@ -169,22 +171,25 @@ pub async fn publish(
     let mut report = PublishReport::default();
     report.add(upload_objects(store.as_ref(), scanned.objects).await?);
 
-    let asset_indexes: BTreeSet<String> = scanned
+    let versions: BTreeSet<String> = scanned
         .profiles
         .iter()
-        .filter_map(|p| p.asset_index().map(str::to_owned))
+        .filter_map(|p| p.minecraft_version().map(str::to_owned))
         .collect();
     let mut assets: HashMap<String, AssetsRef> = HashMap::new();
-    if !asset_indexes.is_empty() {
+    if !versions.is_empty() {
         let (refs, counts) =
-            mojang::publish_assets(store.as_ref(), &options.mojang, &asset_indexes).await?;
+            mojang::publish_assets(store.as_ref(), &options.mojang, &versions).await?;
         assets = refs;
         report.add(counts);
     }
 
     let mut plans = Vec::with_capacity(scanned.profiles.len());
     for build in &scanned.profiles {
-        let assets = build.asset_index().and_then(|id| assets.get(id)).cloned();
+        let assets = build
+            .minecraft_version()
+            .and_then(|v| assets.get(v))
+            .cloned();
         plans.push(plan_profile(store.as_ref(), build, assets).await?);
     }
 

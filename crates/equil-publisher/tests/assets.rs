@@ -92,8 +92,9 @@ async fn spawn_static(routes: impl FnOnce(&Url) -> Routes) -> Server {
     Server { base, hits }
 }
 
-/// Two versions: `1.0` (a snapshot, listed first) uses the index `old`,
-/// `1.7.10` (a release) uses `5`. `bad_size` serves a truncated object.
+/// Four versions: `1.0` (a snapshot) uses the index `old`, `1.7.10` and
+/// `1.7.2` both use `5`, `broken` has a version JSON without `assetIndex`.
+/// `bad_size` serves a truncated object.
 async fn fake_mojang(bad_size: bool) -> Server {
     spawn_static(|base| {
         let url = |path: &str| base.join(path).unwrap().to_string();
@@ -107,15 +108,21 @@ async fn fake_mojang(bad_size: bool) -> Server {
         let manifest = format!(
             r#"{{"versions":[
                 {{"id":"1.0","type":"snapshot","url":"{}"}},
-                {{"id":"1.7.10","type":"release","url":"{}"}}
+                {{"id":"1.7.10","type":"release","url":"{}"}},
+                {{"id":"1.7.2","type":"release","url":"{}"}},
+                {{"id":"broken","type":"release","url":"{}"}}
             ]}}"#,
             url("v/1.0.json"),
-            url("v/1.7.10.json")
+            url("v/1.7.10.json"),
+            url("v/1.7.2.json"),
+            url("v/broken.json")
         );
         let mut routes = Routes::new();
         routes.insert("/manifest.json".into(), manifest.into_bytes());
         routes.insert("/v/1.0.json".into(), version("old"));
         routes.insert("/v/1.7.10.json".into(), version("5"));
+        routes.insert("/v/1.7.2.json".into(), version("5"));
+        routes.insert("/v/broken.json".into(), br#"{"id":"broken"}"#.to_vec());
         routes.insert("/indexes/5.json".into(), index_json());
         routes.insert("/indexes/old.json".into(), index_json());
         let sound: &[u8] = if bad_size { b"short" } else { SOUND };
@@ -136,18 +143,18 @@ fn mojang_urls(server: &Server) -> MojangUrls {
     }
 }
 
-fn profile_toml(index: &str) -> String {
+fn profile_toml(version: &str) -> String {
     format!(
-        "main_class = \"net.minecraft.Main\"\nasset_index = \"{index}\"\n\
+        "main_class = \"net.minecraft.Main\"\nminecraft_version = \"{version}\"\n\
          [java]\ndir = \"runtimes/java17\"\nexecutable = \"bin/java\"\n"
     )
 }
 
-/// The fixture with both profiles using the asset index `index`.
-fn fixture(index: &str) -> Fixture {
+/// The fixture with both profiles naming the Minecraft version `version`.
+fn fixture(version: &str) -> Fixture {
     let fx = Fixture::new();
-    fx.write("alpha/profile.toml", profile_toml(index).as_bytes());
-    fx.write("beta/profile.toml", profile_toml(index).as_bytes());
+    fx.write("alpha/profile.toml", profile_toml(version).as_bytes());
+    fx.write("beta/profile.toml", profile_toml(version).as_bytes());
     fx
 }
 
@@ -164,7 +171,7 @@ fn stored(fx: &Fixture, bytes: &[u8]) -> Vec<u8> {
 #[tokio::test]
 async fn publishes_the_asset_index_list_and_objects() {
     let mojang = fake_mojang(false).await;
-    let fx = fixture("5");
+    let fx = fixture("1.7.10");
     let report = publish(fx.store(), &options(&fx, &mojang)).await.unwrap();
     assert!(report.profiles.iter().all(|p| p.changed));
 
@@ -178,6 +185,7 @@ async fn publishes_the_asset_index_list_and_objects() {
     let manifest = fx.manifest("alpha");
     let assets = manifest.assets.clone().unwrap();
     assert_eq!(assets.index_id, "5");
+    assert_eq!(manifest.minecraft_version.as_deref(), Some("1.7.10"));
     assert_eq!(fx.manifest("beta").assets, Some(assets.clone()));
 
     let list_bytes = fs::read(fx.object_path(&object_key(&assets.list.hash))).unwrap();
@@ -213,12 +221,15 @@ async fn publishes_the_asset_index_list_and_objects() {
         assert_eq!(mojang.hits_for(&format!("/res/{}/{hash}", &hash[..2])), 1);
     }
     assert_eq!(mojang.hits_for("/manifest.json"), 1);
+    // Only the named version is looked at.
+    assert_eq!(mojang.hits_for("/v/1.7.10.json"), 1);
+    assert_eq!(mojang.hits_for("/v/1.0.json"), 0);
 }
 
 #[tokio::test]
 async fn a_second_run_uploads_nothing() {
     let mojang = fake_mojang(false).await;
-    let fx = fixture("5");
+    let fx = fixture("1.7.10");
     let options = options(&fx, &mojang);
     publish(fx.store(), &options).await.unwrap();
     let before = fx.objects();
@@ -236,25 +247,61 @@ async fn a_second_run_uploads_nothing() {
 }
 
 #[tokio::test]
-async fn an_index_of_a_snapshot_is_found_after_the_releases() {
+async fn a_version_resolves_to_its_own_index() {
     let mojang = fake_mojang(false).await;
-    let fx = fixture("old");
+    let fx = fixture("1.0");
     publish(fx.store(), &options(&fx, &mojang)).await.unwrap();
-    assert_eq!(fx.manifest("alpha").assets.unwrap().index_id, "old");
-    // The release was inspected first, then the snapshot.
-    assert_eq!(mojang.hits_for("/v/1.7.10.json"), 1);
+    let manifest = fx.manifest("alpha");
+    assert_eq!(manifest.assets.unwrap().index_id, "old");
+    assert_eq!(manifest.minecraft_version.as_deref(), Some("1.0"));
+    // The version is found by its id; no other version JSON is read.
     assert_eq!(mojang.hits_for("/v/1.0.json"), 1);
+    assert_eq!(mojang.hits_for("/v/1.7.10.json"), 0);
 }
 
 #[tokio::test]
-async fn an_unknown_index_id_is_an_error() {
+async fn two_versions_with_one_index_share_one_asset_list() {
+    let mojang = fake_mojang(false).await;
+    let fx = Fixture::new();
+    fx.write("alpha/profile.toml", profile_toml("1.7.10").as_bytes());
+    fx.write("beta/profile.toml", profile_toml("1.7.2").as_bytes());
+    publish(fx.store(), &options(&fx, &mojang)).await.unwrap();
+
+    let (alpha, beta) = (fx.manifest("alpha"), fx.manifest("beta"));
+    assert_eq!(alpha.minecraft_version.as_deref(), Some("1.7.10"));
+    assert_eq!(beta.minecraft_version.as_deref(), Some("1.7.2"));
+    assert_eq!(alpha.assets.as_ref().unwrap().index_id, "5");
+    assert_eq!(alpha.assets, beta.assets);
+    assert_eq!(mojang.hits_for("/indexes/5.json"), 1);
+    for digit in ['a', 'b', 'c'] {
+        let hash = sha(digit);
+        assert_eq!(mojang.hits_for(&format!("/res/{}/{hash}", &hash[..2])), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_version_is_an_error() {
     let mojang = fake_mojang(false).await;
     let fx = fixture("nope");
     let err = publish(fx.store(), &options(&fx, &mojang))
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, PublishError::AssetIndexNotFound(id) if id == "nope"),
+        matches!(&err, PublishError::MinecraftVersionNotFound(id) if id == "nope"),
+        "{err}"
+    );
+    assert!(!fx.storage.join("profiles").exists());
+}
+
+#[tokio::test]
+async fn a_version_without_an_asset_index_is_an_error() {
+    let mojang = fake_mojang(false).await;
+    let fx = fixture("broken");
+    let err = publish(fx.store(), &options(&fx, &mojang))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, PublishError::NoAssetIndex(id) if id == "broken"),
         "{err}"
     );
     assert!(!fx.storage.join("profiles").exists());
@@ -263,7 +310,7 @@ async fn an_unknown_index_id_is_an_error() {
 #[tokio::test]
 async fn a_wrong_object_size_is_an_error() {
     let mojang = fake_mojang(true).await;
-    let fx = fixture("5");
+    let fx = fixture("1.7.10");
     let err = publish(fx.store(), &options(&fx, &mojang))
         .await
         .unwrap_err();

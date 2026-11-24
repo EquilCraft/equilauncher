@@ -276,6 +276,10 @@ pub struct Manifest {
     pub profile: ProfileId,
     /// Rollback protection: the launcher rejects a value below the highest it saw.
     pub sequence: u64,
+    /// The Minecraft version of the profile, copied from `profile.toml`.
+    /// Display data: no launcher code reads or branches on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minecraft_version: Option<String>,
     pub launch: Launch,
     /// Admin-listed strict paths (the Java directory is always strict).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -299,6 +303,7 @@ impl Manifest {
             format: FORMAT_VERSION,
             profile,
             sequence,
+            minecraft_version: None,
             launch,
             strict: Vec::new(),
             linked: Linked::default(),

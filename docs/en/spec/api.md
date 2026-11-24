@@ -375,7 +375,7 @@ Returns the profiles that the player can start. Each profile points, with `manif
 | `profiles[].id` | string | required | The profile id. It is the directory name in the client repository. |
 | `profiles[].name` | string | required | The display name. |
 | `profiles[].description` | string | none | A short description. |
-| `profiles[].version` | string | none | The version line shown under the name, for example `1.20.1 Fabric`. It is display text only: the launcher shows it as it is and never parses it. |
+| `profiles[].version` | string | none | The Minecraft version of the profile, which the backend copies from `minecraft_version` of the profile manifest. Display text only; the launcher never parses it. |
 | `profiles[].manifest_url` | string | required | The absolute URL of the signed ref of the profile manifest. |
 
 The launcher trusts only keys compiled into it. It verifies the signed ref behind `manifest_url` and every BLAKE3 hash itself, so the list from the backend only says where to look.
@@ -393,7 +393,7 @@ Errors:
       "id": "main",
       "name": "Main server",
       "description": "Survival",
-      "version": "1.20.1 Fabric",
+      "version": "1.20.1",
       "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
     }
   ]

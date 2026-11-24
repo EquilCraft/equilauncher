@@ -103,9 +103,10 @@ pub struct ProfileFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub java: Option<JavaRef>,
-    /// Mojang asset index id.
+    /// The Mojang version id the profile is for, such as `1.20.1`. Data only:
+    /// the publisher takes the asset index from it, nothing branches on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asset_index: Option<String>,
+    pub minecraft_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strict: Vec<RelPath>,
     #[serde(default)]

@@ -91,6 +91,7 @@ fn sample_manifest() -> Manifest {
             }],
         },
     );
+    m.minecraft_version = Some("1.20.1".into());
     m.strict = vec![rel("mods")];
     m.mod_groups = vec![
         ModGroup {
@@ -559,7 +560,7 @@ fn profile_fixture_parses() {
     assert_eq!(p.module_path.len(), 1);
     assert_eq!(p.natives_dir, Some(rel("natives")));
     assert_eq!(p.working_dir, Some(rel("run")));
-    assert_eq!(p.asset_index.as_deref(), Some("5"));
+    assert_eq!(p.minecraft_version.as_deref(), Some("1.20.1"));
     assert_eq!(p.strict, [rel("mods"), rel("libraries")]);
     assert_eq!(p.linked, Linked::Dirs(vec![rel("config"), rel("saves")]));
     let java = p.java.as_ref().unwrap();
@@ -628,7 +629,7 @@ fn profile_defaults() {
     assert!(p.strict.is_empty());
     assert!(p.mod_groups.is_empty() && p.platforms.is_empty());
     assert_eq!((p.java, p.natives_dir, p.working_dir), (None, None, None));
-    assert_eq!((p.auth_jvm_arg, p.asset_index), (None, None));
+    assert_eq!((p.auth_jvm_arg, p.minecraft_version), (None, None));
     assert_eq!(p.linked, Linked::Dirs(vec![rel("config")]));
 }
 
@@ -656,6 +657,7 @@ fn profile_main_class_is_required() {
 fn profile_unknown_keys_fail() {
     let cases = [
         "main_class = \"M\"\nmain_clas = \"typo\"\n",
+        "main_class = \"M\"\nasset_index=\"5\"\n",
         "main_class = \"M\"\n[[mod_groups]]\nid = \"a\"\nname = \"A\"\nfile = []\n",
         "main_class = \"M\"\n[[platforms]]\nos = \"linux\"\nnative_dir = \"x\"\n",
         "main_class = \"M\"\n[java]\ndir = \"j\"\nexecutable = \"bin/java\"\nextra = 1\n",
@@ -950,4 +952,38 @@ fn manifest_with_contacts_round_trips() {
 #[test]
 fn manifest_without_contacts_has_no_key() {
     assert!(!json_text(sample_manifest().to_json()).contains("contacts"));
+}
+
+// -------------------------------------------------------- minecraft version
+
+#[test]
+fn minecraft_version_round_trips_through_toml_and_manifest() {
+    let p = ProfileFile::from_toml("main_class = \"M\"\nminecraft_version = \"1.7.10\"\n").unwrap();
+    assert_eq!(p.minecraft_version.as_deref(), Some("1.7.10"));
+    let written = toml::to_string(&p).unwrap();
+    assert!(
+        written.contains("minecraft_version = \"1.7.10\""),
+        "{written}"
+    );
+    assert_eq!(ProfileFile::from_toml(&written).unwrap(), p);
+
+    let mut m = Manifest::new(id("p"), 1, p.launch());
+    m.minecraft_version = p.minecraft_version.clone();
+    let json = json_text(m.to_json());
+    assert!(json.contains(r#""minecraft_version":"1.7.10""#), "{json}");
+    let back = Manifest::from_json(json.as_bytes()).unwrap();
+    assert_eq!(back.minecraft_version.as_deref(), Some("1.7.10"));
+    assert_eq!(back, m);
+}
+
+#[test]
+fn manifest_without_a_minecraft_version_has_no_key() {
+    let m = Manifest::new(
+        id("p"),
+        1,
+        ProfileFile::from_toml("main_class = \"M\"\n")
+            .unwrap()
+            .launch(),
+    );
+    assert!(!json_text(m.to_json()).contains("minecraft_version"));
 }

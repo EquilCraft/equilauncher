@@ -30,13 +30,14 @@ pub(crate) struct ProfileBuild {
 }
 
 impl ProfileBuild {
-    /// The Mojang asset index the profile asks for.
-    pub fn asset_index(&self) -> Option<&str> {
-        self.profile.asset_index.as_deref()
+    /// The Minecraft version the profile names; its assets are published.
+    pub fn minecraft_version(&self) -> Option<&str> {
+        self.profile.minecraft_version.as_deref()
     }
 
     pub fn manifest(&self, sequence: u64, assets: Option<AssetsRef>) -> Manifest {
         let mut manifest = Manifest::new(self.id.clone(), sequence, self.profile.launch());
+        manifest.minecraft_version = self.profile.minecraft_version.clone();
         manifest.strict = self.profile.strict.clone();
         manifest.linked = self.profile.linked.clone();
         manifest.mod_groups = self

@@ -61,8 +61,6 @@ struct VersionManifest {
 #[derive(Clone, Deserialize)]
 struct VersionEntry {
     id: String,
-    #[serde(rename = "type")]
-    kind: String,
     url: Url,
 }
 
@@ -78,25 +76,35 @@ struct IndexInfo {
     url: Url,
 }
 
-/// Publishes the assets of every given index id and returns the manifest
-/// reference of each. Order of writes: objects, the index, the asset list.
+/// Publishes the assets of the asset index of every given Minecraft version
+/// and returns the manifest reference of each version. Versions that name the
+/// same index share one publication. Order of writes: objects, the index, the
+/// asset list.
 pub(crate) async fn publish_assets(
     store: &dyn ObjectStore,
     urls: &MojangUrls,
-    index_ids: &BTreeSet<String>,
+    versions: &BTreeSet<String>,
 ) -> Result<(HashMap<String, AssetsRef>, Counts), PublishError> {
     let mut mojang = Mojang {
         http: http_client()?,
         urls,
         store,
         versions: None,
-        inspected: HashMap::new(),
     };
+    let mut published: HashMap<String, AssetsRef> = HashMap::new();
     let mut refs = HashMap::new();
     let mut counts = Counts::default();
-    for id in index_ids {
-        let assets = mojang.publish_index(id, &mut counts).await?;
-        refs.insert(id.clone(), assets);
+    for version in versions {
+        let info = mojang.index_of(version).await?;
+        let assets = match published.get(&info.id) {
+            Some(assets) => assets.clone(),
+            None => {
+                let assets = mojang.publish_index(&info, &mut counts).await?;
+                published.insert(info.id.clone(), assets.clone());
+                assets
+            }
+        };
+        refs.insert(version.clone(), assets);
     }
     Ok((refs, counts))
 }
@@ -107,18 +115,16 @@ struct Mojang<'a> {
     store: &'a dyn ObjectStore,
     /// The version manifest, fetched on first use.
     versions: Option<Vec<VersionEntry>>,
-    /// Version id -> the asset index its JSON names, fetched at most once.
-    inspected: HashMap<String, Option<IndexInfo>>,
 }
 
 impl Mojang<'_> {
     async fn publish_index(
         &mut self,
-        index_id: &str,
+        info: &IndexInfo,
         counts: &mut Counts,
     ) -> Result<AssetsRef, PublishError> {
+        let index_id = info.id.as_str();
         tracing::info!(index = index_id, "publishing Mojang assets");
-        let info = self.find_index(index_id).await?;
         let index_bytes = get(&self.http, &info.url).await?;
         let index = MojangIndex::from_json(&index_bytes).map_err(|e| PublishError::AssetIndex {
             index_id: index_id.to_owned(),
@@ -209,64 +215,40 @@ impl Mojang<'_> {
         Ok((AssetObject { sha1, hash, size }, written))
     }
 
-    /// The URL of the asset index `index_id`. The version with that very id
-    /// is the likeliest owner, then releases, then the rest, each in the
-    /// order the manifest lists them.
-    async fn find_index(&mut self, index_id: &str) -> Result<IndexInfo, PublishError> {
-        let versions = self.versions().await?;
-        let mut order: Vec<&VersionEntry> = versions.iter().collect();
-        order.sort_by_key(|v| {
-            if v.id == index_id {
-                0
-            } else if v.kind == "release" {
-                1
-            } else {
-                2
-            }
-        });
-        let order: Vec<VersionEntry> = order.into_iter().cloned().collect();
-
-        for version in order {
-            if let Some(info) = self.index_of(&version).await?
-                && info.id == index_id
-            {
-                return Ok(info);
-            }
-        }
-        Err(PublishError::AssetIndexNotFound(index_id.to_owned()))
-    }
-
-    async fn versions(&mut self) -> Result<Vec<VersionEntry>, PublishError> {
-        if let Some(versions) = &self.versions {
-            return Ok(versions.clone());
-        }
-        let url = &self.urls.version_manifest;
-        let bytes = get(&self.http, url).await?;
-        let manifest: VersionManifest =
-            serde_json::from_slice(&bytes).map_err(|e| PublishError::MojangJson {
-                url: url.to_string(),
-                reason: e.to_string(),
-            })?;
-        self.versions = Some(manifest.versions.clone());
-        Ok(manifest.versions)
-    }
-
-    async fn index_of(
-        &mut self,
-        version: &VersionEntry,
-    ) -> Result<Option<IndexInfo>, PublishError> {
-        if let Some(known) = self.inspected.get(&version.id) {
-            return Ok(known.clone());
-        }
-        let bytes = get(&self.http, &version.url).await?;
+    /// The asset index named by the version JSON of `version`, which is the
+    /// entry with exactly that id in Mojang's version manifest.
+    async fn index_of(&mut self, version: &str) -> Result<IndexInfo, PublishError> {
+        let entry = self
+            .version_entry(version)
+            .await?
+            .ok_or_else(|| PublishError::MinecraftVersionNotFound(version.to_owned()))?;
+        let bytes = get(&self.http, &entry.url).await?;
         let json: VersionJson =
             serde_json::from_slice(&bytes).map_err(|e| PublishError::MojangJson {
-                url: version.url.to_string(),
+                url: entry.url.to_string(),
                 reason: e.to_string(),
             })?;
-        self.inspected
-            .insert(version.id.clone(), json.asset_index.clone());
-        Ok(json.asset_index)
+        json.asset_index
+            .ok_or_else(|| PublishError::NoAssetIndex(version.to_owned()))
+    }
+
+    async fn version_entry(&mut self, id: &str) -> Result<Option<VersionEntry>, PublishError> {
+        if self.versions.is_none() {
+            let url = &self.urls.version_manifest;
+            let bytes = get(&self.http, url).await?;
+            let manifest: VersionManifest =
+                serde_json::from_slice(&bytes).map_err(|e| PublishError::MojangJson {
+                    url: url.to_string(),
+                    reason: e.to_string(),
+                })?;
+            self.versions = Some(manifest.versions);
+        }
+        Ok(self
+            .versions
+            .iter()
+            .flatten()
+            .find(|entry| entry.id == id)
+            .cloned())
     }
 }
 

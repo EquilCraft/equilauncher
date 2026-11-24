@@ -117,4 +117,4 @@ The publisher fails with an error that names the path when it finds any of the f
 | A bad `publisher.toml` | Invalid TOML or a key that is not listed above. |
 | A file that changes | A file that is modified while it is being published. |
 
-Mojang assets are not part of the repository. A profile only names the asset index it needs, and the publisher fetches the assets itself while it runs. See [profile.md](profile.md).
+Mojang assets are not part of the repository. A profile only names the Minecraft version it needs, and the publisher fetches the assets of that version itself while it runs. See [profile.md](profile.md).

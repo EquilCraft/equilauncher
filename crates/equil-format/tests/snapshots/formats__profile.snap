@@ -28,7 +28,7 @@ expression: p
     "dir": "runtimes/java17",
     "executable": "bin/java"
   },
-  "asset_index": "5",
+  "minecraft_version": "1.20.1",
   "strict": [
     "mods",
     "libraries"

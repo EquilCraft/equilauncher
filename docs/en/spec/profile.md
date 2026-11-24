@@ -17,7 +17,7 @@ The file is TOML. Every table of the file rejects keys that are not listed on th
 | `working_dir` | path | the client directory | The working directory of the game process. The launcher creates it when it is missing. |
 | `auth_jvm_arg` | string | none | One more JVM argument, placed after `jvm_args`. Placeholders are replaced. |
 | `java` | table | none | The Java runtime, see below. Without it the profile cannot be started. |
-| `asset_index` | string | none | The id of a Mojang asset index, for example `1.7.10` or `5`. The publisher publishes the assets of this index to storage. |
+| `minecraft_version` | string | none | The Mojang id of the Minecraft version of the profile, for example `1.20.1` or `1.7.10`. The publisher takes the assets from the asset index of this version and copies the id into the manifest. It is data only: the launcher shows it and never branches on it. |
 | `strict` | array of paths | empty | The strict paths, see below. |
 | `linked` | array of paths, or `["*"]` | `["config"]` | The folders that an alt copy links, see below. |
 | `mod_groups` | array of tables | empty | The optional mod groups, see below. |
@@ -25,7 +25,7 @@ The file is TOML. Every table of the file rejects keys that are not listed on th
 
 The `classpath` and `module_path` entries are only the lists that the placeholders are built from. The launcher adds nothing to the command line on its own, not even a class path flag: the profile has to contain `-cp` and `${classpath}` in `jvm_args` if the game needs them.
 
-When `asset_index` is set, the publisher looks the id up in Mojang's version manifest, stores the asset objects in the storage of the project, and writes a reference to them into the manifest. Players download assets from the storage only. An id that Mojang does not know fails the publication. Without the key the manifest has no assets and the placeholders `${assets_dir}`, `${game_assets}` and `${asset_index}` have no value.
+When `minecraft_version` is set, the publisher finds the entry with exactly that id in Mojang's version manifest, reads the version JSON of the entry and takes the asset index that it names. It stores the asset objects of that index in the storage of the project and writes a reference to them into the manifest, together with the version itself. Versions that name the same asset index share one asset list. Players download assets from the storage only. A version that Mojang does not list, or whose version JSON names no asset index, fails the publication. The launcher shows the version and never branches on it. Without the key the manifest has no version and no assets, and the placeholders `${assets_dir}`, `${game_assets}` and `${asset_index}` have no value.
 
 ## The java table
 
@@ -177,7 +177,7 @@ game_args = [
     "--assetIndex", "${asset_index}",
 ]
 natives_dir = "natives"
-asset_index = "5"
+minecraft_version = "1.20.1"
 strict = ["mods", "libraries"]
 linked = ["config", "saves"]
 
@@ -223,7 +223,7 @@ game_args = [
     "--assetIndex", "${asset_index}",
     "--tweakClass", "cpw.mods.fml.common.launcher.FMLTweaker",
 ]
-asset_index = "1.7.10"
+minecraft_version = "1.7.10"
 strict = ["mods", "coremods"]
 
 [java]
