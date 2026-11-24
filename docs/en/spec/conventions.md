@@ -37,7 +37,7 @@ The documents are described in [repository.md](repository.md) and [manifest.md](
 - Keys of the format documents and of the launcher API are written in `snake_case`. The Yggdrasil documents use the `camelCase` keys that the Yggdrasil protocol defines.
 - The publisher writes compact JSON, with no whitespace between tokens, and the keys of an object in a fixed order. A reader accepts any valid JSON layout.
 - A reader ignores keys it does not know.
-- A writer leaves an optional key out when it has no value or is empty. It does not write `null`, `[]` or `false` in its place. A reader treats a missing key as the default that the table of that key states.
+- A writer leaves an optional key out when it has no value or is empty. It does not write `null`, `[]` or `false` in its place. A reader treats a missing key as the default that the table of that key states. The one exception is `linked` of the profile manifest, which is always written: there `[]` means "link nothing" and a missing key means `["config"]` (see [manifest.md](manifest.md#manifest-keys)).
 - Sizes and sequence numbers are non-negative integers. Durations are in seconds.
 
 ## Hashes, keys and signatures

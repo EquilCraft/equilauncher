@@ -91,7 +91,7 @@ Response fields:
 | `spec_version` | integer | required | The spec version the backend speaks. It must be `1`. |
 | `project` | object | required | The project. |
 | `project.name` | string | required | The project name. |
-| `storage` | array of strings | required | Base URLs of static storage, tried in order. Each is an absolute URL. An object is stored at `<base>/objects/<2 hex>/<hash>`, where `<2 hex>` is the first two characters of the BLAKE3 hash. |
+| `storage` | array of strings | required | Base URLs of static storage, tried in order. At least one; a launcher with an empty list cannot sync and reports an error. Each is an absolute URL. An object is stored at `<base>/objects/<2 hex>/<hash>`, where `<2 hex>` is the first two characters of the BLAKE3 hash. |
 | `public_key` | string | none | An Ed25519 public key in base64. Only builds that trust the first key they see (the demo binary) use it. A build with compiled-in keys ignores it. |
 | `launcher` | object | none | The launcher requirement. |
 | `launcher.required_build` | integer | required in `launcher` | The `build` number of the release manifest that `release_url` points to. |

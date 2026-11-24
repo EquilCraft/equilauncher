@@ -42,9 +42,10 @@ info:
     ## Tokens
 
     The refresh token is long-lived and stored by the launcher. The access
-    token is short-lived and authorizes the launcher API. A refresh token may
-    rotate: whenever `POST /auth/refresh` returns a `refresh_token`, the
-    launcher stores the returned one and drops the old one.
+    token is short-lived and authorizes the launcher API. Every answer of
+    `POST /auth/refresh` carries a `refresh_token`. A backend that rotates
+    refresh tokens invalidates the old one; a backend that does not returns
+    the same one. The launcher stores the returned one.
 
     A launcher operation answering `401` with the error code `unauthorized`
     means the access token expired: the launcher refreshes it, then retries
@@ -201,9 +202,10 @@ paths:
       operationId: refreshTokens
       summary: Get a new access token
       description: |
-        Exchanges a refresh token for a new access token. The refresh token
-        may rotate: when the response carries a `refresh_token`, the launcher
-        stores it and drops the old one. A refresh token the backend no
+        Exchanges a refresh token for a new access token. The response always
+        carries a `refresh_token`: a rotating backend invalidates the old one
+        and returns a new one, a non-rotating backend returns the same one.
+        The launcher stores the returned one. A refresh token the backend no
         longer accepts is answered with `forbidden`, and the player has to
         log in again.
       tags: [auth]
@@ -465,6 +467,8 @@ paths:
       responses:
         "204":
           description: The join was recorded.
+        "400":
+          $ref: "#/components/responses/YggdrasilError"
         "403":
           $ref: "#/components/responses/YggdrasilError"
         "500":
@@ -1049,7 +1053,7 @@ components:
         meta:
           type: object
           description: Server information.
-          required: [serverName]
+          required: [serverName, implementationName, implementationVersion]
           properties:
             serverName:
               type: string
@@ -1070,7 +1074,8 @@ components:
           type: string
           description: |
             PEM public key that verifies signed profile properties. Omitted by
-            backends that do not sign them.
+            backends that do not sign them. The launcher does not read it; it
+            is for authlib-injector.
     YggdrasilJoinRequest:
       type: object
       description: A join announcement.

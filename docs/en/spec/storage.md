@@ -16,7 +16,7 @@ A key is a `/`-separated path relative to a storage base URL. There are three ki
 
 In `objects/<2 hex>/<hash>`, `<hash>` is the file hash as 64 lowercase hex characters and `<2 hex>` is its first two characters. For example, the object with the hash `05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f` has the key `objects/05/05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f`. In `profiles/<id>/current.json`, `<id>` is a profile id as defined in [conventions.md](conventions.md#paths). There are no other keys.
 
-The `launcher/current.json` key is only a name that the publisher reserves. A launcher follows the `release_url` of `GET /meta`, which may be any URL, and does not build this key itself. The release manifest is described in [release.md](release.md).
+The `launcher/current.json` key is only a name that the publisher reserves. The release manifest is found through the `release_url` of `GET /meta`, which may be any URL; nothing builds this key from a base URL. The release manifest is described in [release.md](release.md).
 
 ## Immutable objects and mutable refs
 
@@ -85,10 +85,45 @@ The publisher writes in this order. An error stops it at the step where it happe
 2. Mojang asset objects, for the profiles that ask for an asset index: the objects, then the Mojang index, then the asset list.
 3. Manifest objects, one for each profile whose manifest is new.
 4. Refs. A ref is written for each profile whose manifest is new, and the writing of a ref is the switch: before it, readers see the old manifest, after it the new one. A profile whose manifest did not change gets no new object and no new ref.
+5. The webhook, when one is given (see the section on the webhook). It is called after every ref is written.
 
 Refs are switched one profile at a time, so a reader never sees a half-published profile, but two profiles may be switched at different moments. Steps 1 to 3 never change what a reader sees, because nothing refers to the new objects yet.
 
 The sequence number of a new manifest is decided in step 3. The rule is in [manifest.md](manifest.md#sequence-and-rollback-protection).
+
+## Webhook
+
+The publisher can tell another system that a publication is done. The webhook is optional and is given with `publish --webhook <URL>`. The URL may be any URL.
+
+After step 4 of a successful run the publisher sends one `POST` request to the URL, with a JSON body and `Content-Type: application/json`. It sends the request also when no profile changed. The body is an object with one key, `profiles`, which has one entry for every profile of the repository, sorted by profile id.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `profiles` | array | required | One entry for every profile of the repository, sorted by `id`. |
+| `profiles[].id` | string | required | The profile id. |
+| `profiles[].sequence` | integer | required | The sequence number of the current manifest of the profile. |
+| `profiles[].changed` | boolean | required | `true` when this run wrote a new manifest and a new ref for the profile, `false` otherwise. |
+
+```json
+{
+  "profiles": [
+    {
+      "id": "main",
+      "sequence": 7,
+      "changed": true
+    },
+    {
+      "id": "test",
+      "sequence": 3,
+      "changed": false
+    }
+  ]
+}
+```
+
+Any `2xx` status is success. Any other status, and a network error, make the publisher fail, but the refs are already switched and stay as they are. The publisher does not retry. It waits at most 10 seconds to connect and 60 seconds in total.
+
+The URL may carry a secret, so the publisher never prints it, in an error or anywhere else. There is no other authentication: the receiver is told apart only by the URL.
 
 ## Several storage bases
 
