@@ -12,7 +12,7 @@
 //! ```
 //!
 //! Password fields of the login form get `--password`, other form fields get
-//! `--username`. Steps that are not forms (an image or an external page) are
+//! `--username`. Steps that are not forms (an external page) are
 //! shown and answered on stdin. The game's output is printed.
 
 use std::collections::BTreeMap;
@@ -150,12 +150,6 @@ fn answer(step: &Step, args: &Args) -> Result<BTreeMap<String, String>, Box<dyn 
     }
     if let Some(url) = &step.url {
         println!("open {url}");
-    }
-    if let Some(image) = &step.image {
-        println!(
-            "(an image of type {} is part of this step; this harness does not show it)",
-            image.media_type
-        );
     }
     if step.fields.is_empty() {
         prompt("press Enter when done")?;

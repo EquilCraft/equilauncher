@@ -75,7 +75,6 @@ pub enum LoginResponse {
 #[serde(rename_all = "lowercase")]
 pub enum StepKind {
     Form,
-    Image,
     External,
 }
 
@@ -89,8 +88,6 @@ pub struct Step {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<StepImage>,
     /// The URL to open in the browser; for `external`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<Url>,
@@ -113,14 +110,6 @@ pub struct Field {
     #[serde(rename = "type")]
     pub kind: FieldKind,
     pub label: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepImage {
-    /// For example `image/png`.
-    pub media_type: String,
-    /// The image bytes, base64.
-    pub data: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,20 +304,22 @@ mod tests {
             panic!("expected step");
         };
         assert_eq!(step.poll_interval, Some(2.0));
+    }
 
-        let image: LoginResponse = round_trip(json!({
-            "status": "step",
-            "flow": "f-1",
-            "step": {
-                "type": "image",
-                "fields": [{"id": "answer", "type": "text", "label": "Answer"}],
-                "image": {"media_type": "image/png", "data": "AAAA"}
-            }
-        }));
-        let LoginResponse::Step { step, .. } = image else {
-            panic!("expected step");
-        };
-        assert_eq!(step.image.unwrap().media_type, "image/png");
+    #[test]
+    fn an_image_step_is_rejected() {
+        assert!(serde_json::from_value::<Step>(json!({"type": "image"})).is_err());
+        assert!(
+            serde_json::from_value::<LoginResponse>(json!({
+                "status": "step",
+                "flow": "f-1",
+                "step": {
+                    "type": "image",
+                    "fields": [{"id": "answer", "type": "text", "label": "Answer"}]
+                }
+            }))
+            .is_err()
+        );
     }
 
     #[test]

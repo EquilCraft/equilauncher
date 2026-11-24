@@ -124,10 +124,6 @@ impl AppState {
                     require_field(values, "code")?;
                     username.clone()
                 }
-                Some(ExtraStep::Image) => {
-                    require_field(values, "answer")?;
-                    username.clone()
-                }
                 Some(ExtraStep::External) if *confirmed => username.clone(),
                 // Still pending: the same step again.
                 Some(ExtraStep::External) => return Ok(Next::Extra(ExtraStep::External)),

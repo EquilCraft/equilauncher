@@ -857,7 +857,6 @@ components:
         A login step. The launcher renders it generically.
 
         - `form`: show `fields`.
-        - `image`: show `image` above the fields (an image captcha).
         - `external`: open `url` in the system browser, then repeat the login
           call with empty `values` every `poll_interval` seconds.
       required: [type]
@@ -865,7 +864,7 @@ components:
         type:
           type: string
           description: The kind of step.
-          enum: [form, image, external]
+          enum: [form, external]
         title:
           type: string
           description: Heading of the step.
@@ -877,17 +876,6 @@ components:
           description: Fields to fill in. Empty or absent for `external`.
           items:
             $ref: "#/components/schemas/Field"
-        image:
-          type: object
-          description: The image of an `image` step.
-          required: [media_type, data]
-          properties:
-            media_type:
-              type: string
-              description: Media type of the image, for example `image/png`.
-            data:
-              type: string
-              description: The image bytes, base64.
         url:
           type: string
           format: uri

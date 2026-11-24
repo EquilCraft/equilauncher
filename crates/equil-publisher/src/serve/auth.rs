@@ -12,17 +12,13 @@ use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use equil_api::wire::{
     Account, Field, FieldKind, LoginRequest, LoginResponse, LogoutRequest, RefreshRequest, Step,
-    StepImage, StepKind, Tokens, code,
+    StepKind, Tokens, code,
 };
 use equil_api::{SPEC_VERSION, SPEC_VERSION_HEADER};
 use serde::de::DeserializeOwned;
 
 use super::state::{AppState, FlowError, Next as FlowNext};
 use super::{ApiError, ExtraStep};
-
-/// A 1x1 white PNG, the demo captcha.
-const DEMO_IMAGE_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
 
 /// Every launcher route needs `Equil-Spec-Version: 1`.
 pub(super) async fn require_spec_version(request: Request, next: Next) -> Response {
@@ -127,7 +123,6 @@ fn credentials_step() -> Step {
             field("username", FieldKind::Text, "Username"),
             field("password", FieldKind::Password, "Password"),
         ],
-        image: None,
         url: None,
         poll_interval: None,
     }
@@ -139,7 +134,6 @@ fn extra_step(state: &AppState, extra: ExtraStep, flow: &str) -> Step {
         title: None,
         message: None,
         fields: Vec::new(),
-        image: None,
         url: None,
         poll_interval: None,
     };
@@ -148,16 +142,6 @@ fn extra_step(state: &AppState, extra: ExtraStep, flow: &str) -> Step {
             step.title = Some("Extra check".to_owned());
             step.message = Some("The demo accepts any code.".to_owned());
             step.fields = vec![field("code", FieldKind::Code, "Code")];
-        }
-        ExtraStep::Image => {
-            step.kind = StepKind::Image;
-            step.title = Some("Captcha".to_owned());
-            step.message = Some("The demo accepts any answer.".to_owned());
-            step.fields = vec![field("answer", FieldKind::Text, "Answer")];
-            step.image = Some(StepImage {
-                media_type: "image/png".to_owned(),
-                data: DEMO_IMAGE_PNG.to_owned(),
-            });
         }
         ExtraStep::External => {
             step.kind = StepKind::External;

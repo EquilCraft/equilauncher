@@ -77,7 +77,7 @@ workspace are green in CI on all three OSes.
 - **Spec draft (English), OpenAPI 3.1:** meta (spec version, required
   launcher build, release manifest location, storage locations, project
   info, public key for the demo binary's trust-on-first-use); login with
-  steps `form` / `image` / `external`; refresh; logout; account (username,
+  steps `form` / `external`; refresh; logout; account (username,
   UUID, skin URL); profiles; game sessions create / extend / revoke; one
   error format; spec-version handshake; optional Yggdrasil section marked
   "needed for authlib-injector or a patched authlib".

@@ -208,30 +208,15 @@ async fn the_form_extra_step() {
     assert_eq!(account.username, "Steve");
 }
 
-#[tokio::test]
-async fn the_image_extra_step() {
-    let dir = tempfile::tempdir().unwrap();
-    let backend = start(dir.path().to_owned(), Some(ExtraStep::Image)).await;
+#[test]
+fn the_demo_offers_only_form_and_external_extra_steps() {
+    use clap::ValueEnum;
 
-    let (flow, step) = step_of(backend.start_login("Steve").await);
-    assert_eq!(step.kind, StepKind::Image);
-    assert_eq!(step.fields[0].id, "answer");
-    let image = step.image.unwrap();
-    assert_eq!(image.media_type, "image/png");
-    // The PNG signature in base64.
-    assert!(image.data.starts_with("iVBORw0KGgo"), "{}", image.data);
-
-    let response = backend.login_call(Some(&flow), json!({"code": "x"})).await;
     assert_eq!(
-        error_of(response, StatusCode::BAD_REQUEST).await.code,
-        "invalid_request"
+        ExtraStep::value_variants(),
+        [ExtraStep::Form, ExtraStep::External]
     );
-    let LoginResponse::Done { .. } = backend
-        .login_step(Some(&flow), json!({"answer": "42"}))
-        .await
-    else {
-        panic!("expected done");
-    };
+    assert!(ExtraStep::from_str("image", true).is_err());
 }
 
 #[tokio::test]

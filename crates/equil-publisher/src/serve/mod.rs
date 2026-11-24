@@ -46,8 +46,6 @@ pub struct ServeOptions {
 pub enum ExtraStep {
     /// A form with a `code` field.
     Form,
-    /// An image with an `answer` field.
-    Image,
     /// A browser step, confirmed by opening its URL.
     External,
 }

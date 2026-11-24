@@ -126,12 +126,11 @@ The login is a loop of calls to `POST /auth/login`. The backend decides what the
 3. The launcher renders the step, then repeats `POST /auth/login` with that `flow` and the entered `values`, keyed by field id.
 4. The loop ends when the backend answers `done`, or answers a failure.
 
-There are three types of steps. The launcher renders each of them generically.
+There are two types of steps. The launcher renders each of them generically.
 
 | Step `type` | What the launcher shows | What it sends back |
 | --- | --- | --- |
 | `form` | The `title`, the `message` and one input for every entry of `fields`. | `values` with one entry for every field, keyed by the field `id`. |
-| `image` | The `image` above the fields. It is an image captcha. | `values` with one entry for every field, keyed by the field `id`. |
 | `external` | A request to continue in the browser. The launcher opens `url` in the system browser. | Empty `values`, repeated every `poll_interval` seconds, until the backend answers `done` or another step. |
 
 While an `external` step is pending, the backend answers the poll with the same step again. The `flow` stays the same.
@@ -143,11 +142,6 @@ A field has a `type` that tells the launcher what kind of input to draw. The `pa
 | `id` | string | required | The key of the entered value in `values`. |
 | `type` | string | required | One of `text`, `password` and `code`. |
 | `label` | string | required | The label shown to the player. |
-
-| Key of the image | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `media_type` | string | required | The media type of the image, for example `image/png`. |
-| `data` | string | required | The bytes of the image in base64. |
 
 ### POST /auth/login
 
@@ -167,11 +161,10 @@ The answer has a `status` key that tells the two kinds apart.
 | `status` | string | required | Always `step`. |
 | `flow` | string | required | The opaque identifier of the flow. The launcher sends it back with the next call. |
 | `step` | object | required | The step to complete. |
-| `step.type` | string | required | One of `form`, `image` and `external`. |
+| `step.type` | string | required | One of `form` and `external`. |
 | `step.title` | string | none | The heading of the step. |
 | `step.message` | string | none | Text shown with the step. |
 | `step.fields` | array of fields | empty | The fields to fill in. Empty or missing for `external`. |
-| `step.image` | object | none | The image of an `image` step. |
 | `step.url` | string | none | The URL to open in the browser. For `external`. |
 | `step.poll_interval` | number | none | Seconds between polls. For `external`. |
 
@@ -248,31 +241,6 @@ An `external` step looks like this. The launcher opens the URL and polls with an
 {
   "flow": "f-77a0",
   "values": {}
-}
-```
-
-An `image` step has an `image` object next to its fields.
-
-```json login-response
-{
-  "status": "step",
-  "flow": "f-5c3d",
-  "step": {
-    "type": "image",
-    "title": "Captcha",
-    "message": "Type the characters from the picture.",
-    "fields": [
-      {
-        "id": "answer",
-        "type": "text",
-        "label": "Answer"
-      }
-    ],
-    "image": {
-      "media_type": "image/png",
-      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII="
-    }
-  }
 }
 ```
 
