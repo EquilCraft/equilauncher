@@ -308,7 +308,8 @@ paths:
                 profiles:
                   - id: main
                     name: Main server
-                    description: Survival, 1.20.1
+                    description: Survival
+                    version: 1.20.1
                     manifest_url: https://cdn.example.org/storage/profiles/main/current.json
         "400":
           $ref: "#/components/responses/BadRequest"

@@ -149,8 +149,9 @@ pub struct ProfileInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The version line shown under the name, e.g. `1.20.1 Fabric`. Display
-    /// text only: the launcher never parses it.
+    /// The Minecraft version of the profile, copied by the backend from the
+    /// manifest's `minecraft_version`, e.g. `1.20.1`. Display text only: the
+    /// launcher never parses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// URL of the SignedRef to the profile manifest.
@@ -225,10 +226,10 @@ mod tests {
             "id": "main",
             "name": "Main server",
             "description": "Survival",
-            "version": "1.20.1 Fabric",
+            "version": "1.20.1",
             "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
         }));
-        assert_eq!(with.version.as_deref(), Some("1.20.1 Fabric"));
+        assert_eq!(with.version.as_deref(), Some("1.20.1"));
 
         // Without the key it parses to `None` and is not written back.
         let without: ProfileInfo = round_trip(json!({

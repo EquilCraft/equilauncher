@@ -26,7 +26,7 @@ executable = "bin/java"
 
 /// A client repository on disk: one profile `main` with a library, a config
 /// and an executable script, plus the Java runtime `runtimes/java17` of
-/// linux-x86_64. There is no `asset_index`, so Mojang is never contacted.
+/// linux-x86_64. There is no `minecraft_version`, so Mojang is never contacted.
 pub struct FixtureRepo {
     _dir: TempDir,
     pub root: PathBuf,

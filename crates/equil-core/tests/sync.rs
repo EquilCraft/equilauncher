@@ -557,6 +557,15 @@ async fn corrupt_contacts_file_is_a_state_error() {
 }
 
 #[tokio::test]
+async fn corrupt_contacts_file_does_not_fail_the_fetch() {
+    let env = Env::new().await;
+    env.republish_with(&["fresh line"]).await;
+    fs::write(env.layout.last_contacts(), b"{ not json").unwrap();
+    env.fetch().await.unwrap();
+    assert_eq!(last_contacts(&env.layout).unwrap(), lines(&["fresh line"]));
+}
+
+#[tokio::test]
 async fn untrusted_key_is_rejected() {
     let env = Env::new().await;
     let other = SecretKey::from_base64("CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=").unwrap();

@@ -89,8 +89,12 @@ fn load_contacts(path: &Path) -> Result<Contacts, SyncError> {
 }
 
 fn store_contacts(path: &Path, contacts: &Contacts) -> Result<(), SyncError> {
-    if load_contacts(path)? == *contacts {
-        return Ok(());
+    match load_contacts(path) {
+        Ok(stored) if stored == *contacts => return Ok(()),
+        Ok(_) => {}
+        // The stored lines are only a hint for the UI: a broken file must
+        // not fail the sync, it is replaced by the verified manifest's.
+        Err(e) => tracing::warn!(path = %path.display(), "replacing unusable stored contacts: {e}"),
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io_at(path))?;
