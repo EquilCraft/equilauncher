@@ -13,6 +13,7 @@ use equil_core::sync::SyncError;
 
 use crate::components::NoteKind;
 use crate::icon::IconName;
+use crate::screens::logs::exit_is_error;
 
 /// What a result means to the player.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,10 +49,10 @@ pub fn result_kind(end: &GameEnd) -> ResultKind {
         GameEnd::Exited(exit) => {
             if exit.tampered.is_some() {
                 ResultKind::Tampered
-            } else if exit.stopped || exit.code == Some(0) {
-                ResultKind::Nothing
-            } else {
+            } else if exit_is_error(exit.code, exit.stopped, false) {
                 ResultKind::ExitError
+            } else {
+                ResultKind::Nothing
             }
         }
         GameEnd::Failed(error) => error_kind(error),
