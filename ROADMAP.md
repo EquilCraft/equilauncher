@@ -21,7 +21,7 @@ Ordered steps from an empty repository to the first complete release.
 | M2 Publisher: `publish` and `keygen` | implemented; CI pending |
 | M3 Demo backend: `serve --memory` | implemented; CI pending |
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
-| M5 GUI design (with the author) | mockups drafted, author review pending |
+| M5 GUI design (with the author) | done (author approved the mockups) |
 | M6 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
@@ -215,6 +215,11 @@ and a current Fabric or NeoForge) start through a dev harness.
 
 **Done when:** the author approves the GUI design.
 
+**Result:** approved. Mockups and the design document are kept locally in
+`docs/superpowers/specs/` (git-ignored). Custom window title bar, compact
+desktop scale, server cards with the test servers tab, the project's own
+logo with a backlight PNG.
+
 ## M6 — GUI implementation and demo binary
 
 **Depends on:** M5
@@ -312,7 +317,9 @@ Linux (plain binary and AppImage), macOS and FreeBSD.
 - Launcher template repository: `launcher.toml` (backend URL,
   `project_name`, public keys, `max_accounts`, `parallel_downloads`,
   `ram_cap_gb`, `ram_reserve_gb`, tray default, `language`,
-  `default_language`); `build.rs`
+  `default_language`); the project's branding (logo, name, gold accent,
+  fonts, and a backlight PNG for the logo, at least 400 px, better 800 px;
+  EquilCraft uses its `ui_logo_glow.png`); `build.rs`
   embedding and build id; GitHub and Gitea Actions building every target
   (Windows, macOS, Linux x86_64/aarch64, FreeBSD): the launcher as plain
   binaries plus a Linux AppImage, the prestarter as `.exe`, `.app`, Linux
