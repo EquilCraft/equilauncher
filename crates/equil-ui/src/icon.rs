@@ -60,8 +60,6 @@ icons! {
     WifiOff => "wifi-off",
     X => "x",
     WinMinimize => "win-minimize",
-    WinMaximize => "win-maximize",
-    WinRestore => "win-restore",
     WinClose => "win-close",
 }
 
@@ -83,7 +81,7 @@ mod tests {
             assert!(name.path().ends_with(".svg"));
             assert!(seen.insert(name.path()), "duplicate {}", name.path());
         }
-        assert_eq!(IconName::ALL.len(), 27);
+        assert_eq!(IconName::ALL.len(), 25);
     }
 
     #[test]

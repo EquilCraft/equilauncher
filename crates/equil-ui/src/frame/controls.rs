@@ -24,6 +24,24 @@ const WIN_CLOSE_HOVER: u32 = 0x00e8_1123;
 const WIN_GLYPH: gpui::Pixels = px(10.0);
 const LINUX_GLYPH: gpui::Pixels = px(8.0);
 
+/// A window button. There is no maximise: the window has one fixed size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowButton {
+    Minimize,
+    Close,
+}
+
+/// The buttons the launcher draws on `style`, left to right. macOS has none:
+/// its traffic lights are the system's.
+pub const fn window_buttons(style: PlatformStyle) -> &'static [WindowButton] {
+    match style {
+        PlatformStyle::Windows | PlatformStyle::Linux => {
+            &[WindowButton::Minimize, WindowButton::Close]
+        }
+        PlatformStyle::Mac => &[],
+    }
+}
+
 /// The 40 px title bar: `left` (the brand) takes the free width and drags the
 /// window, `right` follows it, and the window buttons end the bar.
 ///
@@ -76,12 +94,12 @@ pub fn title_bar(
 }
 
 /// The window buttons alone, for the logs header, which is its own title bar:
-/// Windows' three flush with the corner, the round Linux ones, and nothing on
+/// Windows' two flush with the corner, the round Linux ones, and nothing on
 /// macOS, where the traffic lights are the system's.
 pub fn window_controls(on_close: CloseHandler, window: &mut Window, cx: &mut App) -> AnyElement {
     let t = *theme(cx);
     match platform_style() {
-        PlatformStyle::Windows => windows_buttons(window, &t).into_any_element(),
+        PlatformStyle::Windows => windows_buttons(&t).into_any_element(),
         PlatformStyle::Linux => linux_buttons(on_close, window, &t).into_any_element(),
         PlatformStyle::Mac => div().into_any_element(),
     }
@@ -112,8 +130,9 @@ pub fn floating_controls(on_close: CloseHandler, window: &mut Window, cx: &mut A
 
 /// Makes `el` drag the window: Windows' system does it for the drag area; on
 /// Linux and macOS a press followed by a move starts the move (so a click on a
-/// child button is not taken for a drag). Double-click zooms; on Linux the right
-/// button opens the window menu.
+/// child button is not taken for a drag). The window cannot be maximised, so
+/// there is no zoom on Linux and no window menu; on macOS the system's
+/// double-click action runs (it never zooms a non-resizable window).
 fn drag_area(
     el: Stateful<Div>,
     key: &'static str,
@@ -123,14 +142,11 @@ fn drag_area(
     let style = platform_style();
     let el = el.window_control_area(WindowControlArea::Drag);
     if style == PlatformStyle::Windows {
-        // The system moves the window, zooms on double-click and shows the menu.
+        // The system moves the window.
         return el;
     }
 
     let pressed = window.use_keyed_state(ElementId::from(key), cx, |_, _| false);
-    let controls = window.window_controls();
-    let can_zoom = controls.maximize && window.is_resizable();
-    let has_menu = controls.window_menu;
     let set = |pressed: &gpui::Entity<bool>, value: bool, cx: &mut App| {
         if *pressed.read(cx) != value {
             pressed.update(cx, |state, _| *state = value);
@@ -155,58 +171,38 @@ fn drag_area(
             window.start_window_move();
         }
     })
-    .on_click(move |e, window, _| {
-        if e.click_count() != 2 {
-            return;
-        }
-        match style {
-            PlatformStyle::Mac => window.titlebar_double_click(),
-            PlatformStyle::Linux if can_zoom => window.zoom_window(),
-            _ => {}
-        }
-    })
-    .when(style == PlatformStyle::Linux && has_menu, |el| {
-        el.on_mouse_down(MouseButton::Right, |e, window, _| {
-            window.show_window_menu(e.position)
+    .when(style == PlatformStyle::Mac, |el| {
+        el.on_click(|e, window, _| {
+            if e.click_count() == 2 {
+                window.titlebar_double_click();
+            }
         })
     })
 }
 
-/// Minimise, maximise or restore, and close: 46 × 40, flush right. The system
-/// reacts to the marked areas, so snapping and the snap menu work, and a close
-/// reaches the handler installed by `install_close_handler`.
-fn windows_buttons(window: &Window, t: &Theme) -> Div {
-    let maximize = if window.is_maximized() {
-        (IconName::WinRestore, "equil-win-restore")
-    } else {
-        (IconName::WinMaximize, "equil-win-maximize")
-    };
-    div()
-        .flex()
-        .flex_row()
-        .flex_none()
-        .h(dims::WIN_BUTTON_H)
-        .child(caption_button(
-            "equil-win-minimize",
-            IconName::WinMinimize,
-            WindowControlArea::Min,
-            false,
-            t,
-        ))
-        .child(caption_button(
-            maximize.1,
-            maximize.0,
-            WindowControlArea::Max,
-            false,
-            t,
-        ))
-        .child(caption_button(
-            "equil-win-close",
-            IconName::WinClose,
-            WindowControlArea::Close,
-            true,
-            t,
-        ))
+/// Minimise and close: 46 × 40, flush right. The system reacts to the marked
+/// areas, and a close reaches the handler installed by `install_close_handler`.
+fn windows_buttons(t: &Theme) -> Div {
+    let mut row = div().flex().flex_row().flex_none().h(dims::WIN_BUTTON_H);
+    for button in window_buttons(PlatformStyle::Windows) {
+        row = row.child(match button {
+            WindowButton::Minimize => caption_button(
+                "equil-win-minimize",
+                IconName::WinMinimize,
+                WindowControlArea::Min,
+                false,
+                t,
+            ),
+            WindowButton::Close => caption_button(
+                "equil-win-close",
+                IconName::WinClose,
+                WindowControlArea::Close,
+                true,
+                t,
+            ),
+        });
+    }
+    row
 }
 
 fn caption_button(
@@ -236,38 +232,38 @@ fn caption_button(
         .child(icon(glyph).size(WIN_GLYPH))
 }
 
-/// GNOME-style: 20 px round buttons, 8 px apart; maximised shows restore.
+/// GNOME-style: 20 px round buttons, 8 px apart.
 fn linux_buttons(on_close: CloseHandler, window: &Window, t: &Theme) -> Div {
     let controls = window.window_controls();
-    let maximized = window.is_maximized();
     let mut row = div()
         .flex()
         .flex_row()
         .flex_none()
         .items_center()
         .gap(LINUX_GAP);
-    if controls.minimize {
-        row = row.child(round_button(
-            "equil-linux-minimize",
-            IconName::WinMinimize,
-            t,
-            |window, _| window.minimize_window(),
-        ));
+    for button in window_buttons(PlatformStyle::Linux) {
+        match button {
+            WindowButton::Minimize if controls.minimize => {
+                row = row.child(round_button(
+                    "equil-linux-minimize",
+                    IconName::WinMinimize,
+                    t,
+                    |window, _| window.minimize_window(),
+                ));
+            }
+            WindowButton::Minimize => {}
+            WindowButton::Close => {
+                let on_close = on_close.clone();
+                row = row.child(round_button(
+                    "equil-linux-close",
+                    IconName::WinClose,
+                    t,
+                    move |window, cx| on_close(window, cx),
+                ));
+            }
+        }
     }
-    if controls.maximize {
-        let (glyph, id) = if maximized {
-            (IconName::WinRestore, "equil-linux-restore")
-        } else {
-            (IconName::WinMaximize, "equil-linux-maximize")
-        };
-        row = row.child(round_button(id, glyph, t, |window, _| window.zoom_window()));
-    }
-    row.child(round_button(
-        "equil-linux-close",
-        IconName::WinClose,
-        t,
-        move |window, cx| on_close(window, cx),
-    ))
+    row
 }
 
 fn round_button(
@@ -297,4 +293,24 @@ fn round_button(
             }
         })
         .child(icon(glyph).size(LINUX_GLYPH))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_and_linux_have_minimise_and_close_only() {
+        for style in [PlatformStyle::Windows, PlatformStyle::Linux] {
+            assert_eq!(
+                window_buttons(style),
+                &[WindowButton::Minimize, WindowButton::Close]
+            );
+        }
+    }
+
+    #[test]
+    fn macos_draws_no_buttons_of_its_own() {
+        assert!(window_buttons(PlatformStyle::Mac).is_empty());
+    }
 }

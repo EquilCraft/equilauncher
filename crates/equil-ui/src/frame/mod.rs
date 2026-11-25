@@ -8,18 +8,14 @@ mod csd;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Pixels, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
+    App, Bounds, Pixels, SharedString, Size, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
 
 use crate::theme::size as dims;
 
 pub use controls::{floating_controls, title_bar, window_controls};
-pub use csd::{resize_edge, resize_edge_tiled, window_frame};
-
-/// The smallest window the layout is made for.
-pub const WINDOW_MIN_W: Pixels = px(860.0);
-pub const WINDOW_MIN_H: Pixels = px(540.0);
+pub use csd::window_frame;
 
 /// Where the system's traffic lights sit in the bar, and where the left slot
 /// of the bar starts after them (the buttons end at x = 66, then 16 px).
@@ -57,11 +53,26 @@ pub const fn left_inset() -> Pixels {
     }
 }
 
-/// The main window: 960×600 centred, at least 860×540, with client-side
-/// decorations and a transparent title bar.
+/// The window's size: the 960×600 content, and on Linux the client-side
+/// shadow and outline around it.
+pub fn window_size(style: PlatformStyle) -> Size<Pixels> {
+    let edge = if style == PlatformStyle::Linux {
+        csd::FRAME_EDGE * 2.0
+    } else {
+        px(0.0)
+    };
+    size(dims::WINDOW_W + edge, dims::WINDOW_H + edge)
+}
+
+/// The main window: one fixed size, centred, with client-side decorations and a
+/// transparent title bar. It cannot be resized or maximised. Linux ignores
+/// `is_resizable` (the pinned GPUI sets only the minimum there), so the
+/// minimum is the size, there are no resize edges, and a window manager that
+/// still gives more room gets the content at the top left.
 pub fn window_options(title: SharedString, app_id: String, cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(dims::WINDOW_W, dims::WINDOW_H), cx);
-    options_for(bounds, title, app_id, platform_style())
+    let style = platform_style();
+    let bounds = Bounds::centered(None, window_size(style), cx);
+    options_for(bounds, title, app_id, style)
 }
 
 fn options_for(
@@ -78,7 +89,8 @@ fn options_for(
             traffic_light_position: (style == PlatformStyle::Mac)
                 .then(|| point(px(MAC_TRAFFIC_LIGHTS.0), px(MAC_TRAFFIC_LIGHTS.1))),
         }),
-        window_min_size: Some(size(WINDOW_MIN_W, WINDOW_MIN_H)),
+        window_min_size: Some(window_size(style)),
+        is_resizable: false,
         window_decorations: Some(WindowDecorations::Client),
         // Rounded corners and the shadow need a see-through window; Windows and
         // macOS shape their own.
@@ -135,13 +147,26 @@ mod tests {
         ] {
             let o = options(style);
             assert_eq!(o.window_decorations, Some(WindowDecorations::Client));
-            assert_eq!(o.window_min_size, Some(size(px(860.0), px(540.0))));
+            assert!(!o.is_resizable);
+            assert_eq!(o.window_min_size, Some(window_size(style)));
             assert_eq!(o.window_bounds, Some(WindowBounds::Windowed(bounds())));
             assert_eq!(o.app_id.as_deref(), Some("app.id"));
             let bar = o.titlebar.expect("titlebar options");
             assert!(bar.appears_transparent);
             assert_eq!(bar.title.as_deref(), Some("Launcher"));
         }
+    }
+
+    #[test]
+    fn the_content_is_960_by_600_and_linux_adds_its_frame() {
+        let min = |style| options(style).window_min_size;
+        assert_eq!(
+            min(PlatformStyle::Windows),
+            Some(size(px(960.0), px(600.0)))
+        );
+        assert_eq!(min(PlatformStyle::Mac), Some(size(px(960.0), px(600.0))));
+        // 10 px of shadow and 1 px of outline on each side.
+        assert_eq!(min(PlatformStyle::Linux), Some(size(px(982.0), px(622.0))));
     }
 
     #[test]

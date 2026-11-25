@@ -232,6 +232,9 @@ logo with a backlight PNG.
   and `default_language` (built-in `en`) applies only when `language` is
   not set; the demo binary uses English. No OS-locale detection and no
   language setting for the player.
+- Window: one fixed size, the M5 frame of 960×600 (min = max, so tiling
+  window managers float it), with minimise and close only; no adaptive
+  layout, a project that wants another layout writes its own front end.
 - Tray: one icon. By default the launcher hides to the tray while a game
   runs and when its window is closed; in tray mode it keeps no window and
   stays near idle; a setting disables hiding. «Открыть лаунчер» always shows
@@ -286,6 +289,8 @@ logo with a backlight PNG.
 **Depends on:** M2, M6
 
 - Prestarter: small UI (toolkit chosen in the M7 plan), compiled-in config.
+- The prestarter window has one fixed size, 380×236 as in M5: min = max, not
+  resizable, no maximise.
 - First run: download the launcher into the data directory with a progress
   bar, then start it.
 - Normal run: start the launcher immediately, check in the background
@@ -407,7 +412,9 @@ behaviour.
   - selectable text: our own element on `StyledText::with_highlights` and
     `TextLayout::index_for_position`, one selection in the whole app;
   - still open: the mod list's manifest uses the storage's `ETag` when it
-    sends one, with no spec requirement, until the author's final answer.
+    sends one, with no spec requirement, until the author's final answer;
+  - still open: Linux min = max window size: the pinned GPUI sets only the
+    minimum on X11 and Wayland.
 - **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
   launcher signalling over M6's one-process channel.
 - **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
