@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::Host;
-use super::rules::{card_can_cancel, shows_start_over};
+use super::rules::{card_can_cancel, card_locks, shows_start_over};
 use crate::app::{LauncherModel, LoginReason, Overlay, Route};
 use crate::components::{Button, ButtonKind, NoteKind, card, note, spinner};
 use crate::i18n::{t, t_args};
@@ -47,6 +47,8 @@ struct Snapshot {
     step: Option<Step>,
     fields: Vec<(SharedString, Entity<TextInput>)>,
     busy: bool,
+    /// The flow cannot go on: Continue is disabled.
+    ended: bool,
     message: Option<SharedString>,
     start_over: bool,
     /// The card can go back to the main screen: an account is in use.
@@ -134,7 +136,16 @@ fn snapshot(
         .iter()
         .map(|field| (field.label.clone(), field.input.clone()))
         .collect();
-    if let Some((_, input)) = focus.and_then(|index| fields.get(index)) {
+    if model.read(cx).login.ended {
+        // An ended flow takes no more answers: a field must not keep the
+        // keyboard.
+        let focused = fields
+            .iter()
+            .any(|(_, input)| input.read(cx).focus_handle(cx).is_focused(window));
+        if focused {
+            window.blur(cx);
+        }
+    } else if let Some((_, input)) = focus.and_then(|index| fields.get(index)) {
         let handle = input.read(cx).focus_handle(cx);
         handle.focus(window, cx);
     }
@@ -153,6 +164,7 @@ fn snapshot(
         step: state.step.clone(),
         fields,
         busy: state.busy,
+        ended: state.ended,
         message: state.message.clone(),
         start_over: shows_start_over(state.step_number, state.ended),
         can_cancel: card_can_cancel(model_ref.current.is_some()),
@@ -302,6 +314,7 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
                 ButtonKind::Primary,
             )
             .loading(snap.busy)
+            .disabled(card_locks(snap.busy, snap.ended).main_disabled)
             .on_click(move |_, _, cx| {
                 model.update(cx, |model, cx| model.login_submit(cx));
             })
@@ -314,6 +327,7 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
                 ButtonKind::Secondary,
             )
             .icon(IconName::ExternalLink)
+            .disabled(card_locks(snap.busy, snap.ended).main_disabled)
             .on_click(move |_, _, cx| model.update(cx, |model, _| model.login_reopen()))
         }
     };

@@ -117,7 +117,8 @@ impl LauncherModel {
                 self.play.exit_errors.remove(&key);
                 self.play.cancelling.remove(&key);
             }
-            // The status already says that this account plays it.
+            // A click that arrives while a cancel is still returning is dropped:
+            // the old game is not over yet, and `cancelling` stays set.
             Err(GamesError::AlreadyStarted) => {}
         }
         cx.notify();

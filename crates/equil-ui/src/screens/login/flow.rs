@@ -11,7 +11,7 @@ use gpui::{AppContext as _, Context, SharedString};
 use gpui_tokio::{JoinError, Tokio};
 
 use super::rules::{
-    Failure, card_after_use_failure, clears_after_refusal, field_values, focus_target,
+    Failure, card_after_use_failure, card_locks, clears_after_refusal, field_values, focus_target,
     is_still_waiting, poll_interval,
 };
 use super::{FieldInput, Host, LoginState};
@@ -136,6 +136,12 @@ impl LauncherModel {
         if let Some(url) = url {
             open_in_browser(url);
         }
+    }
+
+    /// Locks the inputs as the card's state says: busy or ended.
+    fn sync_input_locks(&self, cx: &mut Context<Self>) {
+        let locks = card_locks(self.login.busy, self.login.ended);
+        self.lock_inputs(locks.inputs_locked, cx);
     }
 
     fn lock_inputs(&self, locked: bool, cx: &mut Context<Self>) {
@@ -298,6 +304,7 @@ impl LauncherModel {
         };
         self.login.busy = card.busy;
         self.login.ended = card.ended;
+        self.sync_input_locks(cx);
         self.login.message = Some(failure_text(&Failure::of(error), cx));
         cx.notify();
     }
@@ -320,7 +327,6 @@ impl LauncherModel {
             }
             Kind::Submit => {
                 self.login.busy = false;
-                self.lock_inputs(false, cx);
                 if failure.clears_secrets() {
                     for field in &self.login.inputs {
                         if clears_after_refusal(field.kind) {
@@ -329,15 +335,18 @@ impl LauncherModel {
                     }
                 }
                 let kinds: Vec<_> = self.login.inputs.iter().map(|f| f.kind).collect();
-                self.login.focus =
-                    (!kinds.is_empty()).then(|| focus_target(&kinds, failure.clears_secrets()));
                 self.login.ended = failure.ends_flow(false);
+                // An ended flow takes no more answers, so nothing is focused.
+                self.login.focus = (!kinds.is_empty() && !self.login.ended)
+                    .then(|| focus_target(&kinds, failure.clears_secrets()));
+                self.sync_input_locks(cx);
                 self.login.message = Some(text);
             }
             Kind::Poll => {
                 if failure.ends_flow(true) {
                     self.login.poll_task = None;
                     self.login.ended = true;
+                    self.sync_input_locks(cx);
                 }
                 self.login.message = Some(text);
             }

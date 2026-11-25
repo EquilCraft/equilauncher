@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::components::ClickHandler;
 use crate::components::spinner::spinner;
-use crate::icon::{IconName, icon};
+use crate::icon::{IconName, icon, icon_hover};
 use crate::theme::{Theme, TypeStyle, size, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,16 +158,27 @@ impl RenderOnce for Button {
         } else {
             size::ICON
         };
+        // The icon is an svg and keeps its own colour, so it follows the hover
+        // through the button's group.
+        let group = SharedString::from(format!("button-{}", self.id));
+        let hoverable = !self.disabled && !self.loading;
         let leading = if self.loading {
             Some(spinner(icon_size, colors.text).into_any_element())
         } else {
-            self.icon
-                .map(|name| icon(name, colors.text).size(icon_size).into_any_element())
+            self.icon.map(|name| {
+                let svg = if hoverable {
+                    icon_hover(name, colors.text, colors.hover_text, group.clone())
+                } else {
+                    icon(name, colors.text)
+                };
+                svg.size(icon_size).into_any_element()
+            })
         };
         let icon_only = self.label.is_empty();
 
         let mut el = div()
             .id(self.id)
+            .group(group)
             .flex()
             .flex_row()
             .flex_none()

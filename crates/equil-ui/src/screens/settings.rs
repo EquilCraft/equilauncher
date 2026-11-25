@@ -17,7 +17,7 @@ use gpui::{
 use crate::app::LauncherModel;
 use crate::components::{Button, ButtonKind, switch};
 use crate::i18n::{Arg, Lang, Localizer, t, t_args};
-use crate::icon::{IconName, icon};
+use crate::icon::{IconName, icon_hover};
 use crate::text::selection::{SelectionArea, selectable};
 use crate::theme::{TypeStyle, size, theme};
 pub use data_move::{Failure, MoveFlow, Picked, failure_of, picked};
@@ -253,6 +253,7 @@ pub fn render(model: &Entity<LauncherModel>, _window: &mut Window, cx: &mut App)
         let model = model.clone();
         div()
             .id("settings-close")
+            .group("settings-close")
             .flex()
             .items_center()
             .justify_center()
@@ -260,11 +261,11 @@ pub fn render(model: &Entity<LauncherModel>, _window: &mut Window, cx: &mut App)
             .rounded(size::RADIUS_SM)
             .text_color(t_.muted)
             .cursor_pointer()
-            .hover(|style| style.bg(t_.raised).text_color(t_.text))
+            .hover(|style| style.bg(t_.raised))
             .on_click(move |_, _, cx| {
                 model.update(cx, |model, cx| model.set_overlay(None, cx));
             })
-            .child(icon(IconName::X, t_.muted).size(size::ICON_LG))
+            .child(icon_hover(IconName::X, t_.muted, t_.text, "settings-close").size(size::ICON_LG))
     };
     let header = div()
         .flex()

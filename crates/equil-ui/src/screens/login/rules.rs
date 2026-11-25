@@ -55,6 +55,25 @@ pub fn shows_start_over(step_number: usize, ended: bool) -> bool {
     step_number >= 2 || ended
 }
 
+/// What the card lets the player touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardLocks {
+    /// The inputs take no focus and no edits.
+    pub inputs_locked: bool,
+    /// The main button (Continue) ignores clicks.
+    pub main_disabled: bool,
+}
+
+/// The locks of a card: a call in flight locks the inputs (the button spins
+/// by itself), and a flow that has ended locks both, leaving only "Начать
+/// заново" and "Назад".
+pub fn card_locks(busy: bool, ended: bool) -> CardLocks {
+    CardLocks {
+        inputs_locked: busy || ended,
+        main_disabled: ended,
+    }
+}
+
 /// Whether the login card on the login route has a way back to the main
 /// screen: only when an account is in use to go back to.
 pub fn card_can_cancel(has_current_account: bool) -> bool {
@@ -209,6 +228,21 @@ mod tests {
         assert!(shows_start_over(2, false));
         assert!(shows_start_over(3, false));
         // A flow that cannot go on offers it at once.
+        assert!(shows_start_over(1, true));
+    }
+
+    #[test]
+    fn an_ended_card_disables_continue_and_the_inputs() {
+        let ended = card_locks(false, true);
+        assert!(ended.inputs_locked);
+        assert!(ended.main_disabled);
+        let busy = card_locks(true, false);
+        assert!(busy.inputs_locked);
+        assert!(!busy.main_disabled);
+        let idle = card_locks(false, false);
+        assert!(!idle.inputs_locked);
+        assert!(!idle.main_disabled);
+        // The way out stays open.
         assert!(shows_start_over(1, true));
     }
 

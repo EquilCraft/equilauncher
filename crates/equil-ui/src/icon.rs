@@ -1,6 +1,6 @@
 //! Lucide icons (stroke 2) and the window-button glyphs, compiled in.
 
-use gpui::{Hsla, Styled, Svg, svg};
+use gpui::{Hsla, InteractiveElement as _, SharedString, Styled, Svg, svg};
 
 use crate::theme::size;
 
@@ -74,6 +74,13 @@ pub fn icon(name: IconName, color: Hsla) -> Svg {
         .size(size::ICON)
         .flex_none()
         .text_color(color)
+}
+
+/// An icon that takes `hover` while the mouse is over the parent marked with
+/// `.group(group)`: an svg keeps its own colour, so the parent's hover text
+/// colour does not reach it.
+pub fn icon_hover(name: IconName, color: Hsla, hover: Hsla, group: impl Into<SharedString>) -> Svg {
+    icon(name, color).group_hover(group, move |style| style.text_color(hover))
 }
 
 #[cfg(test)]

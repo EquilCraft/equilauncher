@@ -93,7 +93,9 @@ pub fn percent(done: u64, total: u64) -> u8 {
 /// check, then the other players.
 ///
 /// `cancelling`: the player cancelled the current account's game and it has
-/// not ended yet, so the zone is already back to Play.
+/// not ended yet, so the zone is already back to Play. It counts only while
+/// the core can still cancel the game's phase; once the game is Starting or
+/// Running the cancel was lost and the zone shows the real state.
 pub fn play_view(
     update_ready: bool,
     current: Option<Uuid>,
@@ -103,7 +105,7 @@ pub fn play_view(
     let own = games
         .iter()
         .find(|game| Some(game.key.account) == current && game.end.is_none())
-        .filter(|_| !cancelling);
+        .filter(|game| !(cancelling && cancellable(game.phase)));
     if let Some(game) = own {
         return own_game_view(game);
     }
@@ -128,6 +130,17 @@ pub fn play_view(
         button: PlayButton::Ready,
         side: Side::None,
     }
+}
+
+/// The phases in which `Games::cancel` stops the game.
+fn cancellable(phase: PlayPhase) -> bool {
+    matches!(
+        phase,
+        PlayPhase::Preparing
+            | PlayPhase::WaitingForLock
+            | PlayPhase::Checking
+            | PlayPhase::Downloading
+    )
 }
 
 fn player(game: &GameView) -> Player {
@@ -157,7 +170,7 @@ fn own_game_view(game: &GameView) -> PlayView {
             },
             side: Side::Cancel,
         },
-        // Neither the lock wait nor the start can be cancelled.
+        // The zone offers no Cancel here, though the core would honour one.
         PlayPhase::WaitingForLock => PlayView {
             status: Status::WaitingForLock,
             button: PlayButton::Busy(Busy::Waiting),
@@ -232,6 +245,28 @@ mod tests {
         let v = play_view(true, Some(STEVE), &refs, true);
         assert_eq!(v.button, PlayButton::Ready);
         assert!(matches!(v.status, Status::Others(_)));
+    }
+
+    #[test]
+    fn a_lost_cancel_shows_the_real_state() {
+        for (phase, button, side) in [
+            (PlayPhase::Running, PlayButton::Running, Side::Close),
+            (
+                PlayPhase::Starting,
+                PlayButton::Busy(Busy::Starting),
+                Side::None,
+            ),
+        ] {
+            let games = [game(STEVE, "Steve", phase)];
+            let refs: Vec<&GameView> = games.iter().collect();
+            let v = play_view(true, Some(STEVE), &refs, true);
+            assert_eq!(v.button, button);
+            assert_eq!(v.side, side);
+        }
+        let games = [game(STEVE, "Steve", PlayPhase::Running)];
+        let refs: Vec<&GameView> = games.iter().collect();
+        let v = play_view(true, Some(STEVE), &refs, true);
+        assert!(matches!(v.status, Status::AlreadyPlays(_)));
     }
 
     #[test]

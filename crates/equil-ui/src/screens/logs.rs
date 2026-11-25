@@ -24,7 +24,7 @@ use crate::components::{Button, ButtonKind, HeadSource, head};
 use crate::console::line_text;
 use crate::frame::title_bar;
 use crate::i18n::t;
-use crate::icon::{IconName, icon};
+use crate::icon::{IconName, icon_hover};
 use crate::text::selection::{SelectionArea, selectable};
 use crate::theme::{Theme, TypeStyle, size, theme};
 
@@ -666,8 +666,10 @@ fn tab_element(
 
     let close = ended.then(|| {
         let (model, key) = (model.clone(), tab.key.clone());
+        let group = SharedString::from(format!("logs-tab-close-{index}"));
         div()
             .id(("logs-tab-close", index))
+            .group(group.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -676,11 +678,11 @@ fn tab_element(
             .rounded(px(5.0))
             .text_color(t_.muted)
             .cursor_pointer()
-            .hover(|s| s.bg(t_.raised).text_color(t_.text))
+            .hover(|s| s.bg(t_.raised))
             .on_click(move |_, _, cx| {
                 model.update(cx, |model, cx| model.close_log_tab(&key, cx));
             })
-            .child(icon(IconName::X, t_.muted).size(size::ICON_SM))
+            .child(icon_hover(IconName::X, t_.muted, t_.text, group).size(size::ICON_SM))
     });
 
     div()

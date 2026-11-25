@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::{CloseHandler, PlatformStyle, left_inset, platform_style};
-use crate::icon::{IconName, icon};
+use crate::icon::{IconName, icon, icon_hover};
 use crate::theme::{Theme, size as dims, theme};
 
 /// The right padding of a bar with the Linux or macOS controls: it lines up
@@ -219,6 +219,7 @@ fn caption_button(
     };
     div()
         .id(id)
+        .group(id)
         .flex()
         .items_center()
         .justify_center()
@@ -227,9 +228,9 @@ fn caption_button(
         .w(dims::WIN_BUTTON_W)
         .h(dims::WIN_BUTTON_H)
         .text_color(t.muted)
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .hover(move |s| s.bg(hover_bg))
         .window_control_area(area)
-        .child(icon(glyph, t.muted).size(WIN_GLYPH))
+        .child(icon_hover(glyph, t.muted, hover_fg, id).size(WIN_GLYPH))
 }
 
 /// GNOME-style: 20 px round buttons, 8 px apart.
