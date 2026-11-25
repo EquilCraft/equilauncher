@@ -18,10 +18,10 @@ Ordered steps from an empty repository to the first complete release.
 | Design | done (2026-11-17) |
 | M0 Workspace foundation | implemented, CI pending |
 | M1 Formats and spec draft | implemented; test servers planned; CI pending |
-| M2 Publisher: `publish` and `keygen` | implemented, CI pending |
+| M2 Publisher: `publish` and `keygen` | implemented; test profiles under `test/` planned; CI pending |
 | M3 Demo backend: `serve --memory` | implemented; test servers planned; CI pending |
 | M4 Launcher core (headless) | implemented; Play cancel and the fresh profile list planned; CI and real-client run pending |
-| M5 GUI design (with the author) | next |
+| M5 GUI design (with the author) | mockups drafted, author review pending |
 | M6 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
@@ -66,16 +66,19 @@ workspace are green in CI on all three OSes.
   placeholders, natives dir, working dir, per-OS/arch sections,
   optional Minecraft version (data only: the publisher takes the asset
   index from Mojang's version JSON, the launcher shows it as the server's
-  version), `strict` list, `linked` list (default `["config"]`, may be
-  empty, `*` = whole directory), optional mod groups, optional auth JVM
-  argument.
+  version), optional `test` flag (a test server), `strict` list, `linked`
+  list (default `["config"]`, may be empty, `*` = whole directory),
+  optional mod groups, optional auth JVM argument.
 - **Manifest:** files (path, BLAKE3, size, category, OS/arch filter, optional
   group), launch description, Minecraft version, asset index reference,
   detached Ed25519 signature. Decide rollback protection (e.g. sequence
   number).
 - **Release manifest:** project build id; launcher and prestarter artifacts
   per OS/arch, including the Linux AppImage variant of the launcher.
-- **Storage layout:** content-addressed objects, stable manifest paths.
+- **Storage layout:** content-addressed objects, stable manifest paths. The
+  refs of test profiles live under the `test/` prefix; the storage serves
+  `test/` only to requests with the access token of a player with the right
+  (one storage rule for all test servers). Objects stay public.
 - Streaming BLAKE3, Ed25519 sign/verify against a key list, placeholder
   substitution.
 - **Spec draft (English), OpenAPI 3.1:** meta (spec version, required
@@ -84,8 +87,8 @@ workspace are green in CI on all three OSes.
   steps `form` / `external`; refresh; logout; account (username,
   UUID, skin URL); profiles (with an optional version line that the backend
   copies from the profile manifest, and a `test` flag: the backend lists a
-  test server only to players with the right, its ref is not public, and its
-  `manifest_url` may expire); game sessions create / extend / revoke;
+  test server only to players with the right, and refuses to start it for
+  others with `403`); game sessions create / extend / revoke;
   one error format; spec-version handshake; optional Yggdrasil section
   marked "needed for authlib-injector or a patched authlib".
 
@@ -106,6 +109,9 @@ lints clean.
   S3-compatible.
 - Build and sign manifests; upload manifests last (atomic switch); optional
   webhook after success.
+- Test profiles: the ref goes to `test/profiles/<id>/current.json`. A
+  profile that turns test or public gets its ref moved, and its sequence
+  keeps growing.
 - `keygen` for Ed25519 key pairs.
 
 **Done when:** a fixture client publishes into a temp storage; a second run
@@ -120,10 +126,10 @@ object or manifest is rejected.
   a test switch to require an extra login step, so the step UI can be
   exercised.
 - Profiles and storage served from a local directory produced by `publish`.
-- Test servers: `--test-profile <id>` and `--tester <username>`. Only a
-  tester gets a test profile in `/profiles` (with `test: true`) and can start
-  it; its ref is served only with the short-lived key that its
-  `manifest_url` carries.
+- Test servers: the profiles published under `test/`, and
+  `--tester <username>`. Only a tester gets them in `/profiles` (with
+  `test: true`), may start them (others get `403`) and may read `test/` in
+  storage with his access token.
 - Game sessions with TTL, extend and revoke.
 - Optional Yggdrasil section, so a local Minecraft server with
   authlib-injector accepts clients.
@@ -155,12 +161,13 @@ integration tests.
    deleted); assets shared per index with `virtual` / `map_to_resources`;
    retries and resume; the contact lines of the last verified manifest kept
    in the data directory for errors before the backend answers. Play takes
-   `manifest_url` from a fresh `GET /profiles`, so it may expire and a
-   profile that left the list cannot be started. Play reports its phase
-   (preparing, waiting for the sync lock, checking, downloading, starting,
-   running) and can be cancelled until the game starts: a cancel releases
-   the locks, starts no game session and keeps partial downloads, which the
-   next Play resumes.
+   `manifest_url` and `test` from a fresh `GET /profiles`, so a profile that
+   left the list cannot be started; for a test profile it sends the access
+   token with its ref request and with no other storage request. Play
+   reports its phase (preparing, waiting for the sync lock, checking,
+   downloading, starting, running) and can be cancelled until the game
+   starts: a cancel releases the locks, starts no game session and keeps
+   partial downloads, which the next Play resumes.
 4. **Verification state and watchers** — verify on Play for the selected
    profile only; "verified" state tied to the optional-mod selection; OS
    change notifications on strict paths and Java; skip re-hashing when
@@ -193,9 +200,12 @@ and a current Fabric or NeoForge) start through a dev harness.
   console, data directory, RAM slider, tray), error display with copying,
   prestarter update window, tray menu.
 - Decided by the author: the project sets the UI language in
-  `launcher.toml`; one RAM value for all servers; Cancel during preparation,
-  checking and download; «Скопировать» next to error details and in the
-  logs; selectable text in every text view.
+  `launcher.toml` (`language`, else `default_language`); one RAM value for
+  all servers; Cancel during preparation, checking and download;
+  «Скопировать» next to error details copies the whole log text, since one
+  error cannot be singled out of it, and the logs view copies its console;
+  selectable text in every text view; the test servers tab only when the
+  player has access to at least one test server.
 
 **Done when:** the author approves the GUI design.
 
@@ -204,8 +214,9 @@ and a current Fabric or NeoForge) start through a dev harness.
 **Depends on:** M5
 
 - GPUI pinned exactly. Screens as designed in M5. UI in Russian and
-  English: the project picks one with `language` in `launcher.toml` (M8);
-  no OS-locale detection and no language setting for the player.
+  English: the project picks one with `language` in `launcher.toml` (M8),
+  and `default_language` applies when `language` is not set; no OS-locale
+  detection and no language setting for the player.
 - Tray: one icon. By default the launcher hides to the tray while a game
   runs and when its window is closed; in tray mode it keeps no window and
   stays near idle; a setting disables hiding. «Открыть лаунчер» always shows
@@ -226,16 +237,18 @@ and a current Fabric or NeoForge) start through a dev harness.
 - Server list: each server's name and its Minecraft version (`version` of
   `/profiles`, copied from the profile manifest), shown verbatim. Servers
   with `test: true` are listed only on a separate tab «Тестовые серверы»,
-  which exists only while the backend lists at least one; the launcher
-  decides no rights itself. Every manifest fetch (mod groups, Play) takes
-  `manifest_url` from a fresh `GET /profiles`.
+  which exists only when the player has access to at least one test server
+  (the backend lists only those); the launcher decides no rights itself.
+  Every manifest fetch (mod groups, Play) takes `manifest_url` from a fresh
+  `GET /profiles`.
 - Play: «Отмена» while Play prepares, waits for the sync lock, checks or
   downloads files (the M4 phases); the next Play resumes partial downloads.
   Once the game starts there is nothing to cancel.
 - Text: all text the launcher shows (messages, errors and their details,
   logs) can be selected with the mouse, copied with Ctrl+C and selected whole
   with Ctrl+A (Cmd on macOS). Error dialogs have «Скопировать» next to
-  «Подробности»; the logs view copies the selected console.
+  «Подробности», which copies the whole log text: a single error cannot be
+  singled out of it. The logs view copies the selected console.
 - Account skin with disk cache; backend errors shown verbatim; admin
   contacts in errors come from the manifest for Play errors and from the
   lines kept by M4 for start errors (none before the first verified
@@ -289,7 +302,8 @@ Linux (plain binary and AppImage), macOS and FreeBSD.
   example plugin.
 - Launcher template repository: `launcher.toml` (backend URL,
   `project_name`, public keys, `max_accounts`, `parallel_downloads`,
-  `ram_cap_gb`, `ram_reserve_gb`, tray default, `language`); `build.rs`
+  `ram_cap_gb`, `ram_reserve_gb`, tray default, `language`,
+  `default_language`); `build.rs`
   embedding and build id; GitHub and Gitea Actions building every target
   (Windows, macOS, Linux x86_64/aarch64, FreeBSD): the launcher as plain
   binaries plus a Linux AppImage, the prestarter as `.exe`, `.app`, Linux
@@ -324,8 +338,8 @@ templates to its own working, branded launcher against `serve --memory`.
 **Depends on:** M8 (the spec part may start after M3)
 
 - Spec (OpenAPI and formats) in English and Russian.
-- Guides: implementing a backend (including test servers and private
-  refs); client repository and publishing
+- Guides: implementing a backend (including test servers and the storage
+  rule for `test/`); client repository and publishing
   (including storage and CDN caching guidance for manifests); launcher
   template and branding; writing plugins.
 - README.
@@ -365,8 +379,10 @@ behaviour.
     signalling);
   - a selectable text element: the pinned GPUI selects text only in Zed's
     editor, and `TextLayout::index_for_position` is the building block;
-  - the UI language when `launcher.toml` sets none, and the demo binary's
-    language (proposed: English).
+  - the built-in `default_language` and the demo binary's language, which
+    has no `launcher.toml` (proposed: English);
+  - which log «Скопировать» copies for an error outside a game, where there
+    is no game console (proposed: the launcher's own log of this run).
 - **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
   launcher signalling.
 - **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
