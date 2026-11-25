@@ -157,29 +157,6 @@ impl Instance {
         })
     }
 
-    /// Takes the play lock of `account` on `id`. A real second Play holds it
-    /// for the whole game, but a game that another Play just spawned may
-    /// still carry a stray copy of the open file description between spawn
-    /// and exec, for a few milliseconds. So a refusal is retried briefly
-    /// before it counts as `AlreadyPlaying`. Lock errors return at once.
-    async fn lock_play(
-        &self,
-        id: &ProfileId,
-        account: uuid::Uuid,
-    ) -> Result<FileLock, InstanceError> {
-        const ATTEMPTS: u32 = 10;
-        const PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
-        for attempt in 0..ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(PAUSE).await;
-            }
-            if let Some(lock) = try_lock_play(&self.layout, id, account)? {
-                return Ok(lock);
-            }
-        }
-        Err(InstanceError::AlreadyPlaying)
-    }
-
     /// Syncs the profile and runs its game for `account`; returns when the
     /// game has ended. An instance runs any number of games at once, but
     /// never one profile twice for the same account, here or in another
@@ -192,7 +169,9 @@ impl Instance {
     ) -> Result<PlayOutcome, InstanceError> {
         let id = ProfileId::new(&req.profile.id)?;
         // Held until this function returns, after the alt copy is removed.
-        let _playing = self.lock_play(&id, account.info().uuid).await?;
+        let _playing = try_lock_play(&self.layout, &id, account.info().uuid)
+            .await?
+            .ok_or(InstanceError::AlreadyPlaying)?;
 
         let meta = self.api.meta().await?;
         let dl = Downloader::new(meta.storage, self.config.parallel_downloads)?;
@@ -224,7 +203,7 @@ impl Instance {
         // profile already runs and this account gets an alt copy. The run
         // lock comes before any sync: a running game's files are never
         // touched.
-        let run_lock = try_lock_run(&self.layout, &id)?;
+        let run_lock = try_lock_run(&self.layout, &id).await?;
         let job = Job {
             dl: &dl,
             id: &id,

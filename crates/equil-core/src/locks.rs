@@ -6,6 +6,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use equil_format::paths::{ProfileId, RelPath};
 use uuid::Uuid;
@@ -86,27 +87,54 @@ pub(crate) fn try_lock_path(path: &Path) -> Result<Option<FileLock>, LockError> 
     }
 }
 
-/// Takes the run lock of a profile (`<id>.run.lock`) if nobody holds it.
-/// Held for as long as the game of that profile runs.
-pub fn try_lock_run(layout: &Layout, profile: &ProfileId) -> Result<Option<FileLock>, LockError> {
-    try_lock_path(&layout.locks().join(format!("{profile}.run.lock")))
+const TRY_ATTEMPTS: u32 = 10;
+const TRY_PAUSE: Duration = Duration::from_millis(10);
+
+/// [`try_lock_path`], retried briefly. A real holder keeps the lock for the
+/// whole game, but a game that another Play just spawned may still carry a
+/// stray copy of the open file description between spawn and exec, for a few
+/// milliseconds. So a refusal is retried (up to [`TRY_ATTEMPTS`] tries,
+/// [`TRY_PAUSE`] apart, about 90 ms) before it counts: `None` after the last
+/// try means someone really holds the lock. Lock errors return at once.
+async fn try_lock_path_retry(path: &Path) -> Result<Option<FileLock>, LockError> {
+    for attempt in 0..TRY_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(TRY_PAUSE).await;
+        }
+        if let Some(lock) = try_lock_path(path)? {
+            return Ok(Some(lock));
+        }
+    }
+    Ok(None)
+}
+
+/// Takes the run lock of a profile (`<id>.run.lock`) if nobody holds it. A
+/// refusal is retried briefly (about 90 ms) before it counts. Held for as
+/// long as the game of that profile runs.
+pub async fn try_lock_run(
+    layout: &Layout,
+    profile: &ProfileId,
+) -> Result<Option<FileLock>, LockError> {
+    try_lock_path_retry(&layout.locks().join(format!("{profile}.run.lock"))).await
 }
 
 /// Takes the play lock of `account` on a profile
-/// (`play/<id>/<uuid>.lock`) if nobody holds it. Held for as long as that
-/// account plays the profile, in any launcher process.
-pub fn try_lock_play(
+/// (`play/<id>/<uuid>.lock`) if nobody holds it. A refusal is retried briefly
+/// (about 90 ms) before it counts. Held for as long as that account plays the
+/// profile, in any launcher process.
+pub async fn try_lock_play(
     layout: &Layout,
     profile: &ProfileId,
     account: Uuid,
 ) -> Result<Option<FileLock>, LockError> {
-    try_lock_path(
+    try_lock_path_retry(
         &layout
             .locks()
             .join("play")
             .join(profile.as_str())
             .join(format!("{account}.lock")),
     )
+    .await
 }
 
 /// Waits for the exclusive lock `<name>.lock`, for resources shared by all
@@ -142,7 +170,11 @@ pub async fn lock_runtime_shared(layout: &Layout, dir: &RelPath) -> Result<FileL
 }
 
 /// Takes the exclusive lock on the Java runtime `dir` if no game and no other
-/// sync holds it. Take it only while holding `lock_named(layout, "java")`.
-pub fn try_lock_runtime(layout: &Layout, dir: &RelPath) -> Result<Option<FileLock>, LockError> {
-    try_lock_path(&runtime_lock_path(layout, dir))
+/// sync holds it. A refusal is retried briefly (about 90 ms) before it
+/// counts. Take it only while holding `lock_named(layout, "java")`.
+pub async fn try_lock_runtime(
+    layout: &Layout,
+    dir: &RelPath,
+) -> Result<Option<FileLock>, LockError> {
+    try_lock_path_retry(&runtime_lock_path(layout, dir)).await
 }

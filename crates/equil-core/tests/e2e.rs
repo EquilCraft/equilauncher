@@ -26,7 +26,9 @@ use equil_core::download::Progress;
 use equil_core::game::{GameOutputLine, OutputStream};
 use equil_core::game_log::GameLog;
 use equil_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
+use equil_core::locks::try_lock_play;
 use equil_core::sync::{ModSelection, SyncError, SyncReport};
+use equil_format::paths::ProfileId;
 use equil_format::platform::Platform;
 use equil_format::sign::SecretKey;
 use equil_publisher::publish::{MojangUrls, PublishOptions, publish};
@@ -492,6 +494,33 @@ async fn play_runs_the_game_and_ends_the_session() {
     assert_eq!(again.sync.hashed, 0);
     assert_eq!(again.sync.downloaded, 0);
     assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn play_waits_briefly_for_a_play_lock_being_released() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = env.instance();
+
+    let held = try_lock_play(
+        &Layout::new(env.data.path()),
+        &ProfileId::new(&profile.id).unwrap(),
+        steve.info().uuid,
+    )
+    .await
+    .unwrap();
+    assert!(held.is_some());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(held);
+    });
+    let outcome = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    release.join().unwrap();
 }
 
 #[tokio::test]

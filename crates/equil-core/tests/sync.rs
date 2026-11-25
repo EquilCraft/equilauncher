@@ -705,11 +705,19 @@ async fn the_finished_sync_holds_its_runtime_until_dropped() {
     let outcome = env.try_full().await.unwrap();
     assert!(outcome.runtime.is_some());
     assert!(
-        try_lock_runtime(&env.layout, &java17()).unwrap().is_none(),
+        try_lock_runtime(&env.layout, &java17())
+            .await
+            .unwrap()
+            .is_none(),
         "a game on the runtime blocks exclusive locks"
     );
     drop(outcome);
-    assert!(try_lock_runtime(&env.layout, &java17()).unwrap().is_some());
+    assert!(
+        try_lock_runtime(&env.layout, &java17())
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -728,5 +736,10 @@ async fn a_profile_without_java_holds_no_runtime() {
         .await
         .unwrap();
     assert!(outcome.runtime.is_none());
-    assert!(try_lock_runtime(&env.layout, &java17()).unwrap().is_some());
+    assert!(
+        try_lock_runtime(&env.layout, &java17())
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

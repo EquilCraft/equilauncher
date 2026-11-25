@@ -8,10 +8,13 @@ use std::time::Duration;
 use equil_core::data_dir::{
     DataDirError, InstanceLock, Layout, default_root_for, move_data, resolve,
 };
-use equil_core::locks::{lock_named, lock_sync, try_lock_run};
-use equil_format::paths::ProfileId;
+use equil_core::locks::{
+    FileLock, lock_named, lock_sync, try_lock_play, try_lock_run, try_lock_runtime,
+};
+use equil_format::paths::{ProfileId, RelPath};
 use equil_format::platform::Os;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 fn id(s: &str) -> ProfileId {
     ProfileId::new(s).unwrap()
@@ -264,15 +267,89 @@ async fn named_locks_serialize() {
         .unwrap();
 }
 
-#[test]
-fn run_lock_is_exclusive() {
+#[tokio::test]
+async fn run_lock_is_exclusive() {
     let tmp = TempDir::new().unwrap();
     let layout = Layout::new(tmp.path());
     let p = id("main");
-    let held = try_lock_run(&layout, &p).unwrap();
+    let held = try_lock_run(&layout, &p).await.unwrap();
     assert!(held.is_some());
-    assert!(try_lock_run(&layout, &p).unwrap().is_none());
-    assert!(try_lock_run(&layout, &id("other")).unwrap().is_some());
+    assert!(try_lock_run(&layout, &p).await.unwrap().is_none());
+    assert!(try_lock_run(&layout, &id("other")).await.unwrap().is_some());
     drop(held);
-    assert!(try_lock_run(&layout, &p).unwrap().is_some());
+    assert!(try_lock_run(&layout, &p).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn play_lock_is_per_profile_and_account() {
+    let tmp = TempDir::new().unwrap();
+    let layout = Layout::new(tmp.path());
+    let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let held = try_lock_play(&layout, &id("main"), a).await.unwrap();
+    assert!(held.is_some());
+    assert!(
+        try_lock_play(&layout, &id("main"), a)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        try_lock_play(&layout, &id("main"), b)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        try_lock_play(&layout, &id("other"), a)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(held);
+    assert!(
+        try_lock_play(&layout, &id("main"), a)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// Moves `lock` to a thread that drops it after 30 ms, independent of the
+/// test runtime.
+fn release_soon(lock: Option<FileLock>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(lock);
+    })
+}
+
+#[tokio::test]
+async fn try_locks_wait_briefly_for_a_holder_that_lets_go() {
+    let tmp = TempDir::new().unwrap();
+    let layout = Layout::new(tmp.path());
+    let account = Uuid::from_u128(1);
+    let runtime = RelPath::new("runtimes/java17").unwrap();
+
+    let held = try_lock_run(&layout, &id("main")).await.unwrap();
+    assert!(held.is_some());
+    let thread = release_soon(held);
+    assert!(try_lock_run(&layout, &id("main")).await.unwrap().is_some());
+    thread.join().unwrap();
+
+    let held = try_lock_play(&layout, &id("main"), account).await.unwrap();
+    assert!(held.is_some());
+    let thread = release_soon(held);
+    assert!(
+        try_lock_play(&layout, &id("main"), account)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    thread.join().unwrap();
+
+    let held = try_lock_runtime(&layout, &runtime).await.unwrap();
+    assert!(held.is_some());
+    let thread = release_soon(held);
+    assert!(try_lock_runtime(&layout, &runtime).await.unwrap().is_some());
+    thread.join().unwrap();
 }

@@ -138,7 +138,7 @@ pub async fn sync_profile(
     let mut exclusive = Vec::new();
     let mut frozen = Vec::new();
     for dir in runtime_dirs(req.manifest, req.platform) {
-        match try_lock_runtime(layout, &dir)? {
+        match try_lock_runtime(layout, &dir).await? {
             Some(lock) => exclusive.push(lock),
             None => {
                 let path = dir.to_path(&layout.java_root());
