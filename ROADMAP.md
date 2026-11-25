@@ -22,7 +22,8 @@ Ordered steps from an empty repository to the first complete release.
 | M3 Demo backend: `serve --memory` | implemented; CI pending |
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | done (author approved the mockups) |
-| M6 – M9 | not started |
+| M6 GUI implementation and demo binary | planned in three pdca epics (groundwork, screens, tray and flow); author approval pending |
+| M7 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
 
