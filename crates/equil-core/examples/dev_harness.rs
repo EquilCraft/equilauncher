@@ -104,7 +104,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let request = PlayRequest {
         profile_id: profile.id.clone(),
-        selection: None,
+        mods: BTreeMap::new(),
         max_memory_mib: args.max_memory_mib,
     };
     let events = PlayEvents {
@@ -112,6 +112,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         phase: phase_tx,
         cancel,
         log: Some(log.clone()),
+        stop: CancelToken::new(),
+        alt_warnings: None,
     };
     let played = instance.play(&account, request, events).await;
     interrupt.abort();
@@ -233,6 +235,7 @@ fn print_lines(lines: &[GameOutputLine]) {
         match stream {
             OutputStream::Stdout => println!("{line}"),
             OutputStream::Stderr => eprintln!("{line}"),
+            OutputStream::Event(event) => println!("[{event:?}]"),
         }
     }
 }

@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -272,6 +273,45 @@ async fn selected_group_is_downloaded() {
     assert_eq!(
         fs::read(env.client("config/extra.cfg")).unwrap(),
         b"extra=1"
+    );
+}
+
+fn groups(selection: &ModSelection) -> Vec<&str> {
+    selection.0.iter().map(String::as_str).collect()
+}
+
+#[tokio::test]
+async fn resolve_without_choices_is_the_defaults() {
+    let env = Env::new().await;
+    let resolved = ModSelection::resolve(&env.manifest, &BTreeMap::new());
+    assert_eq!(resolved, ModSelection::defaults(&env.manifest));
+    assert_eq!(groups(&resolved), ["fun"]);
+}
+
+#[tokio::test]
+async fn resolve_lets_a_choice_switch_a_default_on_group_off() {
+    let env = Env::new().await;
+    let choices = BTreeMap::from([("fun".to_owned(), false)]);
+    assert!(groups(&ModSelection::resolve(&env.manifest, &choices)).is_empty());
+}
+
+#[tokio::test]
+async fn resolve_lets_a_choice_switch_a_default_off_group_on() {
+    let env = Env::new().await;
+    let choices = BTreeMap::from([("extra".to_owned(), true), ("fun".to_owned(), true)]);
+    assert_eq!(
+        groups(&ModSelection::resolve(&env.manifest, &choices)),
+        ["extra", "fun"]
+    );
+}
+
+#[tokio::test]
+async fn resolve_ignores_an_unknown_group() {
+    let env = Env::new().await;
+    let choices = BTreeMap::from([("gone".to_owned(), true), ("other".to_owned(), false)]);
+    assert_eq!(
+        ModSelection::resolve(&env.manifest, &choices),
+        ModSelection::defaults(&env.manifest)
     );
 }
 

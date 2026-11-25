@@ -6,7 +6,7 @@
 mod manifest;
 mod plan;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 
@@ -78,6 +78,19 @@ impl ModSelection {
                 .mod_groups
                 .iter()
                 .filter(|g| g.enabled)
+                .map(|g| g.id.clone())
+                .collect(),
+        )
+    }
+
+    /// The defaults with the player's `choices` applied: a choice overrides
+    /// the group's `enabled`; ids the manifest does not have are ignored.
+    pub fn resolve(manifest: &Manifest, choices: &BTreeMap<String, bool>) -> Self {
+        Self(
+            manifest
+                .mod_groups
+                .iter()
+                .filter(|g| choices.get(&g.id).copied().unwrap_or(g.enabled))
                 .map(|g| g.id.clone())
                 .collect(),
         )

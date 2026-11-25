@@ -2,6 +2,7 @@
 //! Play. It fetches and verifies the manifest, syncs the profile and its
 //! assets, starts a game session and runs the game.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use equil_api::client::{ApiClient, ClientError};
@@ -127,8 +128,9 @@ pub struct PlayRequest {
     /// The id of a profile in the backend's list; Play reads the list again
     /// itself, because a test server's `manifest_url` expires.
     pub profile_id: String,
-    /// The optional mod groups that are on; `None` is the manifest's default.
-    pub selection: Option<ModSelection>,
+    /// The player's choice per optional mod group id (`true` is on); groups
+    /// without a choice keep the manifest's default, unknown ids are ignored.
+    pub mods: BTreeMap<String, bool>,
     pub max_memory_mib: u32,
 }
 
@@ -163,6 +165,13 @@ pub struct PlayEvents {
     /// The console of this game, for debug mode; the output is dropped when
     /// `None`.
     pub log: Option<GameLog>,
+    /// Cancelling it kills the running game, which then ends like any exit
+    /// with `stopped` set. Unlike `cancel` it counts only once the game runs;
+    /// one set before that kills the game right after its spawn.
+    pub stop: CancelToken,
+    /// Gets the warnings about the alt copy as soon as the copy exists, long
+    /// before the game ends; they are also in [`PlayOutcome::alt_warnings`].
+    pub alt_warnings: Option<mpsc::UnboundedSender<AltWarning>>,
 }
 
 #[derive(Debug)]
@@ -182,6 +191,7 @@ struct Job<'a> {
     selection: &'a ModSelection,
     game_dir: &'a Path,
     progress: &'a watch::Sender<Progress>,
+    alt_warnings: Option<&'a mpsc::UnboundedSender<AltWarning>>,
 }
 
 /// What the game needs to start.
@@ -308,10 +318,7 @@ impl Instance {
             &self.layout,
         )
         .await?;
-        let selection = req
-            .selection
-            .clone()
-            .unwrap_or_else(|| ModSelection::defaults(&manifest));
+        let selection = ModSelection::resolve(&manifest, &req.mods);
         // Before the run lock, so the real and the alt path both refuse.
         if manifest.java_for(self.platform).is_none() {
             return Err(InstanceError::NoJava {
@@ -333,6 +340,7 @@ impl Instance {
             selection: &selection,
             game_dir: &game_dir,
             progress: &events.progress,
+            alt_warnings: events.alt_warnings.as_ref(),
         };
         let prepared = match &run_lock {
             Some(_) => self.prepare_real(&job).await?,
@@ -360,9 +368,7 @@ impl Instance {
             return Err(InstanceError::Cancelled);
         }
         events.phase.send_replace(PlayPhase::Starting);
-        let result = self
-            .launch(account, &req, &manifest, run, events.log, &events.phase)
-            .await;
+        let result = self.launch(account, &req, &manifest, run, &events).await;
         if let Some(copy) = alt
             && let Err(error) = copy.remove()
         {
@@ -452,6 +458,12 @@ impl Instance {
         let copy = alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?;
         let dir = copy.dir.clone();
         let warnings = copy.warnings.clone();
+        if let Some(sender) = job.alt_warnings {
+            for warning in &warnings {
+                // The receiver may be gone; the outcome still has them.
+                let _ = sender.send(*warning);
+            }
+        }
         let rest = async {
             let assets = match &job.manifest.assets {
                 Some(refs) => Some(
@@ -491,8 +503,7 @@ impl Instance {
         req: &PlayRequest,
         manifest: &Manifest,
         run: RunSetup,
-        log: Option<GameLog>,
-        phase: &watch::Sender<PlayPhase>,
+        events: &PlayEvents,
     ) -> Result<GameExit, InstanceError> {
         let RunSetup {
             dir: game_dir,
@@ -540,6 +551,14 @@ impl Instance {
                 return Err(error.into());
             }
         };
-        Ok(game::run(&spec, guard, keeper, log, phase).await?)
+        Ok(game::run(
+            &spec,
+            guard,
+            keeper,
+            events.log.clone(),
+            &events.phase,
+            &events.stop,
+        )
+        .await?)
     }
 }

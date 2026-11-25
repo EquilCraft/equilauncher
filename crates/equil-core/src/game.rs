@@ -3,14 +3,16 @@
 //!
 //! The launcher writes no game logs. In debug mode the output lines go into
 //! the caller's `GameLog`, which keeps them in memory only; otherwise they are
-//! drained and dropped.
+//! drained and dropped. The console starts with a [`GameEvent::Started`] and
+//! ends with a [`GameEvent::Exited`], both with their time; the game's own
+//! lines get no time of ours.
 
 use std::io;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use equil_api::client::ApiClient;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -20,6 +22,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::accounts::ActiveAccount;
+use crate::cancel::CancelToken;
 use crate::game_log::GameLog;
 use crate::instance::PlayPhase;
 use crate::launch::CommandSpec;
@@ -45,13 +48,42 @@ pub enum GameError {
 pub enum OutputStream {
     Stdout,
     Stderr,
+    /// A marker of the launcher, not a line of the game.
+    Event(GameEvent),
 }
 
-/// One line the game printed, without the line break.
+/// A moment in the life of a game that the console shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameEvent {
+    /// The process has spawned.
+    Started { at: SystemTime },
+    /// The process has exited and its output is drained.
+    Exited {
+        at: SystemTime,
+        /// `None` when the game was killed by a signal.
+        code: Option<i32>,
+        /// The player stopped the game.
+        stopped: bool,
+        /// A protected file changed and the launcher killed the game.
+        tampered: bool,
+    },
+}
+
+/// One line the game printed, without the line break; empty for an
+/// [`OutputStream::Event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameOutputLine {
     pub stream: OutputStream,
     pub line: String,
+}
+
+impl GameOutputLine {
+    fn event(event: GameEvent) -> Self {
+        Self {
+            stream: OutputStream::Event(event),
+            line: String::new(),
+        }
+    }
 }
 
 /// What keeps the game session of one run alive.
@@ -70,6 +102,8 @@ pub struct GameExit {
     pub code: Option<i32>,
     /// The protected path whose change made the launcher kill the game.
     pub tampered: Option<PathBuf>,
+    /// The player stopped the game through the stop token.
+    pub stopped: bool,
     /// Every extend and the final revoke succeeded.
     pub session_ok: bool,
 }
@@ -93,15 +127,19 @@ pub fn command(spec: &CommandSpec) -> Command {
 
 /// Runs the game to its end. The session is extended every
 /// `keeper.extend_interval` (a failure is logged and the game keeps running),
-/// a change reported by `guard` kills the game, and the session is revoked
-/// once the game has exited. The `guard` lives as long as the game. `phase`
-/// gets [`PlayPhase::Running`] as soon as the process has spawned.
+/// a change reported by `guard` or a cancelled `stop` kills the game (a `stop`
+/// already set at spawn kills it at once), and the session is revoked once the
+/// game has exited. The `guard` lives as long as the game. `phase` gets
+/// [`PlayPhase::Running`] as soon as the process has spawned; the `log` gets
+/// [`GameEvent::Started`] right after, and [`GameEvent::Exited`] once the
+/// output is drained.
 pub async fn run(
     spec: &CommandSpec,
     guard: (TamperGuard, mpsc::UnboundedReceiver<PathBuf>),
     keeper: SessionKeeper,
     log: Option<GameLog>,
     phase: &watch::Sender<PlayPhase>,
+    stop: &CancelToken,
 ) -> Result<GameExit, GameError> {
     let (_guard, mut tamper) = guard;
     // A `working_dir` below the client may not exist yet; spawning needs it.
@@ -123,6 +161,11 @@ pub async fn run(
         }
     };
     phase.send_replace(PlayPhase::Running);
+    if let Some(log) = &log {
+        log.push(GameOutputLine::event(GameEvent::Started {
+            at: SystemTime::now(),
+        }));
+    }
     let readers: Vec<_> = [
         child
             .stdout
@@ -141,12 +184,19 @@ pub async fn run(
     let extender = tokio::spawn(keep_alive(keeper.clone(), Arc::clone(&extends_ok)));
 
     let mut tampered = None;
+    let mut stopped = false;
     let status = tokio::select! {
-        status = child.wait() => status,
+        // A stop that is already set wins over everything else.
+        biased;
+        () = stop.cancelled() => {
+            stopped = true;
+            kill_and_wait(&mut child).await
+        }
         Some(path) = tamper.recv() => {
             tampered = Some(path);
             kill_and_wait(&mut child).await
         }
+        status = child.wait() => status,
     };
 
     extender.abort();
@@ -156,10 +206,20 @@ pub async fn run(
         }
     }
     let revoked = revoke(&keeper).await;
-    let status = status.map_err(GameError::Wait)?;
+    let code = status.as_ref().ok().and_then(ExitStatus::code);
+    if let Some(log) = &log {
+        log.push(GameOutputLine::event(GameEvent::Exited {
+            at: SystemTime::now(),
+            code,
+            stopped,
+            tampered: tampered.is_some(),
+        }));
+    }
+    status.map_err(GameError::Wait)?;
     Ok(GameExit {
-        code: status.code(),
+        code,
         tampered,
+        stopped,
         session_ok: revoked && extends_ok.load(Ordering::SeqCst),
     })
 }

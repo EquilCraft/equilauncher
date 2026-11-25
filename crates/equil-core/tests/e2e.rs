@@ -25,13 +25,13 @@ use equil_core::cancel::CancelToken;
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::download::Progress;
-use equil_core::game::{GameOutputLine, OutputStream};
+use equil_core::game::{GameEvent, GameOutputLine, OutputStream};
 use equil_core::game_log::GameLog;
 use equil_core::instance::{
     Instance, InstanceError, PlayEvents, PlayOutcome, PlayPhase, PlayRequest,
 };
 use equil_core::locks::{lock_named, lock_sync, try_lock_play};
-use equil_core::sync::{ModSelection, SyncError, SyncReport};
+use equil_core::sync::{SyncError, SyncReport};
 use equil_format::paths::ProfileId;
 use equil_format::platform::Platform;
 use equil_format::sign::SecretKey;
@@ -459,7 +459,7 @@ impl Env {
 fn request(profile: &ProfileInfo) -> PlayRequest {
     PlayRequest {
         profile_id: profile.id.clone(),
-        selection: None,
+        mods: BTreeMap::new(),
         max_memory_mib: 512,
     }
 }
@@ -470,6 +470,8 @@ fn events() -> PlayEvents {
         phase: watch::channel(PlayPhase::default()).0,
         cancel: CancelToken::new(),
         log: None,
+        stop: CancelToken::new(),
+        alt_warnings: None,
     }
 }
 
@@ -484,6 +486,41 @@ fn spawn_play(
     let account = account.clone();
     let request = request(profile);
     tokio::spawn(async move { instance.play(&account, request, events()).await })
+}
+
+fn spawn_play_with(
+    instance: &Arc<Instance>,
+    account: &ActiveAccount,
+    profile: &ProfileInfo,
+    events: PlayEvents,
+) -> PlayHandle {
+    let instance = Arc::clone(instance);
+    let account = account.clone();
+    let request = request(profile);
+    tokio::spawn(async move { instance.play(&account, request, events).await })
+}
+
+/// The kept console lines that are launcher events.
+fn console_events(log: &GameLog) -> Vec<GameEvent> {
+    log.lines()
+        .iter()
+        .filter_map(|l| match l.stream {
+            OutputStream::Event(event) => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A revoked session is gone: extending it finds nothing.
+async fn assert_session_revoked(env: &Env, account: &ActiveAccount) {
+    let ids = env.proxy.session_ids();
+    assert_eq!(ids.len(), 1);
+    let token = account.access_token().await.unwrap();
+    let err = env.api.extend_session(&token, &ids[0]).await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Api { status: 404, .. }),
+        "{err:?}"
+    );
 }
 
 async fn wait_for(path: &Path) {
@@ -548,6 +585,32 @@ async fn play_runs_the_game_and_ends_the_session() {
     };
     assert!(lines.contains(&line(OutputStream::Stdout, "out-line")));
     assert!(lines.contains(&line(OutputStream::Stderr, "err-line")));
+    assert!(!outcome.exit.stopped);
+    // The console starts with `Started` and ends with `Exited`.
+    let [
+        GameEvent::Started { at: started },
+        GameEvent::Exited { at: exited, .. },
+    ] = console_events(&log)[..]
+    else {
+        panic!("unexpected events {:?}", console_events(&log));
+    };
+    assert!(exited >= started);
+    assert_eq!(
+        lines.first().map(|l| l.stream),
+        Some(OutputStream::Event(GameEvent::Started { at: started }))
+    );
+    assert_eq!(
+        lines.last(),
+        Some(&GameOutputLine {
+            stream: OutputStream::Event(GameEvent::Exited {
+                at: exited,
+                code: Some(0),
+                stopped: false,
+                tampered: false,
+            }),
+            line: String::new(),
+        })
+    );
 
     // The session is revoked: extending it now finds nothing.
     let ids = env.proxy.session_ids();
@@ -648,6 +711,149 @@ async fn editing_a_strict_file_kills_the_game_and_the_next_play_restores_it() {
     assert_eq!(fs::read(&lib).unwrap(), b"library");
     assert_eq!(again.exit.tampered, None);
     assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn a_stop_kills_a_running_game_and_revokes_its_session() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let stop = CancelToken::new();
+    let play = spawn_play_with(
+        &instance,
+        &steve,
+        &profile,
+        PlayEvents {
+            stop: stop.clone(),
+            ..events()
+        },
+    );
+    wait_for(&env.game_dir().join("started")).await;
+    stop.cancel();
+
+    let outcome = play.await.unwrap().unwrap();
+    assert!(outcome.exit.stopped);
+    assert_eq!(outcome.exit.code, None, "the game must be killed");
+    assert_eq!(outcome.exit.tampered, None);
+    assert!(outcome.exit.session_ok);
+    assert_session_revoked(&env, &steve).await;
+}
+
+#[tokio::test]
+async fn a_stop_set_before_the_spawn_kills_the_game_at_once() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let stop = CancelToken::new();
+    stop.cancel();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        env.instance()
+            .play(&steve, request(&profile), PlayEvents { stop, ..events() }),
+    )
+    .await
+    .expect("the game must not run for its 20 s")
+    .unwrap();
+    assert!(outcome.exit.stopped);
+    assert_eq!(outcome.exit.code, None);
+    assert!(outcome.exit.session_ok);
+    assert_session_revoked(&env, &steve).await;
+}
+
+#[tokio::test]
+async fn the_console_of_a_stopped_game_ends_with_a_stopped_exit() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let (log, stop) = (GameLog::new(), CancelToken::new());
+    let play = spawn_play_with(
+        &instance,
+        &steve,
+        &profile,
+        PlayEvents {
+            log: Some(log.clone()),
+            stop: stop.clone(),
+            ..events()
+        },
+    );
+    wait_for(&env.game_dir().join("started")).await;
+    stop.cancel();
+    let outcome = play.await.unwrap().unwrap();
+    assert!(outcome.exit.stopped);
+
+    let lines = log.lines();
+    let Some(OutputStream::Event(GameEvent::Started { at: started })) =
+        lines.first().map(|l| l.stream)
+    else {
+        panic!("the console must start with Started: {lines:?}");
+    };
+    let Some(OutputStream::Event(GameEvent::Exited {
+        at: exited,
+        code,
+        stopped,
+        tampered,
+    })) = lines.last().map(|l| l.stream)
+    else {
+        panic!("the console must end with Exited: {lines:?}");
+    };
+    assert!(exited >= started);
+    assert_eq!((code, stopped, tampered), (None, true, false));
+    // The game's lines are kept exactly as printed, in between.
+    let game_lines: Vec<_> = lines[1..lines.len() - 1].iter().collect();
+    let line = |stream, text: &str| GameOutputLine {
+        stream,
+        line: text.to_owned(),
+    };
+    assert_eq!(game_lines.len(), 2, "{game_lines:?}");
+    assert!(game_lines.contains(&&line(OutputStream::Stdout, "out-line")));
+    assert!(game_lines.contains(&&line(OutputStream::Stderr, "err-line")));
+}
+
+#[tokio::test]
+async fn the_exit_event_of_a_tampered_game_says_so() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let instance = Arc::new(env.instance());
+    let log = GameLog::new();
+    let play = spawn_play_with(
+        &instance,
+        &steve,
+        &profile,
+        PlayEvents {
+            log: Some(log.clone()),
+            ..events()
+        },
+    );
+    wait_for(&env.game_dir().join("started")).await;
+    fs::write(env.game_dir().join("libraries/lib.jar"), b"patched").unwrap();
+    let outcome = play.await.unwrap().unwrap();
+    assert!(outcome.exit.tampered.is_some());
+    assert!(!outcome.exit.stopped);
+
+    let events = console_events(&log);
+    assert!(
+        matches!(
+            events.last(),
+            Some(GameEvent::Exited {
+                code: None,
+                stopped: false,
+                tampered: true,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
 }
 
 #[tokio::test]
@@ -765,7 +971,16 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     let real_before = snapshot(&env.game_dir());
 
     let second = Arc::new(env.instance());
-    let alt_play = spawn_play(&second, &alex, &profile);
+    let (warnings_tx, mut warnings_rx) = tokio::sync::mpsc::unbounded_channel();
+    let alt_play = spawn_play_with(
+        &second,
+        &alex,
+        &profile,
+        PlayEvents {
+            alt_warnings: Some(warnings_tx),
+            ..events()
+        },
+    );
     // The copy starts with the real args.txt (Steve); wait for Alex's.
     let alt = wait_for_alt_of(&env, "Alex").await;
     assert!(
@@ -789,6 +1004,8 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     assert_eq!(outcome.exit.code, Some(0));
     assert!(outcome.exit.session_ok);
     assert!(outcome.alt_warnings.is_empty());
+    // Links work here, so the channel got nothing and is closed by now.
+    assert_eq!(warnings_rx.recv().await, None);
     // The manifest is what the real client has: nothing is synced.
     assert_eq!(outcome.sync, SyncReport::default());
 
@@ -828,10 +1045,10 @@ async fn a_republish_gives_a_running_game_an_alt_copy_of_its_old_files() {
         .write("main/client/libraries/lib.jar", b"library v2");
     env.republish().await;
 
-    // Alex asks for another mod selection than the real client has.
+    // Alex asks for a mod group the manifest does not have: it is ignored.
     let second = Arc::new(env.instance());
     let alex_request = PlayRequest {
-        selection: Some(ModSelection(["other".into()].into())),
+        mods: BTreeMap::from([("other".to_owned(), true)]),
         ..request(&profile)
     };
     let alt_play = {
@@ -1496,7 +1713,7 @@ async fn a_player_without_the_right_cannot_play_a_test_server() {
     let instance = env.instance();
     let play_request = PlayRequest {
         profile_id: "main".to_owned(),
-        selection: None,
+        mods: BTreeMap::new(),
         max_memory_mib: 512,
     };
 
