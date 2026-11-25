@@ -15,7 +15,7 @@ use equil_format::manifest::{AssetsRef, ObjectRef};
 use equil_format::paths::ProfileId;
 use equil_format::sign::SecretKey;
 use equil_format::signed_ref::{SignedRef, verify_object};
-use equil_format::storage::{object_key, profile_ref_key, test_profile_ref_key};
+use equil_format::storage::{object_key, ref_key};
 use object_store::path::Path as StorePath;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use serde::Deserialize;
@@ -299,15 +299,6 @@ async fn plan_profile(
         stale: previous.stale,
         id,
     })
-}
-
-/// The ref key for a profile: under `test/` for a test profile.
-fn ref_key(id: &ProfileId, test: bool) -> String {
-    if test {
-        test_profile_ref_key(id)
-    } else {
-        profile_ref_key(id)
-    }
 }
 
 /// What the profile's current ref says.

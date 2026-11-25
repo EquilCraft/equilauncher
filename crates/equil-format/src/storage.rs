@@ -23,3 +23,13 @@ pub fn profile_ref_key(id: &ProfileId) -> String {
 pub fn test_profile_ref_key(id: &ProfileId) -> String {
     format!("test/profiles/{id}/current.json")
 }
+
+/// The ref key of a profile: under `test/` for a test profile. The one place
+/// that chooses between the two keys.
+pub fn ref_key(id: &ProfileId, test: bool) -> String {
+    if test {
+        test_profile_ref_key(id)
+    } else {
+        profile_ref_key(id)
+    }
+}

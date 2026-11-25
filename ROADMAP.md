@@ -17,10 +17,10 @@ Ordered steps from an empty repository to the first complete release.
 |---|---|
 | Design | done (2026-11-17) |
 | M0 Workspace foundation | implemented, CI pending |
-| M1 Formats and spec draft | implemented; test servers planned; CI pending |
-| M2 Publisher: `publish` and `keygen` | implemented; test profiles under `test/` planned; CI pending |
-| M3 Demo backend: `serve --memory` | implemented; test servers planned; CI pending |
-| M4 Launcher core (headless) | implemented; Play cancel and the fresh profile list planned; CI and real-client run pending |
+| M1 Formats and spec draft | implemented; CI pending |
+| M2 Publisher: `publish` and `keygen` | implemented; CI pending |
+| M3 Demo backend: `serve --memory` | implemented; CI pending |
+| M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | mockups drafted, author review pending |
 | M6 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |

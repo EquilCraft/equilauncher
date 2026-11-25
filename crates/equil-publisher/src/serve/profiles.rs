@@ -12,7 +12,7 @@ use equil_api::wire::{Meta, ProfileInfo, ProfileList, ProjectInfo};
 use equil_format::manifest::Manifest;
 use equil_format::paths::ProfileId;
 use equil_format::signed_ref::SignedRef;
-use equil_format::storage::{object_key, profile_ref_key, test_profile_ref_key};
+use equil_format::storage::{object_key, ref_key};
 use url::Url;
 
 use super::ApiError;
@@ -72,11 +72,7 @@ async fn published_profiles(storage_dir: &Path) -> io::Result<Vec<(ProfileId, Ki
 }
 
 fn ref_path(storage_dir: &Path, id: &ProfileId, kind: Kind) -> std::path::PathBuf {
-    let key = match kind {
-        Kind::Public => profile_ref_key(id),
-        Kind::Test => test_profile_ref_key(id),
-    };
-    storage_dir.join(key)
+    storage_dir.join(ref_key(id, kind == Kind::Test))
 }
 
 async fn is_file(path: &Path) -> io::Result<bool> {
@@ -177,12 +173,9 @@ pub(super) async fn list(
         if test && !tester {
             continue;
         }
-        let key = if test {
-            test_profile_ref_key(&id)
-        } else {
-            profile_ref_key(&id)
-        };
-        let mut manifest_url = storage.join(&key).map_err(ApiError::internal)?;
+        let mut manifest_url = storage
+            .join(&ref_key(&id, test))
+            .map_err(ApiError::internal)?;
         if test {
             // A fresh short-lived key on every listing.
             manifest_url

@@ -86,8 +86,8 @@ pub(super) fn extra_roots(
 /// extras. The `keep` paths are never deleted as extras. A `frozen` runtime
 /// (its `dir` and its path) must not change: if it has an extra or a file to
 /// download, nothing is deleted and the result is `RuntimeBusy`. `cancel` is
-/// checked between files; once it is set the result is `Cancelled` and no
-/// extra has been deleted.
+/// checked between files: a cancel before the deletions keeps every extra;
+/// one during them stops between files.
 pub(super) fn prepare(
     expected: &[Expected],
     roots: &[(PathBuf, PathBuf)],

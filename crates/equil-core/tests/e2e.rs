@@ -9,6 +9,7 @@ mod support;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use equil_core::game_log::GameLog;
 use equil_core::instance::{
     Instance, InstanceError, PlayEvents, PlayOutcome, PlayPhase, PlayRequest,
 };
-use equil_core::locks::{lock_sync, try_lock_play};
+use equil_core::locks::{lock_named, lock_sync, try_lock_play};
 use equil_core::sync::{ModSelection, SyncError, SyncReport};
 use equil_format::paths::ProfileId;
 use equil_format::platform::Platform;
@@ -82,6 +83,11 @@ struct ProxyState {
     target: Url,
     http: reqwest::Client,
     session_ids: Mutex<Vec<String>>,
+    /// How long `/auth/refresh` answers are held back after the backend
+    /// processed them.
+    refresh_delay: Mutex<Duration>,
+    /// How many `/auth/refresh` calls the backend has processed.
+    refreshes: AtomicUsize,
 }
 
 /// A transparent proxy in front of the backend that notes the ids of the
@@ -98,6 +104,8 @@ impl Proxy {
             target,
             http: reqwest::Client::new(),
             session_ids: Mutex::new(Vec::new()),
+            refresh_delay: Mutex::new(Duration::ZERO),
+            refreshes: AtomicUsize::new(0),
         });
         let app = Router::new()
             .fallback(forward)
@@ -112,6 +120,14 @@ impl Proxy {
 
     fn session_ids(&self) -> Vec<String> {
         self.state.session_ids.lock().unwrap().clone()
+    }
+
+    fn hold_refresh_answers(&self, delay: Duration) {
+        *self.state.refresh_delay.lock().unwrap() = delay;
+    }
+
+    fn refreshes(&self) -> usize {
+        self.state.refreshes.load(Ordering::SeqCst)
     }
 }
 
@@ -142,6 +158,11 @@ async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Resp
         }
     }
     let answer = forwarded.send().await.unwrap();
+    if parts.uri.path() == "/auth/refresh" {
+        state.refreshes.fetch_add(1, Ordering::SeqCst);
+        let delay = *state.refresh_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
+    }
     let status = answer.status();
     let content_type = answer.headers().get(CONTENT_TYPE).cloned();
     let bytes = answer.bytes().await.unwrap();
@@ -317,8 +338,9 @@ impl Env {
         .await;
         let proxy = Proxy::start(server.base_url.clone()).await;
         let data = tempfile::tempdir().unwrap();
+        // The accounts go through the proxy too, to hold back refreshes.
         let accounts = Accounts::new(
-            api.clone(),
+            ApiClient::new(proxy.url.clone()).unwrap(),
             data.path().to_owned(),
             Arc::new(MemoryStore::new()),
             3,
@@ -1167,6 +1189,147 @@ async fn a_cancel_while_waiting_for_the_sync_lock_stops_play_cleanly() {
         .play(&steve, request(&profile), events())
         .await
         .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_token_refresh_keeps_the_rotated_refresh_token() {
+    // Every access token is stale at once, so the profile fetch refreshes.
+    let env = Env::build(PROFILE, None, false, |o| {
+        o.access_ttl = Duration::from_secs(1);
+    })
+    .await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = Arc::new(env.instance());
+    let before = env.proxy.refreshes();
+    // The backend rotates the token, but the answer arrives late.
+    env.proxy.hold_refresh_answers(Duration::from_millis(400));
+
+    let play = spawn_cancellable(&instance, &steve, &profile);
+    for _ in 0..500 {
+        if env.proxy.refreshes() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(env.proxy.refreshes() > before, "no refresh during Play");
+    play.cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(10), play.handle)
+        .await
+        .unwrap_or_else(|_| panic!("Play did not end"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(InstanceError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(env.proxy.session_ids().is_empty());
+
+    // The rotated refresh token was stored: the account refreshes again.
+    env.proxy.hold_refresh_answers(Duration::ZERO);
+    steve.access_token().await.unwrap();
+}
+
+/// The phases of one Play, in the order a watcher sees them.
+async fn record_phases(mut phase: watch::Receiver<PlayPhase>) -> Vec<PlayPhase> {
+    let mut seen = vec![*phase.borrow_and_update()];
+    // Ends when the sender is dropped with the end of Play.
+    while phase.changed().await.is_ok() {
+        let now = *phase.borrow_and_update();
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    seen
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_play_goes_through_the_phases_in_order() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let (phase_tx, phase_rx) = watch::channel(PlayPhase::default());
+    let recorder = tokio::spawn(record_phases(phase_rx));
+    let with_phase = PlayEvents {
+        phase: phase_tx,
+        ..events()
+    };
+
+    let outcome = env
+        .instance()
+        .play(&steve, request(&profile), with_phase)
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    let seen = recorder.await.unwrap();
+
+    let rank = |phase: &PlayPhase| match phase {
+        PlayPhase::Preparing | PlayPhase::WaitingForLock => 0,
+        PlayPhase::Checking | PlayPhase::Downloading => 1,
+        PlayPhase::Starting => 2,
+        PlayPhase::Running => 3,
+    };
+    assert_eq!(seen.first(), Some(&PlayPhase::Preparing), "{seen:?}");
+    assert_eq!(seen.last(), Some(&PlayPhase::Running), "{seen:?}");
+    assert!(
+        seen.windows(2).all(|pair| rank(&pair[0]) <= rank(&pair[1])),
+        "{seen:?}"
+    );
+    for wanted in [
+        PlayPhase::Checking,
+        PlayPhase::Downloading,
+        PlayPhase::Starting,
+    ] {
+        assert!(seen.contains(&wanted), "{wanted:?} missing in {seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_of_an_alt_play_removes_its_copy_and_creates_no_session() {
+    let profile_toml = PROFILE.replace(
+        "strict = [\"libraries\", \"mods\"]",
+        "strict = [\"libraries\", \"mods\"]\nminecraft_version = \"1.8\"",
+    );
+    let env = Env::with_mojang(&profile_toml, Some(fake_mojang().await)).await;
+    env.set_wait_mode();
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    let layout = Layout::new(env.data.path());
+
+    let first = Arc::new(env.instance());
+    let mut steve_play = spawn_cancellable(&first, &steve, &profile);
+    reach(&mut steve_play.phase, PlayPhase::Running).await;
+
+    // Alex's alt copy gets as far as the assets, which Steve's test holds.
+    let assets = lock_named(&layout, "assets").await.unwrap();
+    let second = Arc::new(env.instance());
+    let alex_play = spawn_cancellable(&second, &alex, &profile);
+    for _ in 0..500 {
+        if alt_dir(&env).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(alt_dir(&env).is_some(), "no alt copy was created");
+
+    alex_play.cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), alex_play.handle)
+        .await
+        .unwrap_or_else(|_| panic!("the cancel was not honoured"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(InstanceError::Cancelled)),
+        "{result:?}"
+    );
+    assert_eq!(alt_dir(&env), None);
+    assert_eq!(env.proxy.session_ids().len(), 1, "only Steve's session");
+    drop(assets);
+
+    // Steve's game is untouched.
+    assert!(!steve_play.handle.is_finished());
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = steve_play.handle.await.unwrap().unwrap();
     assert_eq!(outcome.exit.code, Some(0));
 }
 

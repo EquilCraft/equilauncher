@@ -14,7 +14,9 @@ use equil_format::profile::ProfileFile;
 use equil_format::release::{Artifact, ArtifactKind, ReleaseManifest};
 use equil_format::sign::{PublicKey, SecretKey, SignError};
 use equil_format::signed_ref::{SignedRef, VerifyError, verify_object};
-use equil_format::storage::{RELEASE_REF_KEY, object_key, profile_ref_key, test_profile_ref_key};
+use equil_format::storage::{
+    RELEASE_REF_KEY, object_key, profile_ref_key, ref_key, test_profile_ref_key,
+};
 use equil_format::{FORMAT_VERSION, FormatError};
 
 const FIXTURE: &str = include_str!("fixtures/profile.toml");
@@ -947,6 +949,14 @@ fn storage_keys() {
     assert_eq!(
         test_profile_ref_key(&id("survival")),
         "test/profiles/survival/current.json"
+    );
+    assert_eq!(
+        ref_key(&id("survival"), false),
+        profile_ref_key(&id("survival"))
+    );
+    assert_eq!(
+        ref_key(&id("survival"), true),
+        test_profile_ref_key(&id("survival"))
     );
     assert_eq!(RELEASE_REF_KEY, "launcher/current.json");
 }

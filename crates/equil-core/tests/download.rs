@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use equil_core::cancel::CancelToken;
 use equil_core::download::{DownloadError, DownloadItem, Downloader, Progress};
+use equil_core::instance::PlayPhase;
 use equil_format::hash::{Blake3Hash, hash_bytes};
 use equil_format::manifest::ObjectRef;
 use tempfile::TempDir;
@@ -603,6 +604,45 @@ async fn a_cancel_mid_body_keeps_the_part_and_the_next_run_resumes_it() {
         *server.fault.ranges.lock().unwrap(),
         vec![format!("bytes={kept}-")]
     );
+}
+
+#[tokio::test]
+async fn the_phase_is_downloading_while_items_load_and_checking_after() {
+    let bytes = data(3, 200_000);
+    let server = serve(std::slice::from_ref(&bytes), Mode::SlowBody).await;
+    let dir = TempDir::new().unwrap();
+    let it = item(&dir, "big.bin", &bytes);
+    let cancel = CancelToken::new();
+    let (phase_tx, phase) = watch::channel(PlayPhase::Preparing);
+    let dl = downloader(&[&server], 1)
+        .with_cancel(cancel.clone())
+        .with_phase(phase_tx);
+    let task = tokio::spawn({
+        let items = vec![it.clone()];
+        async move { run(&dl, items).await }
+    });
+    wait_for_part(&it).await;
+    assert_eq!(*phase.borrow(), PlayPhase::Downloading);
+
+    // The server stalls the body, so the item only ends with the cancel.
+    cancel.cancel();
+    let (result, _) = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap_or_else(|_| panic!("the cancel was not honoured"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(DownloadError::Cancelled)),
+        "{result:?}"
+    );
+    assert_eq!(*phase.borrow(), PlayPhase::Checking);
+
+    // A finished run ends in `Checking` too; the range request resumes.
+    let (phase_tx, phase) = watch::channel(PlayPhase::Preparing);
+    let dl = downloader(&[&server], 1).with_phase(phase_tx);
+    let (result, _) = run(&dl, vec![it.clone()]).await;
+    result.unwrap();
+    assert_eq!(fs::read(&it.dest).unwrap(), bytes);
+    assert_eq!(*phase.borrow(), PlayPhase::Checking);
 }
 
 #[tokio::test]
