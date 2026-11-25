@@ -1,8 +1,9 @@
 //! The player data directory: where it lives by default, how it is moved and
 //! how several launcher instances share it.
 //!
-//! The default location always holds `instance.lock` and, once the data is
-//! moved elsewhere, `relocated.txt` with the new root.
+//! The default location always holds `instance.lock`, the single-instance
+//! `launcher.lock` and `launcher.sock`, and, once the data is moved elsewhere,
+//! `relocated.txt` with the new root.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -12,6 +13,7 @@ use equil_format::paths::ProfileId;
 use equil_format::platform::Os;
 
 use crate::atomic::write_atomic;
+use crate::single_instance;
 
 const INSTANCE_LOCK: &str = "instance.lock";
 const POINTER_FILE: &str = "relocated.txt";
@@ -203,7 +205,10 @@ pub fn move_data(
 
 /// Entries that stay in the default directory when the data moves.
 fn is_reserved(name: &std::ffi::OsStr) -> bool {
-    name == INSTANCE_LOCK || name == POINTER_FILE
+    name == INSTANCE_LOCK
+        || name == POINTER_FILE
+        || name == single_instance::LOCK_FILE
+        || name == single_instance::SOCKET_FILE
 }
 
 fn check_target(from: &Path, to: &Path, to_is_default: bool) -> Result<(), DataDirError> {

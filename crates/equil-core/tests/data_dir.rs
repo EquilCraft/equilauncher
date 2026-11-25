@@ -157,6 +157,35 @@ fn move_into_empty_existing_dir() {
 }
 
 #[test]
+fn move_keeps_the_single_instance_files_in_the_default_root() {
+    let tmp = TempDir::new().unwrap();
+    let default = tmp.path().join("default");
+    let target = tmp.path().join("elsewhere");
+    let mut lock = InstanceLock::acquire(&default).unwrap();
+    let from = resolve(&default).unwrap();
+    fill(from.root());
+    fs::write(default.join("launcher.lock"), b"").unwrap();
+    fs::write(default.join("launcher.sock"), b"").unwrap();
+
+    let moved = move_data(&mut lock, &default, &from, &target).unwrap();
+    assert_eq!(
+        names(&default),
+        [
+            "instance.lock",
+            "launcher.lock",
+            "launcher.sock",
+            "relocated.txt"
+        ]
+    );
+    assert!(!target.join("launcher.lock").exists());
+
+    // Moving back onto the default root is not blocked by them either.
+    move_data(&mut lock, &default, &moved, &default).unwrap();
+    assert!(default.join("launcher.lock").exists());
+    assert!(default.join("accounts.json").exists());
+}
+
+#[test]
 fn move_rejects_non_empty_target_and_changes_nothing() {
     let tmp = TempDir::new().unwrap();
     let default = tmp.path().join("default");

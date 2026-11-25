@@ -1,0 +1,138 @@
+// Tests unwrap on purpose: a failure is the assertion.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::time::Duration;
+
+use equil_core::single_instance::{Claim, Primary, Secondary, Signal, claim};
+use tempfile::TempDir;
+use tokio::runtime::Handle;
+use tokio::time::timeout;
+
+fn primary(root: &std::path::Path) -> Primary {
+    match claim(root).unwrap() {
+        Claim::Primary(p) => p,
+        Claim::Secondary(_) => panic!("expected the primary"),
+    }
+}
+
+fn secondary(root: &std::path::Path) -> Secondary {
+    match claim(root).unwrap() {
+        Claim::Secondary(s) => s,
+        Claim::Primary(_) => panic!("expected a secondary"),
+    }
+}
+
+#[test]
+fn the_first_claim_is_primary_and_the_next_secondary() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("data");
+    let first = primary(&root);
+    let _second = secondary(&root);
+    let _third = secondary(&root);
+    drop(first);
+}
+
+#[test]
+fn another_root_has_its_own_primary() {
+    let tmp = TempDir::new().unwrap();
+    let _a = primary(&tmp.path().join("a"));
+    let _b = primary(&tmp.path().join("b"));
+}
+
+#[test]
+fn a_new_claim_is_primary_again_after_the_primary_drops() {
+    let tmp = TempDir::new().unwrap();
+    let first = primary(tmp.path());
+    drop(first);
+    let _again = primary(tmp.path());
+}
+
+#[tokio::test]
+async fn show_reaches_the_primary() {
+    let tmp = TempDir::new().unwrap();
+    let primary = primary(tmp.path());
+    let mut rx = primary.listen(&Handle::current()).unwrap();
+    let second = secondary(tmp.path());
+
+    second.send(Signal::Show).await.unwrap();
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got, Some(Signal::Show));
+
+    // Each send is its own connection.
+    second.send(Signal::Show).await.unwrap();
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got, Some(Signal::Show));
+}
+
+#[tokio::test]
+async fn send_waits_for_a_primary_that_starts_listening_late() {
+    let tmp = TempDir::new().unwrap();
+    let primary = primary(tmp.path());
+    let second = secondary(tmp.path());
+
+    let sender = tokio::spawn(async move { second.send(Signal::Show).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut rx = primary.listen(&Handle::current()).unwrap();
+
+    sender.await.unwrap().unwrap();
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got, Some(Signal::Show));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stale_socket_file_does_not_stop_a_new_primary() {
+    let tmp = TempDir::new().unwrap();
+    let first = primary(tmp.path());
+    let _rx = first.listen(&Handle::current()).unwrap();
+    drop(first);
+    // A crashed launcher leaves the socket file behind.
+    std::fs::write(tmp.path().join("launcher.sock"), b"stale").unwrap();
+
+    let again = primary(tmp.path());
+    let mut rx = again.listen(&Handle::current()).unwrap();
+    secondary(tmp.path()).send(Signal::Show).await.unwrap();
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got, Some(Signal::Show));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn garbage_is_ignored_and_the_listener_goes_on() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::UnixStream;
+
+    let tmp = TempDir::new().unwrap();
+    let primary = primary(tmp.path());
+    let mut rx = primary.listen(&Handle::current()).unwrap();
+    let sock = tmp.path().join("launcher.sock");
+
+    for junk in [
+        &b"garbage\n"[..],
+        &b"\xff\xfe\x00\x01\n"[..],
+        &b"no newline at all"[..],
+        &[b'x'; 4096][..],
+        &b"\n"[..],
+    ] {
+        let mut stream = UnixStream::connect(&sock).await.unwrap();
+        // The listener may close early on the long junk.
+        let _ = stream.write_all(junk).await;
+    }
+    // A client that connects and leaves at once.
+    drop(UnixStream::connect(&sock).await.unwrap());
+
+    secondary(tmp.path()).send(Signal::Show).await.unwrap();
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got, Some(Signal::Show));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn dropping_the_receiver_stops_the_listener() {
+    let tmp = TempDir::new().unwrap();
+    let primary = primary(tmp.path());
+    let rx = primary.listen(&Handle::current()).unwrap();
+    drop(rx);
+    // The primary itself keeps the lock.
+    let _second = secondary(tmp.path());
+}
