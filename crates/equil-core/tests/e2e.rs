@@ -19,8 +19,8 @@ use axum::extract::{Request, State};
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST};
 use axum::http::{Method, Response, StatusCode, Uri};
 use equil_api::client::{ApiClient, ClientError};
-use equil_api::wire::{ProfileInfo, StepKind};
-use equil_core::accounts::{Accounts, ActiveAccount, LoginProgress, MemoryStore};
+use equil_api::wire::ProfileInfo;
+use equil_core::accounts::{Accounts, ActiveAccount, MemoryStore};
 use equil_core::cancel::CancelToken;
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
@@ -38,46 +38,13 @@ use equil_format::sign::SecretKey;
 use equil_publisher::publish::{MojangUrls, PublishOptions, publish};
 use equil_publisher::serve::{RunningServer, ServeOptions};
 use equil_publisher::storage::open_store;
-use support::{FixtureRepo, signing_key, start_backend};
+use support::{
+    FixtureRepo, PROFILE, STUB_JAVA, log_in, runtime_dir, signing_key, start_backend, stub_repo,
+};
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use url::Url;
-
-const PROFILE: &str = r#"
-main_class = "net.minecraft.Main"
-classpath = ["libraries/lib.jar"]
-strict = ["libraries", "mods"]
-jvm_args = ["-Xmx${max_memory}M", "-Dauth=${auth_url}"]
-game_args = ["--username", "${username}", "--accessToken", "${access_token}"]
-
-[java]
-dir = "runtimes/java17"
-executable = "bin/java"
-"#;
-
-/// The repo-relative Java runtime of the platform the test runs on.
-fn runtime_dir() -> String {
-    format!("runtimes/java17-{}", Platform::current().unwrap())
-}
-
-/// Records its arguments one per line in `args.txt` and then `started`. When
-/// `wait` exists in the working directory it keeps running until `stop` does
-/// (at most 20 s).
-const STUB_JAVA: &str = r#"#!/bin/sh
-printf '%s\n' "$@" > args.txt
-echo out-line
-echo err-line >&2
-: > started
-if [ -f wait ]; then
-  i=0
-  while [ ! -f stop ] && [ $i -lt 200 ]; do
-    sleep 0.1
-    i=$((i + 1))
-  done
-fi
-exit 0
-"#;
 
 struct ProxyState {
     target: Url,
@@ -347,16 +314,11 @@ impl Env {
         second: bool,
         adjust: impl FnOnce(&mut ServeOptions),
     ) -> Self {
-        let repo = FixtureRepo::new();
-        repo.write("main/profile.toml", profile.as_bytes());
+        let repo = stub_repo(profile);
         if second {
             repo.write("second/profile.toml", profile.as_bytes());
             repo.write("second/client/libraries/lib.jar", b"library");
         }
-        let runtime = runtime_dir();
-        repo.write(&format!("{runtime}/bin/java"), STUB_JAVA.as_bytes());
-        repo.write(&format!("{runtime}/lib/modules"), b"java modules");
-        repo.set_mode(&format!("{runtime}/bin/java"), 0o755);
         let storage = tempfile::tempdir().unwrap();
         let key = signing_key();
         publish_repo(&repo, &key, mojang.as_ref(), &storage).await;
@@ -426,19 +388,7 @@ impl Env {
     }
 
     async fn log_in(&self, username: &str) -> ActiveAccount {
-        let mut flow = self.accounts.begin_login();
-        let LoginProgress::Step(step) = flow.start().await.unwrap() else {
-            panic!("the first call must return a step");
-        };
-        assert_eq!(step.kind, StepKind::Form);
-        let values: BTreeMap<String, String> = [("username", username), ("password", "pw")]
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        match flow.submit(values).await.unwrap() {
-            LoginProgress::Done(account) => account,
-            LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
-        }
+        log_in(&self.accounts, username).await
     }
 
     async fn profile(&self, account: &ActiveAccount) -> ProfileInfo {

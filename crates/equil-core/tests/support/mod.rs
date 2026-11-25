@@ -4,12 +4,15 @@
 // Each test binary uses a subset of these helpers.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use equil_api::client::ApiClient;
+use equil_api::wire::StepKind;
+use equil_core::accounts::{Accounts, ActiveAccount, LoginProgress};
+use equil_format::platform::Platform;
 use equil_format::sign::SecretKey;
 use equil_publisher::publish::{PublishOptions, publish};
 use equil_publisher::serve::{RunningServer, ServeOptions, spawn};
@@ -107,4 +110,69 @@ pub async fn start_backend(
     let server = spawn(options).await.unwrap();
     let client = ApiClient::new(server.base_url.clone()).unwrap();
     (server, client)
+}
+
+pub const PROFILE: &str = r#"
+main_class = "net.minecraft.Main"
+classpath = ["libraries/lib.jar"]
+strict = ["libraries", "mods"]
+jvm_args = ["-Xmx${max_memory}M", "-Dauth=${auth_url}"]
+game_args = ["--username", "${username}", "--accessToken", "${access_token}"]
+
+[java]
+dir = "runtimes/java17"
+executable = "bin/java"
+"#;
+
+/// The repo-relative Java runtime of the platform the test runs on.
+pub fn runtime_dir() -> String {
+    format!("runtimes/java17-{}", Platform::current().unwrap())
+}
+
+/// Records its arguments one per line in `args.txt` and then `started`. When
+/// `wait` exists in the working directory it keeps running until `stop` does
+/// (at most 20 s).
+pub const STUB_JAVA: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > args.txt
+echo out-line
+echo err-line >&2
+: > started
+if [ -f wait ]; then
+  i=0
+  while [ ! -f stop ] && [ $i -lt 200 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+exit 0
+"#;
+
+/// [`FixtureRepo`] whose profile `main` is `profile` and whose Java runtime is
+/// the [`STUB_JAVA`] script of this platform.
+pub fn stub_repo(profile: &str) -> FixtureRepo {
+    let repo = FixtureRepo::new();
+    repo.write("main/profile.toml", profile.as_bytes());
+    let runtime = runtime_dir();
+    repo.write(&format!("{runtime}/bin/java"), STUB_JAVA.as_bytes());
+    repo.write(&format!("{runtime}/lib/modules"), b"java modules");
+    #[cfg(unix)]
+    repo.set_mode(&format!("{runtime}/bin/java"), 0o755);
+    repo
+}
+
+/// Logs `username` in through the demo backend's form step.
+pub async fn log_in(accounts: &Accounts, username: &str) -> ActiveAccount {
+    let mut flow = accounts.begin_login();
+    let LoginProgress::Step(step) = flow.start().await.unwrap() else {
+        panic!("the first call must return a step");
+    };
+    assert_eq!(step.kind, StepKind::Form);
+    let values: BTreeMap<String, String> = [("username", username), ("password", "pw")]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    match flow.submit(values).await.unwrap() {
+        LoginProgress::Done(account) => account,
+        LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
+    }
 }
