@@ -76,9 +76,11 @@ workspace are green in CI on all three OSes.
 - **Release manifest:** project build id; launcher and prestarter artifacts
   per OS/arch, including the Linux AppImage variant of the launcher.
 - **Storage layout:** content-addressed objects, stable manifest paths. The
-  refs of test profiles live under the `test/` prefix; the storage serves
-  `test/` only to requests with the access token of a player with the right
-  (one storage rule for all test servers). Objects stay public.
+  refs of test profiles live under the `test/` prefix, which is not publicly
+  readable (one storage rule for all test servers). A tester reads such a
+  ref through a URL with an access query that the backend signs with the
+  storage's own means (S3 presign, CDN signed URL), valid at least 5
+  minutes; the storage only checks that signature. Objects stay public.
 - Streaming BLAKE3, Ed25519 sign/verify against a key list, placeholder
   substitution.
 - **Spec draft (English), OpenAPI 3.1:** meta (spec version, required
@@ -87,8 +89,9 @@ workspace are green in CI on all three OSes.
   steps `form` / `external`; refresh; logout; account (username,
   UUID, skin URL); profiles (with an optional version line that the backend
   copies from the profile manifest, and a `test` flag: the backend lists a
-  test server only to players with the right, and refuses to start it for
-  others with `403`); game sessions create / extend / revoke;
+  test server only to players with the right, with a signed `manifest_url`,
+  and refuses to start it for others with `403`); game sessions create /
+  extend / revoke;
   one error format; spec-version handshake; optional Yggdrasil section
   marked "needed for authlib-injector or a patched authlib".
 
@@ -128,8 +131,9 @@ object or manifest is rejected.
 - Profiles and storage served from a local directory produced by `publish`.
 - Test servers: the profiles published under `test/`, and
   `--tester <username>`. Only a tester gets them in `/profiles` (with
-  `test: true`), may start them (others get `403`) and may read `test/` in
-  storage with his access token.
+  `test: true`) and may start them (others get `403`). Their refs are served
+  only with the short-lived key that the listed `manifest_url` carries
+  (`--ref-key-ttl-secs`, default 300).
 - Game sessions with TTL, extend and revoke.
 - Optional Yggdrasil section, so a local Minecraft server with
   authlib-injector accepts clients.
@@ -161,13 +165,13 @@ integration tests.
    deleted); assets shared per index with `virtual` / `map_to_resources`;
    retries and resume; the contact lines of the last verified manifest kept
    in the data directory for errors before the backend answers. Play takes
-   `manifest_url` and `test` from a fresh `GET /profiles`, so a profile that
-   left the list cannot be started; for a test profile it sends the access
-   token with its ref request and with no other storage request. Play
-   reports its phase (preparing, waiting for the sync lock, checking,
-   downloading, starting, running) and can be cancelled until the game
-   starts: a cancel releases the locks, starts no game session and keeps
-   partial downloads, which the next Play resumes.
+   `manifest_url` from a fresh `GET /profiles`, so it may expire and a
+   profile that left the list cannot be started; the launcher never shows
+   or logs the query of a `manifest_url`. Play reports its phase
+   (preparing, waiting for the sync lock, checking, downloading, starting,
+   running) and can be cancelled until the game starts: a cancel releases
+   the locks, starts no game session and keeps partial downloads, which the
+   next Play resumes.
 4. **Verification state and watchers** — verify on Play for the selected
    profile only; "verified" state tied to the optional-mod selection; OS
    change notifications on strict paths and Java; skip re-hashing when
@@ -200,10 +204,12 @@ and a current Fabric or NeoForge) start through a dev harness.
   console, data directory, RAM slider, tray), error display with copying,
   prestarter update window, tray menu.
 - Decided by the author: the project sets the UI language in
-  `launcher.toml` (`language`, else `default_language`); one RAM value for
-  all servers; Cancel during preparation, checking and download;
-  «Скопировать» next to error details copies the whole log text, since one
-  error cannot be singled out of it, and the logs view copies its console;
+  `launcher.toml` (`language`, else `default_language`, built-in English);
+  one RAM value for all servers; Cancel during preparation, checking and
+  download; «Скопировать» next to error details copies the whole log text,
+  since one error cannot be singled out of it (the game's console for a
+  game error, else the launcher's own log of this run), and the logs view
+  copies its console;
   selectable text in every text view; the test servers tab only when the
   player has access to at least one test server.
 
@@ -215,8 +221,9 @@ and a current Fabric or NeoForge) start through a dev harness.
 
 - GPUI pinned exactly. Screens as designed in M5. UI in Russian and
   English: the project picks one with `language` in `launcher.toml` (M8),
-  and `default_language` applies when `language` is not set; no OS-locale
-  detection and no language setting for the player.
+  and `default_language` (built-in `en`) applies only when `language` is
+  not set; the demo binary uses English. No OS-locale detection and no
+  language setting for the player.
 - Tray: one icon. By default the launcher hides to the tray while a game
   runs and when its window is closed; in tray mode it keeps no window and
   stays near idle; a setting disables hiding. «Открыть лаунчер» always shows
@@ -247,8 +254,10 @@ and a current Fabric or NeoForge) start through a dev harness.
 - Text: all text the launcher shows (messages, errors and their details,
   logs) can be selected with the mouse, copied with Ctrl+C and selected whole
   with Ctrl+A (Cmd on macOS). Error dialogs have «Скопировать» next to
-  «Подробности», which copies the whole log text: a single error cannot be
-  singled out of it. The logs view copies the selected console.
+  «Подробности», which copies the whole log text, as a single error cannot
+  be singled out of it: the game's console for a game error, otherwise the
+  launcher's own log of this run, kept in memory and bounded. The logs view
+  copies the selected console.
 - Account skin with disk cache; backend errors shown verbatim; admin
   contacts in errors come from the manifest for Play errors and from the
   lines kept by M4 for start errors (none before the first verified
@@ -338,8 +347,8 @@ templates to its own working, branded launcher against `serve --memory`.
 **Depends on:** M8 (the spec part may start after M3)
 
 - Spec (OpenAPI and formats) in English and Russian.
-- Guides: implementing a backend (including test servers and the storage
-  rule for `test/`); client repository and publishing
+- Guides: implementing a backend (including test servers, signed URLs and
+  the storage rule for `test/`); client repository and publishing
   (including storage and CDN caching guidance for manifests); launcher
   template and branding; writing plugins.
 - README.
@@ -378,11 +387,7 @@ behaviour.
     reaches the running launcher (shared with M7's prestarter ↔ launcher
     signalling);
   - a selectable text element: the pinned GPUI selects text only in Zed's
-    editor, and `TextLayout::index_for_position` is the building block;
-  - the built-in `default_language` and the demo binary's language, which
-    has no `launcher.toml` (proposed: English);
-  - which log «Скопировать» copies for an error outside a game, where there
-    is no game console (proposed: the launcher's own log of this run).
+    editor, and `TextLayout::index_for_position` is the building block.
 - **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
   launcher signalling.
 - **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
