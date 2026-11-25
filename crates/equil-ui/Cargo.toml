@@ -21,11 +21,16 @@ gpui_platform.workspace = true
 gpui_tokio.workspace = true
 image.workspace = true
 open.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 unic-langid.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 ksni.workspace = true

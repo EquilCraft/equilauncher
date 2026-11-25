@@ -52,7 +52,7 @@ pub fn mix(base: Hsla, tint: Hsla, share: f32) -> Hsla {
 
 /// The name shown with the mark: the branding's, else the backend's, else the
 /// build's own.
-fn brand_name(model: &LauncherModel) -> SharedString {
+pub fn brand_name(model: &LauncherModel) -> SharedString {
     model
         .config
         .branding

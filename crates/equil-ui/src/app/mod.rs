@@ -30,7 +30,7 @@ use crate::theme::Theme;
 
 pub use heads::physical_px;
 pub use lifecycle::close_handler;
-pub use login_layout::{login_layout, splash_layout};
+pub use login_layout::{brand_name, login_layout, splash_layout};
 pub use model::{
     AccountRow, CopySource, Core, Dialog, DialogSpec, LauncherModel, LoginReason, ModelAction,
     Notice, Overlay, Route, SelectTarget, StartError, StartErrorKind, select_target,
