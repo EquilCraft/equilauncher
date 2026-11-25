@@ -76,6 +76,34 @@ impl Shared {
         self.dir.join(ACCOUNTS_FILE)
     }
 
+    /// The secret store may block, and the OS one starts its own runtime, so
+    /// it never runs on an async worker.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
+    ) -> Result<T, AccountsError> {
+        let store = Arc::clone(&self.secrets);
+        tokio::task::spawn_blocking(move || f(store.as_ref()))
+            .await
+            .map_err(|e| SecretError::Io(io::Error::other(e)))?
+            .map_err(AccountsError::from)
+    }
+
+    async fn secret_get(&self, key: &str) -> Result<Option<Secret>, AccountsError> {
+        let key = key.to_owned();
+        self.blocking(move |s| s.get(&key)).await
+    }
+
+    async fn secret_set(&self, key: &str, secret: &Secret) -> Result<(), AccountsError> {
+        let (key, secret) = (key.to_owned(), secret.clone());
+        self.blocking(move |s| s.set(&key, &secret)).await
+    }
+
+    async fn secret_delete(&self, key: &str) -> Result<(), AccountsError> {
+        let key = key.to_owned();
+        self.blocking(move |s| s.delete(&key)).await
+    }
+
     async fn lock(&self) -> Result<FileLock, AccountsError> {
         Ok(lock_path_async(&self.dir.join(LOCK_FILE)).await?)
     }
@@ -174,7 +202,7 @@ impl Accounts {
         }
 
         let _lock = self.shared.lock().await?;
-        self.shared.secrets.delete(&refresh_key(uuid))?;
+        self.shared.secret_delete(&refresh_key(uuid)).await?;
         let mut accounts = self.shared.list()?;
         accounts.retain(|a| a.uuid != uuid);
         store::save(&self.shared.accounts_path(), &accounts)
@@ -270,8 +298,8 @@ impl ActiveAccount {
         let key = refresh_key(self.inner.info.uuid);
         let _lock = shared.lock().await?;
         let current = shared
-            .secrets
-            .get(&key)?
+            .secret_get(&key)
+            .await?
             .ok_or(AccountsError::SessionExpired)?;
         let tokens = match shared.api.refresh(&current).await {
             Ok(tokens) => tokens,
@@ -282,7 +310,7 @@ impl ActiveAccount {
             }
             Err(error) => return Err(error.into()),
         };
-        shared.secrets.set(&key, &tokens.refresh_token)?;
+        shared.secret_set(&key, &tokens.refresh_token).await?;
         let fresh = Cached::new(&tokens);
         let token = fresh.token.clone();
         *cached = Some(fresh);
@@ -297,8 +325,8 @@ impl ActiveAccount {
         };
         let shared = &self.inner.shared;
         let refresh = shared
-            .secrets
-            .get(&refresh_key(self.inner.info.uuid))?
+            .secret_get(&refresh_key(self.inner.info.uuid))
+            .await?
             .ok_or(AccountsError::SessionExpired)?;
         shared.logout_quietly(&access, &refresh).await;
         Ok(())

@@ -22,7 +22,7 @@ pub struct StartState {
     /// The technical text of the error card is open.
     details_open: bool,
     /// The walk from launch to the first screen; dropping it cancels it.
-    task: Option<Task<()>>,
+    pub(super) task: Option<Task<()>>,
 }
 
 impl StartState {
@@ -141,10 +141,18 @@ impl LauncherModel {
         let config = std::rc::Rc::clone(&self.config);
         match &config.mode {
             Mode::Demo => self.demo_start(cx),
-            Mode::Project(core_config) => match self.connect(core_config.clone(), cx) {
-                Ok(()) => self.begin(cx),
-                Err(error) => self.set_route(Route::StartFailed(error), cx),
-            },
+            Mode::Project(core_config) => {
+                let task = self.open_secrets(core_config.clone(), cx, Self::connected);
+                self.start.task = Some(task);
+            }
+        }
+    }
+
+    /// What follows `connect`: the first request, or the failure screen.
+    pub(super) fn connected(&mut self, result: Result<(), StartError>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => self.begin(cx),
+            Err(error) => self.set_route(Route::StartFailed(error), cx),
         }
     }
 

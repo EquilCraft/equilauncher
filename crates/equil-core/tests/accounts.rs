@@ -13,7 +13,7 @@ use equil_api::client::ApiClient;
 use equil_api::wire::StepKind;
 use equil_core::accounts::{
     AccountInfo, Accounts, AccountsError, ActiveAccount, FileStore, LoginProgress, MemoryStore,
-    SecretStore,
+    SecretError, SecretStore,
 };
 use equil_publisher::serve::{ExtraStep, RunningServer};
 use support::{FixtureRepo, publish_fixture, start_backend};
@@ -434,4 +434,42 @@ async fn a_file_store_works_across_accounts_instances() {
 
     let text = std::fs::read_to_string(env.data.path().join("secrets.json")).unwrap();
     assert!(text.contains(&format!("refresh:{}", steve.info().uuid)));
+}
+
+/// Starts a runtime inside every call, as the zbus-based OS store does. That
+/// panics on an async worker, so the accounts code must call it elsewhere.
+struct NestedRuntimeStore(MemoryStore);
+
+fn nested_block_on() -> Result<(), SecretError> {
+    tokio::runtime::Runtime::new()?.block_on(async {});
+    Ok(())
+}
+
+impl SecretStore for NestedRuntimeStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        nested_block_on()?;
+        self.0.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<(), SecretError> {
+        nested_block_on()?;
+        self.0.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        nested_block_on()?;
+        self.0.delete(key)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_that_starts_a_runtime_works_for_login_refresh_and_remove() {
+    let env = Env::new(|o| o.access_ttl = Duration::from_secs(1)).await;
+    let store: Arc<dyn SecretStore> = Arc::new(NestedRuntimeStore(MemoryStore::new()));
+    let accounts = Accounts::new(env.api.clone(), env.data.path().to_owned(), store, 3);
+    let active = log_in(&accounts, "Steve").await.unwrap();
+    // The short-lived token forces a refresh: a get and a set.
+    active.access_token().await.unwrap();
+    accounts.remove(active.info().uuid).await.unwrap();
+    assert!(accounts.list().unwrap().is_empty());
 }

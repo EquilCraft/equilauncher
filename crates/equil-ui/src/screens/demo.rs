@@ -216,10 +216,8 @@ impl LauncherModel {
     fn connect_demo(&mut self, url: Url, key: PublicKey, cx: &mut Context<Self>) {
         self.finish_demo_form(cx);
         let config = CoreConfig::new(self.config.project_name.clone(), url, vec![key]);
-        match self.connect(config, cx) {
-            Ok(()) => self.begin(cx),
-            Err(error) => self.set_route(Route::StartFailed(error), cx),
-        }
+        let task = self.open_secrets(config, cx, Self::connected);
+        self.start.task = Some(task);
     }
 
     /// "Подключиться" on J1: checks the address, asks `/meta`, pins the key.

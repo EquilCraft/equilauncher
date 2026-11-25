@@ -106,10 +106,10 @@ impl LoginFlow {
             };
             if has_room {
                 let key = refresh_key(info.uuid);
-                shared.secrets.set(&key, &tokens.refresh_token)?;
+                shared.secret_set(&key, &tokens.refresh_token).await?;
                 if let Err(error) = store::save(&shared.accounts_path(), &accounts) {
                     // Do not keep a token nobody can find.
-                    let _ = shared.secrets.delete(&key);
+                    let _ = shared.secret_delete(&key).await;
                     return Err(error);
                 }
             }

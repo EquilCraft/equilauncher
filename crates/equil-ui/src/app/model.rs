@@ -8,7 +8,8 @@ use std::sync::Arc;
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::{Meta, ProfileInfo};
 use equil_core::accounts::{
-    AccountInfo, Accounts, AccountsError, ActiveAccount, open_secret_store,
+    AccountInfo, Accounts, AccountsError, ActiveAccount, SecretBackend, SecretStore,
+    open_secret_store,
 };
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::{self, InstanceLock, Layout};
@@ -363,6 +364,27 @@ impl LauncherModel {
         }));
     }
 
+    /// Opens the secret store off the UI thread (the OS store may talk to the
+    /// session bus), then runs `connect` and `then` with its result.
+    pub fn open_secrets(
+        &mut self,
+        config: CoreConfig,
+        cx: &mut Context<Self>,
+        then: fn(&mut Self, Result<(), StartError>, &mut Context<Self>),
+    ) -> Task<()> {
+        let name = config.project_name.clone();
+        let root = self.layout.root().to_owned();
+        let probe = cx.background_spawn(async move { open_secret_store(&name, &root) });
+        cx.spawn(async move |this, cx| {
+            let (secrets, backend) = probe.await;
+            this.update(cx, |model, cx| {
+                let result = model.connect(config, secrets, backend, cx);
+                then(model, result, cx);
+            })
+            .ok();
+        })
+    }
+
     /// Builds the core for `config`, loads the player's settings and starts
     /// following the games. Nothing here talks to the backend.
     ///
@@ -370,6 +392,8 @@ impl LauncherModel {
     pub fn connect(
         &mut self,
         config: CoreConfig,
+        secrets: Arc<dyn SecretStore>,
+        backend: SecretBackend,
         cx: &mut Context<Self>,
     ) -> Result<(), StartError> {
         let contacts = self.last_contacts();
@@ -381,7 +405,6 @@ impl LauncherModel {
                 contacts.clone(),
             )
         })?;
-        let (secrets, backend) = open_secret_store(&config.project_name, self.layout.root());
         tracing::info!(?backend, "the secret store is open");
         let accounts = Accounts::new(
             api.clone(),
