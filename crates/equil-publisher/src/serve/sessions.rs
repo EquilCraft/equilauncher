@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::ApiError;
 use super::auth::{Authed, parse_body};
-use super::profiles::is_published;
+use super::profiles::{Kind, kind_of};
 use super::state::{AppState, random_hex};
 
 struct Session {
@@ -144,14 +144,20 @@ pub(super) async fn create(
     body: Bytes,
 ) -> Result<Json<GameSession>, ApiError> {
     let request: CreateSession = parse_body(&body)?;
-    let published = match ProfileId::new(&request.profile_id) {
-        Ok(id) => is_published(&state.storage_dir, &id)
+    let kind = match ProfileId::new(&request.profile_id) {
+        Ok(id) => kind_of(&state.storage_dir, &id)
             .await
             .map_err(ApiError::internal)?,
-        Err(_) => false,
+        Err(_) => None,
     };
-    if !published {
-        return Err(ApiError::not_found("Unknown profile."));
+    match kind {
+        None => return Err(ApiError::not_found("Unknown profile.")),
+        Some(Kind::Test) if !state.is_tester(&authed.account.username) => {
+            return Err(ApiError::forbidden(
+                "This account may not play this profile.",
+            ));
+        }
+        Some(_) => {}
     }
     let created = state.sessions.create(authed.account.uuid);
     let ttl = state.sessions.ttl().as_secs();

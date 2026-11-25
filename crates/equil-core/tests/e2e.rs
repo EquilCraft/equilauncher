@@ -35,7 +35,7 @@ use equil_format::paths::ProfileId;
 use equil_format::platform::Platform;
 use equil_format::sign::SecretKey;
 use equil_publisher::publish::{MojangUrls, PublishOptions, publish};
-use equil_publisher::serve::RunningServer;
+use equil_publisher::serve::{RunningServer, ServeOptions};
 use equil_publisher::storage::open_store;
 use support::{FixtureRepo, signing_key, start_backend};
 use tempfile::TempDir;
@@ -272,15 +272,30 @@ impl Env {
     /// without it the default URLs are used, which a profile without a
     /// `minecraft_version` never contacts.
     async fn with_mojang(profile: &str, mojang: Option<MojangUrls>) -> Self {
-        Self::build(profile, mojang, false).await
+        Self::build(profile, mojang, false, |_| ()).await
+    }
+
+    /// `main` is a test server that only Steve sees; its ref keys live 1 s.
+    async fn test_server() -> Self {
+        let profile = format!("test = true\n{PROFILE}");
+        Self::build(&profile, None, false, |options| {
+            options.testers = ["Steve".to_owned()].into();
+            options.ref_key_ttl = Duration::from_secs(1);
+        })
+        .await
     }
 
     /// Two profiles, `main` and `second`, on the same runtime `java17`.
     async fn two_profiles() -> Self {
-        Self::build(PROFILE, None, true).await
+        Self::build(PROFILE, None, true, |_| ()).await
     }
 
-    async fn build(profile: &str, mojang: Option<MojangUrls>, second: bool) -> Self {
+    async fn build(
+        profile: &str,
+        mojang: Option<MojangUrls>,
+        second: bool,
+        adjust: impl FnOnce(&mut ServeOptions),
+    ) -> Self {
         let repo = FixtureRepo::new();
         repo.write("main/profile.toml", profile.as_bytes());
         if second {
@@ -297,6 +312,7 @@ impl Env {
         // Sessions live 3 s, so they are extended every second.
         let (server, api) = start_backend(&storage, |o| {
             o.session_ttl = Duration::from_secs(3);
+            adjust(o);
         })
         .await;
         let proxy = Proxy::start(server.base_url.clone()).await;
@@ -390,7 +406,7 @@ impl Env {
 
 fn request(profile: &ProfileInfo) -> PlayRequest {
     PlayRequest {
-        profile: profile.clone(),
+        profile_id: profile.id.clone(),
         selection: None,
         max_memory_mib: 512,
     }
@@ -1208,4 +1224,48 @@ async fn a_cancel_after_running_leaves_the_game_to_exit_normally() {
     assert_eq!(outcome.exit.code, Some(0));
     assert!(outcome.exit.session_ok);
     assert_eq!(env.proxy.session_ids().len(), 1);
+}
+
+#[tokio::test]
+async fn a_tester_plays_a_test_server_after_the_listed_key_expired() {
+    let env = Env::test_server().await;
+    let steve = env.log_in("Steve").await;
+    let listed = env.profile(&steve).await;
+    assert!(listed.test);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The URL of the old listing is dead, so Play must list again.
+    let old = reqwest::get(listed.manifest_url.clone()).await.unwrap();
+    assert_eq!(old.status(), StatusCode::FORBIDDEN);
+
+    let outcome = env
+        .instance()
+        .play(&steve, request(&listed), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(outcome.exit.session_ok);
+    assert_eq!(env.proxy.session_ids().len(), 1);
+}
+
+#[tokio::test]
+async fn a_player_without_the_right_cannot_play_a_test_server() {
+    let env = Env::test_server().await;
+    let alex = env.log_in("Alex").await;
+    let instance = env.instance();
+    let play_request = PlayRequest {
+        profile_id: "main".to_owned(),
+        selection: None,
+        max_memory_mib: 512,
+    };
+
+    let error = instance.profile(&alex, "main").await.unwrap_err();
+    assert!(matches!(error, InstanceError::ProfileUnavailable));
+    assert_eq!(
+        error.to_string(),
+        "this server is not available to this account"
+    );
+    let result = instance.play(&alex, play_request, events()).await;
+    assert!(matches!(result, Err(InstanceError::ProfileUnavailable)));
+    assert!(env.proxy.session_ids().is_empty());
+    assert!(!env.game_dir().join("started").exists());
 }

@@ -70,6 +70,12 @@ enum Command {
         access_ttl_secs: u64,
         #[arg(long, default_value_t = 300, value_name = "SECONDS")]
         session_ttl_secs: u64,
+        /// A username that sees test profiles and may play them; repeatable.
+        #[arg(long = "tester", value_name = "USERNAME")]
+        testers: Vec<String>,
+        /// How long the key in a test profile's manifest URL works.
+        #[arg(long, default_value_t = 300, value_name = "SECONDS")]
+        ref_key_ttl_secs: u64,
     },
 }
 
@@ -144,6 +150,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             extra_step,
             access_ttl_secs,
             session_ttl_secs,
+            testers,
+            ref_key_ttl_secs,
         } => {
             eprintln!("demo backend: accepts any password, not for production");
             let server = spawn(ServeOptions {
@@ -152,6 +160,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 extra_step,
                 access_ttl: Duration::from_secs(access_ttl_secs),
                 session_ttl: Duration::from_secs(session_ttl_secs),
+                testers: testers.into_iter().collect(),
+                ref_key_ttl: Duration::from_secs(ref_key_ttl_secs),
             })
             .await
             .context("cannot start the demo backend")?;

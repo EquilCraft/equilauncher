@@ -38,6 +38,10 @@ pub enum InstanceError {
     AlreadyPlaying,
     #[error("invalid profile id: {0}")]
     ProfileId(#[from] PathError),
+    /// The backend's profile list has no such profile for this account. A
+    /// test server is listed only to its testers, so it looks the same.
+    #[error("this server is not available to this account")]
+    ProfileUnavailable,
     /// A backend error; its message is for the player.
     #[error("{0}")]
     Api(#[from] ClientError),
@@ -120,7 +124,9 @@ fn contacts_suffix(contacts: &Contacts) -> String {
 /// What to play.
 #[derive(Debug, Clone)]
 pub struct PlayRequest {
-    pub profile: ProfileInfo,
+    /// The id of a profile in the backend's list; Play reads the list again
+    /// itself, because a test server's `manifest_url` expires.
+    pub profile_id: String,
     /// The optional mod groups that are on; `None` is the manifest's default.
     pub selection: Option<ModSelection>,
     pub max_memory_mib: u32,
@@ -223,6 +229,28 @@ impl Instance {
         })
     }
 
+    /// The profile `id` as the backend lists it to `account` right now.
+    ///
+    /// The list is fetched every time: a test profile's `manifest_url` carries
+    /// a short-lived key, so an old one must not be reused. The URL's query is
+    /// a secret; never show or log it.
+    pub async fn profile(
+        &self,
+        account: &ActiveAccount,
+        id: &str,
+    ) -> Result<ProfileInfo, InstanceError> {
+        let profiles = account
+            .authorized(|token| {
+                let api = &self.api;
+                async move { api.profiles(&token).await }
+            })
+            .await?;
+        profiles
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or(InstanceError::ProfileUnavailable)
+    }
+
     /// Syncs the profile and runs its game for `account`; returns when the
     /// game has ended. An instance runs any number of games at once, but
     /// never one profile twice for the same account, here or in another
@@ -233,7 +261,7 @@ impl Instance {
         req: PlayRequest,
         events: PlayEvents,
     ) -> Result<PlayOutcome, InstanceError> {
-        let id = ProfileId::new(&req.profile.id)?;
+        let id = ProfileId::new(&req.profile_id)?;
         let cancel = &events.cancel;
         events.phase.send_replace(PlayPhase::Preparing);
         if cancel.is_cancelled() {
@@ -262,9 +290,12 @@ impl Instance {
         if waited {
             events.phase.send_replace(PlayPhase::Preparing);
         }
+        // Right before the manifest, after any wait for the lock: the key in
+        // a test profile's URL expires.
+        let profile = or_cancel(cancel, self.profile(account, &req.profile_id)).await?;
         let (manifest, manifest_hash) = fetch_manifest(
             &dl,
-            &req.profile.manifest_url,
+            &profile.manifest_url,
             &id,
             &self.config.public_keys,
             &self.layout,
@@ -464,7 +495,7 @@ impl Instance {
         let session = account
             .authorized(|token| {
                 let api = &self.api;
-                let profile_id = &req.profile.id;
+                let profile_id = &req.profile_id;
                 async move { api.create_session(&token, profile_id).await }
             })
             .await?;

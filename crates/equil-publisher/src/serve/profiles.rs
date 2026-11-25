@@ -12,7 +12,7 @@ use equil_api::wire::{Meta, ProfileInfo, ProfileList, ProjectInfo};
 use equil_format::manifest::Manifest;
 use equil_format::paths::ProfileId;
 use equil_format::signed_ref::SignedRef;
-use equil_format::storage::object_key;
+use equil_format::storage::{object_key, profile_ref_key, test_profile_ref_key};
 use url::Url;
 
 use super::ApiError;
@@ -20,9 +20,18 @@ use super::state::AppState;
 
 pub(super) const PROJECT_NAME: &str = "equilauncher demo";
 
-/// The profiles that have a `current.json`, sorted by id.
-async fn published_profiles(storage_dir: &Path) -> io::Result<Vec<ProfileId>> {
-    let mut entries = match tokio::fs::read_dir(storage_dir.join("profiles")).await {
+/// Where a profile's ref lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Kind {
+    /// `profiles/<id>/current.json`, readable by anyone.
+    Public,
+    /// `test/profiles/<id>/current.json`, behind a keyed URL.
+    Test,
+}
+
+/// The ids that have a `current.json` under `<storage>/<root>/`, sorted.
+async fn scan_ids(storage_dir: &Path, root: &str) -> io::Result<Vec<ProfileId>> {
+    let mut entries = match tokio::fs::read_dir(storage_dir.join(root)).await {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -47,26 +56,51 @@ async fn published_profiles(storage_dir: &Path) -> io::Result<Vec<ProfileId>> {
     Ok(ids)
 }
 
-fn ref_path(storage_dir: &Path, id: &ProfileId) -> std::path::PathBuf {
-    storage_dir
-        .join("profiles")
-        .join(id.as_str())
-        .join("current.json")
+/// The profiles that have a `current.json` in `profiles/` or `test/profiles/`,
+/// sorted by id. An id in both places counts as a test profile.
+async fn published_profiles(storage_dir: &Path) -> io::Result<Vec<(ProfileId, Kind)>> {
+    let test = scan_ids(storage_dir, "test/profiles").await?;
+    let public = scan_ids(storage_dir, "profiles").await?;
+    let mut all: Vec<_> = public
+        .into_iter()
+        .filter(|id| test.binary_search(id).is_err())
+        .map(|id| (id, Kind::Public))
+        .collect();
+    all.extend(test.into_iter().map(|id| (id, Kind::Test)));
+    all.sort();
+    Ok(all)
 }
 
-/// Whether the profile has a `current.json`.
-pub(super) async fn is_published(storage_dir: &Path, id: &ProfileId) -> io::Result<bool> {
-    match tokio::fs::metadata(ref_path(storage_dir, id)).await {
+fn ref_path(storage_dir: &Path, id: &ProfileId, kind: Kind) -> std::path::PathBuf {
+    let key = match kind {
+        Kind::Public => profile_ref_key(id),
+        Kind::Test => test_profile_ref_key(id),
+    };
+    storage_dir.join(key)
+}
+
+async fn is_file(path: &Path) -> io::Result<bool> {
+    match tokio::fs::metadata(path).await {
         Ok(meta) => Ok(meta.is_file()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-/// The key of the first readable `profiles/*/current.json`.
-async fn first_public_key(storage_dir: &Path, ids: &[ProfileId]) -> Option<String> {
-    for id in ids {
-        let Ok(bytes) = tokio::fs::read(ref_path(storage_dir, id)).await else {
+/// Where the profile's `current.json` is, if it has one; a test ref wins.
+pub(super) async fn kind_of(storage_dir: &Path, id: &ProfileId) -> io::Result<Option<Kind>> {
+    for kind in [Kind::Test, Kind::Public] {
+        if is_file(&ref_path(storage_dir, id, kind)).await? {
+            return Ok(Some(kind));
+        }
+    }
+    Ok(None)
+}
+
+/// The key of the first readable ref.
+async fn first_public_key(storage_dir: &Path, ids: &[(ProfileId, Kind)]) -> Option<String> {
+    for (id, kind) in ids {
+        let Ok(bytes) = tokio::fs::read(ref_path(storage_dir, id, *kind)).await else {
             continue;
         };
         if let Ok(signed) = SignedRef::from_json(&bytes) {
@@ -85,8 +119,12 @@ enum ManifestReadError {
     Format(#[from] equil_format::FormatError),
 }
 
-async fn read_manifest(storage_dir: &Path, id: &ProfileId) -> Result<Manifest, ManifestReadError> {
-    let signed = SignedRef::from_json(&tokio::fs::read(ref_path(storage_dir, id)).await?)?;
+async fn read_manifest(
+    storage_dir: &Path,
+    id: &ProfileId,
+    kind: Kind,
+) -> Result<Manifest, ManifestReadError> {
+    let signed = SignedRef::from_json(&tokio::fs::read(ref_path(storage_dir, id, kind)).await?)?;
     let object = storage_dir.join(object_key(&signed.hash));
     Ok(Manifest::from_json(&tokio::fs::read(object).await?)?)
 }
@@ -94,8 +132,8 @@ async fn read_manifest(storage_dir: &Path, id: &ProfileId) -> Result<Manifest, M
 /// `minecraft_version` of the profile's current manifest. The demo trusts its
 /// own storage directory and does not verify the signature; a manifest that
 /// cannot be read gives no version.
-async fn minecraft_version(storage_dir: &Path, id: &ProfileId) -> Option<String> {
-    match read_manifest(storage_dir, id).await {
+async fn minecraft_version(storage_dir: &Path, id: &ProfileId, kind: Kind) -> Option<String> {
+    match read_manifest(storage_dir, id, kind).await {
         Ok(manifest) => manifest.minecraft_version,
         Err(e) => {
             tracing::warn!(profile = %id, "cannot read the manifest for the version line: {e}");
@@ -125,23 +163,38 @@ pub(super) async fn meta(State(state): State<Arc<AppState>>) -> Result<Json<Meta
 
 pub(super) async fn list(
     State(state): State<Arc<AppState>>,
-    _authed: super::auth::Authed,
+    authed: super::auth::Authed,
 ) -> Result<Json<ProfileList>, ApiError> {
     let ids = published_profiles(&state.storage_dir)
         .await
         .map_err(ApiError::internal)?;
     let storage = storage_url(&state)?;
+    let tester = state.is_tester(&authed.account.username);
     let mut profiles = Vec::with_capacity(ids.len());
-    for id in ids {
-        let manifest_url = storage
-            .join(&equil_format::storage::profile_ref_key(&id))
-            .map_err(ApiError::internal)?;
+    for (id, kind) in ids {
+        let test = kind == Kind::Test;
+        // Test servers are listed only to testers.
+        if test && !tester {
+            continue;
+        }
+        let key = if test {
+            test_profile_ref_key(&id)
+        } else {
+            profile_ref_key(&id)
+        };
+        let mut manifest_url = storage.join(&key).map_err(ApiError::internal)?;
+        if test {
+            // A fresh short-lived key on every listing.
+            manifest_url
+                .query_pairs_mut()
+                .append_pair("key", &state.issue_ref_key(&id));
+        }
         profiles.push(ProfileInfo {
             name: id.to_string(),
             id: id.to_string(),
             description: None,
-            version: minecraft_version(&state.storage_dir, &id).await,
-            test: false,
+            version: minecraft_version(&state.storage_dir, &id, kind).await,
+            test,
             manifest_url,
         });
     }

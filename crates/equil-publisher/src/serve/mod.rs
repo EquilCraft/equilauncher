@@ -7,8 +7,10 @@ mod auth;
 mod profiles;
 mod sessions;
 mod state;
+mod storage;
 mod yggdrasil;
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,6 +42,10 @@ pub struct ServeOptions {
     pub access_ttl: Duration,
     /// Lifetime of a game session, also the `expires_in` of `extend`.
     pub session_ttl: Duration,
+    /// Usernames that see test profiles and may play them.
+    pub testers: BTreeSet<String>,
+    /// How long the key in a test profile's `manifest_url` works.
+    pub ref_key_ttl: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -112,6 +118,8 @@ pub async fn spawn(options: ServeOptions) -> Result<RunningServer, ServeError> {
         options.extra_step,
         options.access_ttl,
         options.session_ttl,
+        options.testers,
+        options.ref_key_ttl,
     ));
     let app = router(state);
 
@@ -170,6 +178,10 @@ fn router(state: Arc<AppState>) -> Router {
         // Opened by the player in a browser, so no spec header.
         .route("/demo/external/{flow}", get(auth::confirm_external))
         .nest_service("/storage", ServeDir::new(&state.storage_dir))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            storage::guard_test_refs,
+        ))
         .with_state(state)
 }
 

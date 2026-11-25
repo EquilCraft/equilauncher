@@ -52,6 +52,7 @@ pub enum DownloadError {
     Client(#[source] reqwest::Error),
     #[error("downloading object {hash} failed: {reason}")]
     Failed { hash: Blake3Hash, reason: String },
+    /// `url` has no query or fragment: a signed URL's query is a secret.
     #[error("fetching {url} failed: {reason}")]
     FetchFailed { url: String, reason: String },
     /// The [`CancelToken`] was cancelled.
@@ -63,7 +64,7 @@ pub enum DownloadError {
 #[derive(Debug, thiserror::Error)]
 enum AttemptError {
     #[error("request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
     #[error("unexpected HTTP status {0}")]
@@ -82,6 +83,22 @@ enum AttemptError {
     Url(#[from] url::ParseError),
     #[error("cancelled")]
     Cancelled,
+}
+
+/// `url` without its query and fragment.
+fn redacted(url: &Url) -> String {
+    let mut bare = url.clone();
+    bare.set_query(None);
+    bare.set_fragment(None);
+    bare.to_string()
+}
+
+impl From<reqwest::Error> for AttemptError {
+    /// The error's own text names the URL, which may carry a secret query;
+    /// the callers name the URL themselves.
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error.without_url())
+    }
 }
 
 impl AttemptError {
@@ -324,7 +341,7 @@ impl Downloader {
             .await
             .map_err(|e| {
                 e.into_download(|reason| DownloadError::FetchFailed {
-                    url: url.to_string(),
+                    url: redacted(url),
                     reason,
                 })
             })

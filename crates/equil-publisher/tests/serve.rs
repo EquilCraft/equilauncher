@@ -19,7 +19,7 @@ use equil_format::storage::object_key;
 use equil_publisher::serve::ExtraStep;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::json;
-use support::backend::{Backend, error_of, start, start_with};
+use support::backend::{Backend, error_of, start, start_testers, start_with};
 use support::{Fixture, key};
 use url::Url;
 
@@ -910,4 +910,177 @@ fn the_cli_help_names_the_yggdrasil_limits() {
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("enforce-secure-profile=false"), "{help}");
     assert!(help.contains("certificates"), "{help}");
+}
+
+/// `alpha` stays public; `beta` and `gamma` are test profiles.
+async fn test_fixture() -> Fixture {
+    let fx = Fixture::new();
+    let toml = std::fs::read_to_string(fx.path("beta/profile.toml")).unwrap();
+    for id in ["beta", "gamma"] {
+        fx.write(
+            &format!("{id}/profile.toml"),
+            format!("test = true\n{toml}").as_bytes(),
+        );
+        fx.write(&format!("{id}/client/libraries/lib.jar"), b"library");
+    }
+    fx.publish().await;
+    fx
+}
+
+async fn list_of(backend: &Backend, username: &str) -> Vec<equil_api::wire::ProfileInfo> {
+    let (tokens, _) = backend.login(username).await;
+    let response = backend
+        .authed(Method::GET, "profiles", &tokens.access_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<ProfileList>().await.unwrap().profiles
+}
+
+fn key_of(url: &Url) -> String {
+    url.query_pairs()
+        .find(|(name, _)| name == "key")
+        .unwrap()
+        .1
+        .into_owned()
+}
+
+async fn status_of(backend: &Backend, url: &str) -> StatusCode {
+    backend
+        .client
+        .get(Url::parse(url).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn test_profiles_are_listed_only_to_testers_with_a_keyed_url() {
+    let fx = test_fixture().await;
+    let backend = start_testers(fx.storage.clone(), &["Steve"], Duration::from_secs(300)).await;
+
+    let alex = list_of(&backend, "Alex").await;
+    let ids: Vec<_> = alex.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["alpha"]);
+    assert!(!alex[0].test);
+
+    let steve = list_of(&backend, "Steve").await;
+    let ids: Vec<_> = steve.iter().map(|p| (p.id.as_str(), p.test)).collect();
+    assert_eq!(ids, [("alpha", false), ("beta", true), ("gamma", true)]);
+    assert_eq!(steve[0].manifest_url.query(), None);
+    let beta = &steve[1];
+    assert_eq!(
+        beta.manifest_url.path(),
+        "/storage/test/profiles/beta/current.json"
+    );
+    assert_eq!(beta.manifest_url.query_pairs().count(), 1);
+    assert_eq!(key_of(&beta.manifest_url).len(), 64);
+    // Every listing issues a new key.
+    let again = list_of(&backend, "Steve").await;
+    assert_ne!(key_of(&again[1].manifest_url), key_of(&beta.manifest_url));
+}
+
+#[tokio::test]
+async fn a_test_ref_needs_a_live_key_of_its_own_profile() {
+    let fx = test_fixture().await;
+    let backend = start_testers(fx.storage.clone(), &["Steve"], Duration::from_secs(300)).await;
+    let steve = list_of(&backend, "Steve").await;
+    let beta = steve[1].manifest_url.clone();
+    let gamma_key = key_of(&steve[2].manifest_url);
+    let live = key_of(&beta);
+    let at = |path: &str| backend.url(path).to_string();
+
+    let plain = beta.path().to_owned();
+    assert_eq!(
+        status_of(&backend, &at(&plain)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_of(&backend, &at(&format!("{plain}?key=wrong"))).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_of(&backend, &at(&format!("{plain}?key={gamma_key}"))).await,
+        StatusCode::FORBIDDEN
+    );
+    // Encoded spellings of the same ref, with a live key.
+    for encoded in [
+        "/storage/test/profiles/beta/current%2Ejson",
+        "/storage/%74est/profiles/beta/current.json",
+        "/storage/test%2Fprofiles/beta/current.json",
+        "/storage/test/profiles/%62eta/current.json",
+    ] {
+        assert_eq!(
+            status_of(&backend, &at(&format!("{encoded}?key={live}"))).await,
+            StatusCode::FORBIDDEN,
+            "{encoded}"
+        );
+    }
+    // Other files under test/, and a dot segment, are not reachable either.
+    assert_eq!(
+        status_of(&backend, &at(&format!("/storage/test/?key={live}"))).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_of(
+            &backend,
+            &at(&format!(
+                "/storage/test/profiles/gamma/current.json?key={live}"
+            ))
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    let response = backend.client.get(beta.clone()).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let signed = SignedRef::from_json(&response.bytes().await.unwrap()).unwrap();
+
+    // Objects stay public.
+    let object = at(&format!("/storage/{}", object_key(&signed.hash)));
+    assert_eq!(status_of(&backend, &object).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_test_ref_key_expires() {
+    let fx = test_fixture().await;
+    let backend = start_testers(fx.storage.clone(), &["Steve"], Duration::from_secs(1)).await;
+    let steve = list_of(&backend, "Steve").await;
+    let beta = steve[1].manifest_url.clone();
+    assert_eq!(
+        backend
+            .client
+            .get(beta.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        backend.client.get(beta).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn only_testers_start_a_test_profile() {
+    let fx = test_fixture().await;
+    let backend = start_testers(fx.storage.clone(), &["Steve"], Duration::from_secs(300)).await;
+    let (alex, _) = backend.login("Alex").await;
+    let (steve, _) = backend.login("Steve").await;
+
+    let response = backend.create_session(&alex, "beta").await;
+    assert_eq!(
+        error_of(response, StatusCode::FORBIDDEN).await.code,
+        "forbidden"
+    );
+    let response = backend.create_session(&steve, "beta").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // A public profile is open to everyone.
+    let response = backend.create_session(&alex, "alpha").await;
+    assert_eq!(response.status(), StatusCode::OK);
 }

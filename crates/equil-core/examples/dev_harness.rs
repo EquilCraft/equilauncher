@@ -103,7 +103,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let output = tokio::spawn(print_output(log.clone(), stop_rx));
 
     let request = PlayRequest {
-        profile: profile.clone(),
+        profile_id: profile.id.clone(),
         selection: None,
         max_memory_mib: args.max_memory_mib,
     };

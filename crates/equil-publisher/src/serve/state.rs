@@ -1,12 +1,13 @@
 //! Everything the demo backend remembers: login flows, accounts and tokens.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use equil_api::Secret;
 use equil_api::wire::{Account, Tokens};
+use equil_format::paths::ProfileId;
 use url::Url;
 use uuid::Uuid;
 
@@ -19,6 +20,9 @@ pub(crate) struct AppState {
     pub extra_step: Option<ExtraStep>,
     pub sessions: Sessions,
     access_ttl: Duration,
+    /// Usernames that may list and play test servers.
+    testers: BTreeSet<String>,
+    ref_key_ttl: Duration,
     inner: Mutex<Inner>,
 }
 
@@ -30,6 +34,13 @@ struct Inner {
     access: HashMap<String, Access>,
     /// Refresh token -> username.
     refresh: HashMap<String, String>,
+    /// Key -> the test profile it opens, until it expires.
+    ref_keys: HashMap<String, RefKey>,
+}
+
+struct RefKey {
+    id: ProfileId,
+    expires_at: Instant,
 }
 
 enum Flow {
@@ -66,6 +77,8 @@ impl AppState {
         extra_step: Option<ExtraStep>,
         access_ttl: Duration,
         session_ttl: Duration,
+        testers: BTreeSet<String>,
+        ref_key_ttl: Duration,
     ) -> Self {
         Self {
             base_url,
@@ -73,6 +86,8 @@ impl AppState {
             extra_step,
             sessions: Sessions::new(session_ttl),
             access_ttl,
+            testers,
+            ref_key_ttl,
             inner: Mutex::default(),
         }
     }
@@ -81,6 +96,34 @@ impl AppState {
     // consistent data.
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_tester(&self, username: &str) -> bool {
+        self.testers.contains(username)
+    }
+
+    /// A new key for the ref of test profile `id`; expired keys are dropped.
+    pub fn issue_ref_key(&self, id: &ProfileId) -> String {
+        let key = random_hex();
+        let now = Instant::now();
+        let mut inner = self.lock();
+        inner.ref_keys.retain(|_, known| known.expires_at > now);
+        inner.ref_keys.insert(
+            key.clone(),
+            RefKey {
+                id: id.clone(),
+                expires_at: now + self.ref_key_ttl,
+            },
+        );
+        key
+    }
+
+    /// Whether `key` is live and opens the ref of `id`.
+    pub fn ref_key_opens(&self, key: &str, id: &ProfileId) -> bool {
+        self.lock()
+            .ref_keys
+            .get(key)
+            .is_some_and(|known| known.id == *id && known.expires_at > Instant::now())
     }
 
     pub fn new_flow(&self) -> String {

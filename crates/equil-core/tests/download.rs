@@ -516,6 +516,29 @@ async fn fetch_url_limits_the_length() {
 }
 
 #[tokio::test]
+async fn a_failed_fetch_url_does_not_show_the_query() {
+    let server = serve(&[], Mode::Correct).await;
+    let dl = downloader(&[&server], 1);
+    // One URL the server answers with 404, one nothing listens on.
+    let dead = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap()
+    };
+    for base in [&server.url, &dead] {
+        let url = base
+            .join("test/current.json?key=secret-value#frag")
+            .unwrap();
+        let error = dl.fetch_url(&url, 1000).await.unwrap_err();
+        assert!(matches!(error, DownloadError::FetchFailed { .. }));
+        for shown in [error.to_string(), format!("{error:?}")] {
+            assert!(!shown.contains("secret-value"), "{shown}");
+            assert!(!shown.contains("frag"), "{shown}");
+            assert!(shown.contains("test/current.json"), "{shown}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn refused_range_restarts_within_the_attempt() {
     let objects = vec![data(17, 20_000)];
     let server = serve(&objects, Mode::RangeRefused).await;

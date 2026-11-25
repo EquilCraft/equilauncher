@@ -1,5 +1,6 @@
 //! A demo backend started on a free port, with helpers for launcher requests.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use equil_api::wire::{Account, ErrorBody, LoginResponse, Tokens};
@@ -30,15 +31,39 @@ pub async fn start_with(
     access_ttl: Duration,
     session_ttl: Duration,
 ) -> Backend {
-    let server = spawn(ServeOptions {
+    start_options(ServeOptions {
         storage_dir,
         bind: "127.0.0.1:0".parse().unwrap(),
         extra_step,
         access_ttl,
         session_ttl,
+        testers: BTreeSet::new(),
+        ref_key_ttl: Duration::from_secs(300),
     })
     .await
-    .unwrap();
+}
+
+/// A backend where `testers` may play test profiles and their ref keys live
+/// `ref_key_ttl`.
+pub async fn start_testers(
+    storage_dir: std::path::PathBuf,
+    testers: &[&str],
+    ref_key_ttl: Duration,
+) -> Backend {
+    start_options(ServeOptions {
+        storage_dir,
+        bind: "127.0.0.1:0".parse().unwrap(),
+        extra_step: None,
+        access_ttl: Duration::from_secs(900),
+        session_ttl: Duration::from_secs(300),
+        testers: testers.iter().map(|name| (*name).to_owned()).collect(),
+        ref_key_ttl,
+    })
+    .await
+}
+
+async fn start_options(options: ServeOptions) -> Backend {
+    let server = spawn(options).await.unwrap();
     Backend {
         server,
         client: Client::new(),

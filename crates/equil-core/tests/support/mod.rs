@@ -4,6 +4,7 @@
 // Each test binary uses a subset of these helpers.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -87,7 +88,8 @@ pub async fn publish_fixture(repo: &FixtureRepo) -> (TempDir, SecretKey) {
 }
 
 /// Starts the demo backend over `storage` on a free port. `adjust` edits the
-/// default options (no extra step, 900 s access tokens, 300 s sessions).
+/// default options (no extra step, 900 s access tokens, 300 s sessions, no
+/// testers, 300 s ref keys).
 pub async fn start_backend(
     storage: &TempDir,
     adjust: impl FnOnce(&mut ServeOptions),
@@ -98,6 +100,8 @@ pub async fn start_backend(
         extra_step: None,
         access_ttl: Duration::from_secs(900),
         session_ttl: Duration::from_secs(300),
+        testers: BTreeSet::new(),
+        ref_key_ttl: Duration::from_secs(300),
     };
     adjust(&mut options);
     let server = spawn(options).await.unwrap();
