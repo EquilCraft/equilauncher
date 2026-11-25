@@ -8,6 +8,7 @@ pub mod console;
 pub mod frame;
 pub mod i18n;
 pub mod icon;
+pub mod images;
 pub mod screens;
 pub mod text;
 pub mod theme;

@@ -71,7 +71,7 @@ impl LauncherModel {
         self.profiles.clear();
         self.selected = None;
         self.games.clear();
-        self.heads.clear();
+        self.heads.retain_accounts(|_| false, cx);
         self.load_settings();
         self.overlay = None;
         self.route = Route::Starting;

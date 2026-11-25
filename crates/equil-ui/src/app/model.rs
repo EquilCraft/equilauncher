@@ -469,6 +469,9 @@ impl LauncherModel {
                 AccountRow { info, needs_login }
             })
             .collect();
+        let accounts = &self.accounts;
+        self.heads
+            .retain_accounts(|uuid| accounts.iter().any(|row| row.info.uuid == uuid), cx);
         cx.notify();
     }
 

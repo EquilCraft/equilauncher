@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, FontWeight, Image, ImageFormat, IntoElement, ParentElement, Pixels,
-    RenderOnce, Rgba, SharedString, Styled, Window, div, img, px,
+    AnyElement, App, FontWeight, Image, IntoElement, ParentElement, Pixels, RenderOnce, Rgba,
+    SharedString, Styled, Window, div, img, px,
 };
 
 use crate::components::tag::{TagKind, tag};
 use crate::i18n::t;
+use crate::images::{self, ImageError};
 use crate::theme::theme;
 
 /// The mark's proportions: 1707 x 1793, so its width follows its height.
@@ -22,21 +23,43 @@ const BACKLIGHT_CENTER: f32 = 0.52;
 /// The backlight shows from this mark height (px) up.
 const BACKLIGHT_MIN_HEIGHT: f32 = 48.0;
 
-/// A backlight PNG scaled for one logo height at one pixel scale.
+/// A backlight picture scaled for one logo height at one pixel scale, built
+/// once.
 #[derive(Clone)]
 pub struct BacklightImage {
     /// The logo's height, in logical pixels, this picture is made for.
     pub logo_height: u32,
     /// 1 or 2: the picture holds `1.7 * logo_height * scale` pixels a side.
     pub scale: u32,
-    pub png: Arc<[u8]>,
+    pub image: Arc<Image>,
 }
 
-/// A project's logo: the mark as an SVG and its backlights.
+impl BacklightImage {
+    /// A backlight from its PNG bytes.
+    pub fn new(logo_height: u32, scale: u32, png: Vec<u8>) -> Result<Self, ImageError> {
+        Ok(Self {
+            logo_height,
+            scale,
+            image: images::png(png)?,
+        })
+    }
+}
+
+/// A project's logo: the mark and its backlights, each built once.
 #[derive(Clone)]
 pub struct Logo {
-    pub mark_svg: Arc<[u8]>,
+    pub mark: Arc<Image>,
     pub backlight: Vec<BacklightImage>,
+}
+
+impl Logo {
+    /// A logo from the mark's SVG bytes and its backlights.
+    pub fn new(mark_svg: Vec<u8>, backlight: Vec<BacklightImage>) -> Result<Self, ImageError> {
+        Ok(Self {
+            mark: images::svg(mark_svg)?,
+            backlight,
+        })
+    }
 }
 
 /// The project's branding. A missing part falls back to the demo look.
@@ -141,25 +164,25 @@ impl RenderOnce for BrandMark {
             let (side, center_y) = backlight_box(h);
             let picked = pick_backlight(&logo.backlight, h.round() as u32, self.scale);
             if let Some(picked) = picked {
-                let image = Image::from_bytes(ImageFormat::Png, picked.png.to_vec());
                 root = root.child(
                     div()
                         .absolute()
                         .left(px(w / 2.0 - side / 2.0))
                         .top(px(center_y - side / 2.0))
                         .size(px(side))
-                        .child(img(Arc::new(image)).size(px(side))),
+                        .child(img(Arc::clone(&picked.image)).size(px(side))),
                 );
             }
         }
-        let mark = Image::from_bytes(ImageFormat::Svg, logo.mark_svg.to_vec());
-        root.child(img(Arc::new(mark)).size_full().absolute().top_0().left_0())
+        root.child(img(logo.mark).size_full().absolute().top_0().left_0())
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::ImageFormat;
+
     use super::*;
 
     #[test]
@@ -186,7 +209,7 @@ mod tests {
         BacklightImage {
             logo_height,
             scale,
-            png: Arc::from(vec![scale as u8]),
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, vec![scale as u8])),
         }
     }
 
@@ -198,6 +221,21 @@ mod tests {
         // No 2 x of this height: fall back to 1 x.
         assert_eq!(pick_backlight(&all, 100, 2).map(|b| b.scale), Some(1));
         assert!(pick_backlight(&all, 116, 1).is_none());
+    }
+
+    #[test]
+    fn a_logo_is_built_once_from_its_bytes() {
+        let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"x"].concat();
+        let back = BacklightImage::new(100, 1, png).unwrap();
+        let logo = Logo::new(b"<svg/>".to_vec(), vec![back]).unwrap();
+        let copy = logo.clone();
+        assert!(Arc::ptr_eq(&logo.mark, &copy.mark));
+        assert!(Arc::ptr_eq(
+            &logo.backlight[0].image,
+            &copy.backlight[0].image
+        ));
+        assert!(Logo::new(Vec::new(), Vec::new()).is_err());
+        assert!(BacklightImage::new(100, 1, b"nope".to_vec()).is_err());
     }
 
     #[test]
