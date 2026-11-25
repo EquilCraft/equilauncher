@@ -1,0 +1,210 @@
+//! The brand: what a project supplies (name, logo, gold, tray icon) and the
+//! mark drawn from it, on its backlight (§3.5).
+
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, FontWeight, Image, ImageFormat, IntoElement, ParentElement, Pixels,
+    RenderOnce, Rgba, SharedString, Styled, Window, div, img, px,
+};
+
+use crate::components::tag::{TagKind, tag};
+use crate::i18n::t;
+use crate::theme::theme;
+
+/// The mark's proportions: 1707 x 1793, so its width follows its height.
+const MARK_W: f32 = 1707.0;
+const MARK_H: f32 = 1793.0;
+/// The backlight is this many times the mark's height.
+const BACKLIGHT_RATIO: f32 = 1.7;
+/// Where the backlight is centred, as a share of the mark's height.
+const BACKLIGHT_CENTER: f32 = 0.52;
+/// The backlight shows from this mark height (px) up.
+const BACKLIGHT_MIN_HEIGHT: f32 = 48.0;
+
+/// A backlight PNG scaled for one logo height at one pixel scale.
+#[derive(Clone)]
+pub struct BacklightImage {
+    /// The logo's height, in logical pixels, this picture is made for.
+    pub logo_height: u32,
+    /// 1 or 2: the picture holds `1.7 * logo_height * scale` pixels a side.
+    pub scale: u32,
+    pub png: Arc<[u8]>,
+}
+
+/// A project's logo: the mark as an SVG and its backlights.
+#[derive(Clone)]
+pub struct Logo {
+    pub mark_svg: Arc<[u8]>,
+    pub backlight: Vec<BacklightImage>,
+}
+
+/// The project's branding. A missing part falls back to the demo look.
+#[derive(Clone, Default)]
+pub struct Branding {
+    /// Overrides the name the backend reports.
+    pub name: Option<SharedString>,
+    pub logo: Option<Logo>,
+    pub gold: Option<Rgba>,
+    /// Shows the permanent "Demo" badge.
+    pub demo: bool,
+    pub tray_icon_png: Option<Arc<[u8]>>,
+}
+
+impl Branding {
+    /// The demo build: no logo, the neutral "eq" tile, the badge on.
+    pub fn demo() -> Self {
+        Self {
+            demo: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// The side of the backlight for a mark `height` tall, and the distance of its
+/// centre from the mark's top: 48 gives 82, 100 gives 170, 116 gives 197.
+pub fn backlight_box(height: f32) -> (f32, f32) {
+    (
+        (height * BACKLIGHT_RATIO).round(),
+        height * BACKLIGHT_CENTER,
+    )
+}
+
+/// The width of a mark `height` tall.
+pub fn mark_width(height: f32) -> f32 {
+    height * MARK_W / MARK_H
+}
+
+/// The backlight made for this height, at `scale` or else at 1 x.
+pub fn pick_backlight(
+    images: &[BacklightImage],
+    height: u32,
+    scale: u32,
+) -> Option<&BacklightImage> {
+    let find = |s: u32| {
+        images
+            .iter()
+            .find(|b| b.logo_height == height && b.scale == s)
+    };
+    find(scale).or_else(|| find(1))
+}
+
+/// The amber "Demo" badge to put after the name, in a demo build.
+pub fn demo_badge(branding: &Branding, cx: &App) -> Option<AnyElement> {
+    branding
+        .demo
+        .then(|| tag(t(cx, "common-demo-badge"), TagKind::Demo).into_any_element())
+}
+
+#[derive(IntoElement)]
+struct BrandMark {
+    logo: Option<Logo>,
+    height: f32,
+    scale: u32,
+}
+
+/// The mark `height` tall: the logo over its backlight (from 48 px up), or the
+/// "eq" tile without a logo. `window` tells the pixel scale.
+pub fn brand_mark(branding: &Branding, height: Pixels, window: &Window) -> AnyElement {
+    let scale = if window.scale_factor() > 1.0 { 2 } else { 1 };
+    BrandMark {
+        logo: branding.logo.clone(),
+        height: f32::from(height),
+        scale,
+    }
+    .into_any_element()
+}
+
+impl RenderOnce for BrandMark {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let h = self.height;
+        let Some(logo) = self.logo else {
+            let t = theme(cx);
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(h))
+                .rounded(px((h * 0.22).max(3.0)))
+                .bg(t.raised)
+                .text_color(t.text)
+                .text_size(px(h * 0.5))
+                .line_height(px(h))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("eq")
+                .into_any_element();
+        };
+        let w = mark_width(h);
+        let mut root = div().relative().flex_none().w(px(w)).h(px(h));
+        if h >= BACKLIGHT_MIN_HEIGHT {
+            let (side, center_y) = backlight_box(h);
+            let picked = pick_backlight(&logo.backlight, h.round() as u32, self.scale);
+            if let Some(picked) = picked {
+                let image = Image::from_bytes(ImageFormat::Png, picked.png.to_vec());
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(w / 2.0 - side / 2.0))
+                        .top(px(center_y - side / 2.0))
+                        .size(px(side))
+                        .child(img(Arc::new(image)).size(px(side))),
+                );
+            }
+        }
+        let mark = Image::from_bytes(ImageFormat::Svg, logo.mark_svg.to_vec());
+        root.child(img(Arc::new(mark)).size_full().absolute().top_0().left_0())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backlight_is_one_point_seven_times_the_mark() {
+        assert_eq!(backlight_box(48.0).0, 82.0);
+        assert_eq!(backlight_box(100.0).0, 170.0);
+        assert_eq!(backlight_box(116.0).0, 197.0);
+    }
+
+    #[test]
+    fn the_backlight_centres_on_the_marks_diamond() {
+        assert!((backlight_box(100.0).1 - 52.0).abs() < 1e-4);
+        assert!((backlight_box(48.0).1 - 24.96).abs() < 1e-3);
+        assert!((backlight_box(116.0).1 - 60.32).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_mark_keeps_its_proportions() {
+        let w = mark_width(100.0);
+        assert!((w - 95.2).abs() < 0.1, "{w}");
+    }
+
+    fn image(logo_height: u32, scale: u32) -> BacklightImage {
+        BacklightImage {
+            logo_height,
+            scale,
+            png: Arc::from(vec![scale as u8]),
+        }
+    }
+
+    #[test]
+    fn the_backlight_matches_height_and_scale() {
+        let all = [image(48, 1), image(48, 2), image(100, 1)];
+        assert_eq!(pick_backlight(&all, 48, 2).map(|b| b.scale), Some(2));
+        assert_eq!(pick_backlight(&all, 48, 1).map(|b| b.scale), Some(1));
+        // No 2 x of this height: fall back to 1 x.
+        assert_eq!(pick_backlight(&all, 100, 2).map(|b| b.scale), Some(1));
+        assert!(pick_backlight(&all, 116, 1).is_none());
+    }
+
+    #[test]
+    fn the_demo_branding_has_no_logo_and_the_badge() {
+        let b = Branding::demo();
+        assert!(b.demo);
+        assert!(b.logo.is_none());
+        assert!(b.name.is_none() && b.gold.is_none() && b.tray_icon_png.is_none());
+    }
+}
