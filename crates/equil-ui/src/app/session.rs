@@ -91,7 +91,7 @@ impl LauncherModel {
             &self.profiles,
             self.selected.as_deref(),
             self.settings.profile.as_deref(),
-            self.main.test_tab_open(),
+            self.main.test_tab_open_in(&self.profiles),
         );
         self.set_route(Route::Main, cx);
         self.on_profile_selected(cx);
@@ -197,7 +197,7 @@ impl LauncherModel {
             &self.profiles,
             self.selected.as_deref(),
             self.settings.profile.as_deref(),
-            self.main.test_tab_open(),
+            self.main.test_tab_open_in(&self.profiles),
         );
         cx.notify();
         if self.selected != before {

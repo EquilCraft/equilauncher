@@ -1,2 +1,15 @@
 # English strings: server list and optional mods.
 # Ids are `main-<name>`; the Russian file has the same ids.
+
+main-logs = Logs
+main-tab-servers = Servers
+main-tab-test = Test servers
+main-test-tag = test
+main-mods-heading = Optional mods
+main-mods-error = Could not load the mods. Check your connection.
+main-mods-retry = Retry
+main-empty-title = No servers available
+main-empty-body =
+    The account { $name } has no servers.
+    Switch to another account.
+main-empty-switch = Switch account
