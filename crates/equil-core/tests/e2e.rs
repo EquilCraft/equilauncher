@@ -9,7 +9,7 @@ mod support;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -88,6 +88,10 @@ struct ProxyState {
     refresh_delay: Mutex<Duration>,
     /// How many `/auth/refresh` calls the backend has processed.
     refreshes: AtomicUsize,
+    /// While set, `/profiles` requests wait; then they answer 500.
+    profiles_held: AtomicBool,
+    /// How many `/profiles` requests the proxy has received.
+    profiles_requests: AtomicUsize,
 }
 
 /// A transparent proxy in front of the backend that notes the ids of the
@@ -106,6 +110,8 @@ impl Proxy {
             session_ids: Mutex::new(Vec::new()),
             refresh_delay: Mutex::new(Duration::ZERO),
             refreshes: AtomicUsize::new(0),
+            profiles_held: AtomicBool::new(false),
+            profiles_requests: AtomicUsize::new(0),
         });
         let app = Router::new()
             .fallback(forward)
@@ -129,6 +135,20 @@ impl Proxy {
     fn refreshes(&self) -> usize {
         self.state.refreshes.load(Ordering::SeqCst)
     }
+
+    /// Holds every `/profiles` request, then fails it with 500 once
+    /// released.
+    fn hold_profiles_then_fail(&self) {
+        self.state.profiles_held.store(true, Ordering::SeqCst);
+    }
+
+    fn release_profiles(&self) {
+        self.state.profiles_held.store(false, Ordering::SeqCst);
+    }
+
+    fn profiles_requests(&self) -> usize {
+        self.state.profiles_requests.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for Proxy {
@@ -140,6 +160,16 @@ impl Drop for Proxy {
 async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Response<Body> {
     let (parts, body) = request.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    if parts.uri.path() == "/profiles" && state.profiles_held.load(Ordering::SeqCst) {
+        state.profiles_requests.fetch_add(1, Ordering::SeqCst);
+        while state.profiles_held.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Body::empty())
+            .unwrap();
+    }
     let target = state
         .target
         .join(
@@ -1228,6 +1258,55 @@ async fn a_cancel_during_the_token_refresh_keeps_the_rotated_refresh_token() {
     // The rotated refresh token was stored: the account refreshes again.
     env.proxy.hold_refresh_answers(Duration::ZERO);
     steve.access_token().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_wins_over_a_profile_fetch_that_then_fails() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = Arc::new(env.instance());
+    env.proxy.hold_profiles_then_fail();
+
+    let play = spawn_cancellable(&instance, &steve, &profile);
+    for _ in 0..500 {
+        if env.proxy.profiles_requests() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(env.proxy.profiles_requests() > 0, "no profile fetch");
+    play.cancel.cancel();
+    env.proxy.release_profiles();
+    let result = tokio::time::timeout(Duration::from_secs(10), play.handle)
+        .await
+        .unwrap_or_else(|_| panic!("Play did not end"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(InstanceError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(env.proxy.session_ids().is_empty());
+}
+
+#[tokio::test]
+async fn play_reports_checking_while_the_sync_waits_for_the_java_lock() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = Arc::new(env.instance());
+    let layout = Layout::new(env.data.path());
+
+    let held = lock_named(&layout, "java").await.unwrap();
+    let mut play = spawn_cancellable(&instance, &steve, &profile);
+    reach(&mut play.phase, PlayPhase::Checking).await;
+    drop(held);
+    let outcome = tokio::time::timeout(Duration::from_secs(20), play.handle)
+        .await
+        .unwrap_or_else(|_| panic!("Play did not end"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
 }
 
 /// The phases of one Play, in the order a watcher sees them.

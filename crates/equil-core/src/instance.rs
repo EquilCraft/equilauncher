@@ -293,11 +293,13 @@ impl Instance {
         // Right before the manifest, after any wait for the lock: the key in
         // a test profile's URL expires. Not raced with the cancel: dropping
         // a token refresh midway would lose the rotated refresh token. The
-        // API client's request timeout bounds the wait.
-        let profile = self.profile(account, &req.profile_id).await?;
+        // API client's request timeout bounds the wait. A cancel wins over
+        // an error of the fetch.
+        let profile = self.profile(account, &req.profile_id).await;
         if cancel.is_cancelled() {
             return Err(InstanceError::Cancelled);
         }
+        let profile = profile?;
         let (manifest, manifest_hash) = fetch_manifest(
             &dl,
             &profile.manifest_url,
