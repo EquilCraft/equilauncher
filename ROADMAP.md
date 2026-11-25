@@ -22,7 +22,7 @@ Ordered steps from an empty repository to the first complete release.
 | M3 Demo backend: `serve --memory` | implemented; CI pending |
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | done (author approved the mockups) |
-| M6 GUI implementation and demo binary | planned in three pdca epics (groundwork, screens, tray and flow); author approval pending |
+| M6 GUI implementation and demo binary | planned in three pdca epics (groundwork, screens, tray and flow) with the author's answers; Do not started; open: storage ETag, the `launcher.toml` RAM keys |
 | M7 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
@@ -225,7 +225,9 @@ logo with a backlight PNG.
 
 **Depends on:** M5
 
-- GPUI pinned exactly. Screens as designed in M5. UI in Russian and
+- GPUI pinned exactly. Screens as designed in M5. Fonts, icons and images
+  are compiled into the binary; the launcher depends on no third-party
+  service. UI in Russian and
   English: the project picks one with `language` in `launcher.toml` (M8),
   and `default_language` (built-in `en`) applies only when `language` is
   not set; the demo binary uses English. No OS-locale detection and no
@@ -242,11 +244,13 @@ logo with a backlight PNG.
 - Debug mode: each running game's output is kept in a bounded in-memory
   buffer (M4; nothing on disk) and shown live in the logs view, which
   switches between the consoles of the running games (server and account).
-  The launcher writes no game logs.
-- RAM slider: upper bound `min(ram_cap_gb, physical RAM − ram_reserve_gb)`
-  (defaults 24 and 4), lower bound 1 GB, default 4 GB, fixed at the lower
-  bound if the upper bound is below it; one value for all servers, kept in
-  the launcher settings.
+  The launcher writes no game logs. Game lines are shown and copied exactly
+  as the game printed them; only the launcher's own lines (the start and
+  exit markers, its own log) carry a local time.
+- RAM slider: 512 MB steps with a mark per GB; upper bound
+  `min(16 GB, 60 % of physical RAM)`, rounded down to the step; lower bound
+  1 GB, default 4 GB, fixed at the lower bound if the upper bound is below
+  it; one value for all servers, kept in the launcher settings.
 - Server list: each server's name and its Minecraft version (`version` of
   `/profiles`, copied from the profile manifest), shown verbatim. Servers
   with `test: true` are listed only on a separate tab «Тестовые серверы»,
@@ -317,7 +321,8 @@ Linux (plain binary and AppImage), macOS and FreeBSD.
   example plugin.
 - Launcher template repository: `launcher.toml` (backend URL,
   `project_name`, public keys, `max_accounts`, `parallel_downloads`,
-  `ram_cap_gb`, `ram_reserve_gb`, tray default, `language`,
+  `ram_cap_gb` (default 16), `ram_share_percent` (default 60; replaces
+  `ram_reserve_gb`, author approval pending), tray default, `language`,
   `default_language`); the project's branding (logo, name, gold accent,
   fonts, and a backlight PNG for the logo, at least 400 px, better 800 px;
   EquilCraft uses its `ui_logo_glow.png`); `build.rs`
@@ -390,14 +395,21 @@ behaviour.
   - crates for the HTTP client, file watcher and secret store;
   - how async I/O integrates with GPUI's executor;
   - resume, retry and timeout policy.
-- **M6:**
-  - tray crate, logging and crash report UI, and how a second start
-    reaches the running launcher (shared with M7's prestarter ↔ launcher
-    signalling);
-  - a selectable text element: the pinned GPUI selects text only in Zed's
-    editor, and `TextLayout::index_for_position` is the building block.
+- **M6** (settled with the author):
+  - tray: `ksni` on Linux and FreeBSD, `tray-icon` on Windows and macOS;
+    their events reach the UI through a channel, nothing polls;
+  - logging: the launcher keeps its own log of the current run in memory
+    (bounded) for «Скопировать»; no crash dialog, a panic aborts with its
+    message on stderr, and M7's `--debug` writes files;
+  - a second start: an exclusive lock file plus a Unix socket or a Windows
+    named pipe in the default data directory, on tokio, no new crate; M7's
+    prestarter signals use the same channel;
+  - selectable text: our own element on `StyledText::with_highlights` and
+    `TextLayout::index_for_position`, one selection in the whole app;
+  - still open: the mod list's manifest uses the storage's `ETag` when it
+    sends one, with no spec requirement, until the author's final answer.
 - **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
-  launcher signalling.
+  launcher signalling over M6's one-process channel.
 - **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
   runners).
 
