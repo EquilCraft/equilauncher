@@ -162,6 +162,17 @@ impl InputModel {
         Some(self.text[self.selection.clone()].to_owned())
     }
 
+    /// What Ctrl+C does in this field: copy the selection, do nothing (a
+    /// password never copies), or pass the key on to whatever else is
+    /// selected when this field selects nothing.
+    pub fn copy_outcome(&self) -> CopyOutcome {
+        match self.copy() {
+            Some(text) => CopyOutcome::Text(text),
+            None if self.selection.is_empty() => CopyOutcome::Pass,
+            None => CopyOutcome::Withheld,
+        }
+    }
+
     /// Like `copy`, then removes the selection. A password is left alone.
     pub fn cut(&mut self) -> Option<String> {
         let copied = self.copy()?;
@@ -350,6 +361,16 @@ pub fn single_line(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The result of Ctrl+C in a field, see [`InputModel::copy_outcome`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyOutcome {
+    Text(String),
+    /// A selected password: nothing is copied and nothing else is either.
+    Withheld,
+    /// An empty selection: the key goes on to the selectable texts.
+    Pass,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +514,26 @@ mod tests {
         assert_eq!(m.copy(), None);
         assert_eq!(m.cut(), None);
         assert_eq!(m.text(), "hunter2");
+    }
+
+    #[test]
+    fn an_empty_selection_passes_the_copy_on() {
+        let mut m = model("hello");
+        assert_eq!(m.copy_outcome(), CopyOutcome::Pass);
+        m.select_all();
+        assert_eq!(m.copy_outcome(), CopyOutcome::Text("hello".to_owned()));
+        let mut empty = InputModel::new(false);
+        empty.select_all();
+        assert_eq!(empty.copy_outcome(), CopyOutcome::Pass);
+    }
+
+    #[test]
+    fn a_selected_password_keeps_the_copy_to_itself() {
+        let mut m = InputModel::new(true);
+        m.insert("hunter2");
+        assert_eq!(m.copy_outcome(), CopyOutcome::Pass);
+        m.select_all();
+        assert_eq!(m.copy_outcome(), CopyOutcome::Withheld);
     }
 
     #[test]

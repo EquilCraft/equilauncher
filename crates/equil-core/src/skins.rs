@@ -121,8 +121,15 @@ impl Skins {
     async fn store(&self, uuid: Uuid, url: &Url, bytes: &[u8]) {
         let png = self.png_path(uuid);
         let url_file = self.url_path(uuid);
-        let written = write_atomic(&png, bytes, false)
-            .and_then(|()| write_atomic(&url_file, url.as_str().as_bytes(), true));
+        let (bytes, url_text) = (bytes.to_vec(), url.to_string());
+        // The disk work stays off the async threads.
+        let written = tokio::task::spawn_blocking(move || {
+            write_atomic(&png, &bytes, false)
+                .and_then(|()| write_atomic(&url_file, url_text.as_bytes(), true))
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result);
         if let Err(e) = written {
             tracing::warn!("cannot cache the skin of {uuid}: {e}");
         }

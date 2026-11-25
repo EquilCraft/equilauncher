@@ -8,6 +8,8 @@ use gpui::{
 };
 
 use crate::i18n::t;
+#[cfg(test)]
+use crate::text::selection::copied_text;
 use crate::text::selection::{SelectionArea, selectable};
 use crate::theme::{TypeStyle, theme};
 
@@ -60,10 +62,13 @@ impl RenderOnce for ContactsBlock {
         for (line_no, parts) in self.lines.into_iter().enumerate() {
             let mut row = div().flex().flex_row().flex_wrap().text_body();
             for (part_no, part) in parts.into_iter().enumerate() {
+                // The parts of a line copy as one line, as they read.
+                let text_of = |text| {
+                    let text = selectable(&self.area, index, text);
+                    if part_no > 0 { text.joined() } else { text }
+                };
                 row = row.child(match part {
-                    ContactPart::Text(text) => {
-                        selectable(&self.area, index, text).into_any_element()
-                    }
+                    ContactPart::Text(text) => text_of(text).into_any_element(),
                     ContactPart::Link { text, url } => div()
                         .id(SharedString::from(format!("contact-{line_no}-{part_no}")))
                         .cursor_pointer()
@@ -76,7 +81,7 @@ impl RenderOnce for ContactsBlock {
                                 tracing::warn!("cannot open a contact link: {err}");
                             }
                         })
-                        .child(selectable(&self.area, index, text))
+                        .child(text_of(text))
                         .into_any_element(),
                 });
                 index += 1;
@@ -99,6 +104,37 @@ impl RenderOnce for ContactsBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What copying all of `lines` gives, with the joins the block paints.
+    fn copied(lines: &[&str]) -> String {
+        let contacts = Contacts(lines.iter().map(|l| (*l).to_owned()).collect());
+        let parts: Vec<(String, bool)> = contacts
+            .lines()
+            .into_iter()
+            .flat_map(|line| {
+                line.into_iter().enumerate().map(|(part_no, part)| {
+                    let (ContactPart::Text(text) | ContactPart::Link { text, .. }) = part;
+                    (text, part_no > 0)
+                })
+            })
+            .collect();
+        copied_text(parts.iter().map(|(t, j)| (t.as_str(), *j))).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_contact_line_copies_as_it_reads() {
+        assert_eq!(
+            copied(&[
+                "Discord: [our server](https://discord.example/x)",
+                "Mail [me](mailto:a@b.example) or call"
+            ]),
+            "Discord: our server\nMail me or call"
+        );
+        assert_eq!(
+            copied(&["Discord: [наш сервер](https://discord.example/x)", "plain"]),
+            "Discord: наш сервер\nplain"
+        );
+    }
 
     #[test]
     fn one_index_per_text_and_the_heading() {

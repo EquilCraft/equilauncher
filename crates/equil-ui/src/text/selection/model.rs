@@ -78,11 +78,13 @@ impl Selection {
     }
 
     /// The selected text of `segments` (index and text, ascending by index),
-    /// joined with `\n`. Empty segments inside the selection keep their line.
-    /// `None` for a collapsed selection.
+    /// joined with `\n`, except before a segment `joined` names: it goes on
+    /// the line of the previous one. Empty segments inside the selection keep
+    /// their line. `None` for a collapsed selection.
     pub fn extract<'a>(
         &self,
         segments: impl IntoIterator<Item = (usize, &'a str)>,
+        joined: impl Fn(usize) -> bool,
     ) -> Option<String> {
         if self.is_empty() {
             return None;
@@ -94,7 +96,7 @@ impl Selection {
             if index < start.segment || index > end.segment {
                 continue;
             }
-            if !first {
+            if !first && !joined(index) {
                 out.push('\n');
             }
             first = false;
@@ -144,8 +146,11 @@ mod tests {
         let back = sel((0, 7), (0, 2));
         assert_eq!(fwd.range_in(0, "hello world"), Some(2..7));
         assert_eq!(back.range_in(0, "hello world"), Some(2..7));
-        assert_eq!(fwd.extract(texts.clone()).as_deref(), Some("llo w"));
-        assert_eq!(back.extract(texts).as_deref(), Some("llo w"));
+        assert_eq!(
+            fwd.extract(texts.clone(), |_| false).as_deref(),
+            Some("llo w")
+        );
+        assert_eq!(back.extract(texts, |_| false).as_deref(), Some("llo w"));
     }
 
     #[test]
@@ -153,7 +158,7 @@ mod tests {
         let s = Selection::at(Caret::new(0, 3));
         assert!(s.is_empty());
         assert_eq!(s.range_in(0, "hello"), None);
-        assert_eq!(s.extract(segs(&["hello"])), None);
+        assert_eq!(s.extract(segs(&["hello"]), |_| false), None);
     }
 
     #[test]
@@ -166,7 +171,7 @@ mod tests {
             assert_eq!(s.range_in(1, "second"), Some(0..6));
             assert_eq!(s.range_in(2, "third line"), Some(0..5));
             assert_eq!(
-                s.extract(texts.clone()).as_deref(),
+                s.extract(texts.clone(), |_| false).as_deref(),
                 Some("line\nsecond\nthird")
             );
         }
@@ -178,7 +183,8 @@ mod tests {
         assert_eq!(s.range_in(0, "aaa"), None);
         assert_eq!(s.range_in(2, "ccc"), None);
         assert_eq!(
-            s.extract(segs(&["aaa", "bbb", "ccc"])).as_deref(),
+            s.extract(segs(&["aaa", "bbb", "ccc"]), |_| false)
+                .as_deref(),
             Some("bbb")
         );
     }
@@ -187,7 +193,7 @@ mod tests {
     fn extraction_works_on_sparse_indices() {
         let s = sel((10, 1), (40, 2));
         let texts = vec![(10, "abc"), (25, "mid"), (40, "xyz")];
-        assert_eq!(s.extract(texts).as_deref(), Some("bc\nmid\nxy"));
+        assert_eq!(s.extract(texts, |_| false).as_deref(), Some("bc\nmid\nxy"));
     }
 
     #[test]
@@ -196,7 +202,10 @@ mod tests {
         let text = "привет мир";
         let s = sel((0, 2), (0, 12));
         assert_eq!(s.range_in(0, text), Some(2..12));
-        assert_eq!(s.extract(segs(&[text])).as_deref(), Some("ривет"));
+        assert_eq!(
+            s.extract(segs(&[text]), |_| false).as_deref(),
+            Some("ривет")
+        );
         // An offset inside a letter floors to the letter's start.
         let mid = sel((0, 3), (0, 7));
         assert_eq!(mid.range_in(0, text), Some(2..6));
@@ -210,10 +219,30 @@ mod tests {
         let texts = segs(&["one", "", "three"]);
         let s = sel((0, 1), (2, 2));
         assert_eq!(s.range_in(1, ""), None);
-        assert_eq!(s.extract(texts).as_deref(), Some("ne\n\nth"));
+        assert_eq!(s.extract(texts, |_| false).as_deref(), Some("ne\n\nth"));
         let only_empty = sel((0, 0), (1, 0));
         assert!(!only_empty.is_empty());
-        assert_eq!(only_empty.extract(segs(&["", ""])).as_deref(), Some("\n"));
+        assert_eq!(
+            only_empty.extract(segs(&["", ""]), |_| false).as_deref(),
+            Some("\n")
+        );
+    }
+
+    #[test]
+    fn a_joined_segment_continues_the_previous_line() {
+        let texts = segs(&["Discord: ", "наш сервер", "next line"]);
+        let all = select_all(texts.clone()).expect("selection");
+        let joined = |i: usize| i == 1;
+        assert_eq!(
+            all.extract(texts.clone(), joined).as_deref(),
+            Some("Discord: наш сервер\nnext line")
+        );
+        // A joined segment that starts the selection adds nothing before it.
+        let from_second = sel((1, 0), (2, 4));
+        assert_eq!(
+            from_second.extract(texts, joined).as_deref(),
+            Some("наш сервер\nnext")
+        );
     }
 
     #[test]
@@ -221,7 +250,7 @@ mod tests {
         let texts = segs(&["ab", "", "cde"]);
         let all = select_all(texts.clone()).expect("selection");
         assert_eq!(all, sel((0, 0), (2, 3)));
-        assert_eq!(all.extract(texts).as_deref(), Some("ab\n\ncde"));
+        assert_eq!(all.extract(texts, |_| false).as_deref(), Some("ab\n\ncde"));
     }
 
     #[test]

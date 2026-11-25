@@ -74,8 +74,8 @@ pub async fn fetch_manifest(
     Ok((manifest, signed.hash))
 }
 
-/// `state/<id>.view.json`: the ref the cached manifest was opened with and
-/// the ETag the storage sent with it.
+/// `state/views/<id>/ref.json`: the ref the cached manifest was opened with
+/// and the ETag the storage sent with it.
 #[derive(Serialize, Deserialize)]
 struct ViewMeta {
     etag: Option<String>,
@@ -90,13 +90,15 @@ struct CachedView {
     manifest: Manifest,
 }
 
-/// `state/<id>.view.json` and `state/<id>.manifest.json`.
+/// `state/views/<id>/ref.json` and `state/views/<id>/manifest.json`. A profile
+/// id cannot contain `/`, so no `state/<id>.json` can name these files.
 fn view_paths(layout: &Layout, id: &ProfileId) -> (PathBuf, PathBuf) {
     let state = layout.state(id);
-    (
-        state.with_file_name(format!("{id}.view.json")),
-        state.with_file_name(format!("{id}.manifest.json")),
-    )
+    let dir = state
+        .parent()
+        .map_or_else(PathBuf::new, |p| p.join("views"))
+        .join(id.as_str());
+    (dir.join("ref.json"), dir.join("manifest.json"))
 }
 
 /// Fetches and verifies the manifest that `manifest_url` points to, for

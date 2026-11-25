@@ -177,10 +177,10 @@ async fn the_first_view_shows_the_mod_groups_and_caches_them() {
     assert!(!view.offline);
     assert_eq!(group_ids(&view.manifest), ["fun", "extra"]);
     let state = env.state_dir();
-    assert!(state.join("main.view.json").is_file());
-    assert!(state.join("main.manifest.json").is_file());
+    assert!(state.join("views/main/ref.json").is_file());
+    assert!(state.join("views/main/manifest.json").is_file());
     let cache: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.join("main.view.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.join("views/main/ref.json")).unwrap()).unwrap();
     assert!(cache["etag"].is_string());
     assert!(cache["ref"]["hash"].is_string());
     // A view is no sync: the rollback state and the contacts stay untouched.
@@ -280,7 +280,7 @@ async fn a_tampered_cached_manifest_is_an_error() {
     let account = env.log_in("Steve").await;
     let instance = env.instance();
     instance.view_manifest(&account, "main").await.unwrap();
-    let path = env.state_dir().join("main.manifest.json");
+    let path = env.state_dir().join("views/main/manifest.json");
     let mut bytes = fs::read(&path).unwrap();
     let at = bytes.iter().position(|b| *b == b'F').unwrap();
     bytes[at] = b'G';
@@ -375,7 +375,7 @@ async fn view_manifest_of_the_sync_layer_checks_the_profile_id() {
         view_manifest(&dl, &url, &other, &env.keys(), &env.layout()).await,
         Err(SyncError::WrongProfile { .. })
     ));
-    assert!(!env.state_dir().join("other.view.json").exists());
+    assert!(!env.state_dir().join("views/other/ref.json").exists());
 }
 
 #[tokio::test]
@@ -389,4 +389,43 @@ async fn a_test_profiles_keyed_ref_can_be_viewed_again_after_its_key_expired() {
     let second = instance.view_manifest(&account, "main").await.unwrap();
     assert!(!second.offline);
     assert_eq!(second.manifest, first.manifest);
+}
+
+#[tokio::test]
+async fn a_view_cache_never_shares_a_file_with_another_profiles_state() {
+    let env = Env::new().await;
+    for id in ["main.view", "main.manifest"] {
+        env.repo
+            .write(&format!("{id}/profile.toml"), PROFILE.as_bytes());
+    }
+    env.republish().await;
+    let account = env.log_in("Steve").await;
+    let (dl, _) = env.storage_dl();
+    let state = env.state_dir();
+    let sync = |id: &'static str| {
+        let url = env
+            .base_url()
+            .join(&format!("storage/profiles/{id}/current.json"))
+            .unwrap();
+        let (dl, layout, keys) = (dl.clone(), env.layout(), env.keys());
+        async move {
+            let id: ProfileId = id.parse().unwrap();
+            fetch_manifest(&dl, &url, &id, &keys, &layout)
+                .await
+                .unwrap();
+        }
+    };
+    sync("main.view").await;
+    let own = fs::read(state.join("main.view.json")).unwrap();
+    let instance = env.instance();
+    instance.view_manifest(&account, "main").await.unwrap();
+    assert_eq!(fs::read(state.join("main.view.json")).unwrap(), own);
+    // A sync of `main.manifest` neither reads nor writes the cache of `main`.
+    sync("main.manifest").await;
+    assert!(state.join("main.manifest.json").is_file());
+    let mut env = env;
+    env.stop_server().await;
+    let offline = instance.view_manifest(&account, "main").await.unwrap();
+    assert!(offline.offline);
+    assert_eq!(group_ids(&offline.manifest), ["fun", "extra"]);
 }

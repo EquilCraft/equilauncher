@@ -23,6 +23,7 @@ use equil_format::platform::Platform;
 use equil_publisher::serve::RunningServer;
 use support::{PROFILE, log_in, publish_fixture, start_backend, stub_repo};
 use tempfile::TempDir;
+use tokio::runtime::Handle;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -79,7 +80,17 @@ impl Env {
     }
 
     fn start(&self, account: &ActiveAccount, debug: bool) -> Result<(), GamesError> {
+        self.start_on(&Handle::current(), account, debug)
+    }
+
+    fn start_on(
+        &self,
+        rt: &Handle,
+        account: &ActiveAccount,
+        debug: bool,
+    ) -> Result<(), GamesError> {
         self.games.start(
+            rt,
             account.clone(),
             PlayRequest {
                 profile_id: "main".to_owned(),
@@ -188,6 +199,29 @@ async fn a_started_game_runs_and_stops() {
 }
 
 #[tokio::test]
+async fn a_game_starts_from_a_thread_without_a_runtime() {
+    let env = Env::new().await;
+    env.set_wait_mode();
+    let steve = env.account("Steve").await;
+    let key = key_of(&steve);
+    let rt = Handle::current();
+    // The GUI thread has no tokio context: `start` must not need one.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                assert!(Handle::try_current().is_err());
+                env.start_on(&rt, &steve, true)
+            })
+            .join()
+            .unwrap()
+    })
+    .unwrap();
+    wait_until(&env.games, |v| is_running(v, &key)).await;
+    env.games.stop(&key);
+    wait_until(&env.games, |v| ended(v, &key).is_some()).await;
+}
+
+#[tokio::test]
 async fn a_running_key_cannot_be_started_again() {
     let env = Env::new().await;
     env.set_wait_mode();
@@ -263,6 +297,7 @@ async fn a_failed_play_reports_its_error() {
     };
     env.games
         .start(
+            &Handle::current(),
             steve,
             PlayRequest {
                 profile_id: "nope".to_owned(),

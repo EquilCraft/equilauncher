@@ -33,7 +33,8 @@ actions!(selection, [Copy, SelectAll, ClearSelection]);
 pub type Source = Rc<dyn Fn(&App) -> Vec<SharedString>>;
 
 /// Binds Ctrl+C, Ctrl+A (Cmd on macOS) and Esc, and handles them for the
-/// whole app. A focused text input handles the same actions itself first.
+/// whole app. A focused text input handles the same actions itself first, and
+/// passes Ctrl+C on when it has nothing selected.
 pub fn bind_keys(cx: &mut App) {
     let bindings: [(&str, Box<dyn gpui::Action>); 3] = [
         ("secondary-c", Box::new(Copy)),
@@ -127,6 +128,9 @@ struct Frame {
     bounds: Bounds<Pixels>,
     layout: TextLayout,
     text: SharedString,
+    /// Continues the line of the text before it: no line break is copied
+    /// between them.
+    joined: bool,
 }
 
 /// The selection state of one view: card, dialog, modal, content pane or log.
@@ -185,7 +189,9 @@ impl SelectionArea {
     pub fn selected_text(&self, cx: &App) -> Option<String> {
         let segments = self.segments(cx);
         self.selection?
-            .extract(segments.iter().map(|(i, t)| (*i, t.as_str())))
+            .extract(segments.iter().map(|(i, t)| (*i, t.as_str())), |index| {
+                self.is_joined(index)
+            })
     }
 
     fn drop_selection(&mut self, cx: &mut Context<Self>) {
@@ -210,6 +216,14 @@ impl SelectionArea {
                 .map(|(index, frame)| (*index, frame.text.clone()))
                 .collect(),
         }
+    }
+
+    /// Whether the painted text with this index continues the line of the
+    /// one before it.
+    fn is_joined(&self, index: usize) -> bool {
+        self.frames
+            .get(&index)
+            .is_some_and(|frame| frame.alive.strong_count() > 0 && frame.joined)
     }
 
     /// The selected byte range of the text with this index.
@@ -305,7 +319,19 @@ pub fn selectable(
         index,
         text: text.into(),
         colors: Vec::new(),
+        joined: false,
     }
+}
+
+/// What Ctrl+A then Ctrl+C copies from texts painted in this order; `true`
+/// marks a text [joined](SelectableText::joined) to the previous one.
+#[cfg(test)]
+pub fn copied_text<'a>(texts: impl IntoIterator<Item = (&'a str, bool)>) -> Option<String> {
+    let texts: Vec<_> = texts.into_iter().collect();
+    let all = model::select_all(texts.iter().enumerate().map(|(i, (t, _))| (i, *t)))?;
+    all.extract(texts.iter().enumerate().map(|(i, (t, _))| (i, *t)), |i| {
+        texts[i].1
+    })
 }
 
 pub struct SelectableText {
@@ -313,9 +339,17 @@ pub struct SelectableText {
     index: usize,
     text: SharedString,
     colors: Vec<(Range<usize>, Hsla)>,
+    joined: bool,
 }
 
 impl SelectableText {
+    /// Marks the text as the continuation of the line of the previous one
+    /// (the next index): copying joins them without a line break.
+    pub fn joined(mut self) -> Self {
+        self.joined = true;
+        self
+    }
+
     /// Colours parts of the text (byte ranges on char boundaries); the
     /// rest keeps the parent's colour.
     pub fn runs(mut self, runs: Vec<(Range<usize>, Hsla)>) -> Self {
@@ -400,6 +434,7 @@ impl Element for SelectableText {
                     bounds,
                     layout: layout.clone(),
                     text: self.text.clone(),
+                    joined: self.joined,
                 },
             );
         });
@@ -431,6 +466,9 @@ impl SelectableText {
                         let at = model::clamp_offset(&text, at);
                         area.update(cx, |area, cx| area.begin(index, at, cx));
                         touch(&area, cx);
+                        // A field in focus would keep Ctrl+C and show its
+                        // own selection: the new selection takes the focus.
+                        window.blur(cx);
                         window.refresh();
                     }
                 }

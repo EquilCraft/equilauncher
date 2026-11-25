@@ -132,7 +132,7 @@ pub fn command(spec: &CommandSpec) -> Command {
 /// game has exited. The `guard` lives as long as the game. `phase` gets
 /// [`PlayPhase::Running`] as soon as the process has spawned; the `log` gets
 /// [`GameEvent::Started`] right after, and [`GameEvent::Exited`] once the
-/// output is drained.
+/// output is drained, before the session is revoked.
 pub async fn run(
     spec: &CommandSpec,
     guard: (TamperGuard, mpsc::UnboundedReceiver<PathBuf>),
@@ -205,7 +205,8 @@ pub async fn run(
             reader.abort();
         }
     }
-    let revoked = revoke(&keeper).await;
+    // The exit is stamped and pushed before the revoke, whose wait is not
+    // part of the game's run.
     let code = status.as_ref().ok().and_then(ExitStatus::code);
     if let Some(log) = &log {
         log.push(GameOutputLine::event(GameEvent::Exited {
@@ -215,6 +216,7 @@ pub async fn run(
             tampered: tampered.is_some(),
         }));
     }
+    let revoked = revoke(&keeper).await;
     status.map_err(GameError::Wait)?;
     Ok(GameExit {
         code,

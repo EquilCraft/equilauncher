@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::theme::{TypeStyle, size as sz, theme};
-use model::InputModel;
+use model::{CopyOutcome, InputModel};
 
 actions!(
     equil_text_input,
@@ -261,8 +261,11 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.model.copy() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        match self.model.copy_outcome() {
+            CopyOutcome::Text(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            // The key goes on to the selectable texts' Ctrl+C.
+            CopyOutcome::Pass => cx.propagate(),
+            CopyOutcome::Withheld => {}
         }
     }
 
@@ -660,7 +663,11 @@ impl Element for TextElement {
         );
         let focused = focus_handle.is_focused(window);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if let Some(selection) = prepaint.selection.take() {
+            // Only the focused field shows a selection, so it never shows
+            // beside the one of a selectable text.
+            if let Some(selection) = prepaint.selection.take()
+                && focused
+            {
                 window.paint_quad(selection);
             }
             let origin = point(bounds.left() - prepaint.scroll_x, bounds.top());

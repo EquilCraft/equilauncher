@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::Body;
@@ -53,6 +53,11 @@ struct ProxyState {
     /// How long `/auth/refresh` answers are held back after the backend
     /// processed them.
     refresh_delay: Mutex<Duration>,
+    /// How long session revoke answers are held back after the backend
+    /// processed them.
+    revoke_delay: Mutex<Duration>,
+    /// When the proxy released the last revoke answer.
+    revoke_answered_at: Mutex<Option<SystemTime>>,
     /// How many `/auth/refresh` calls the backend has processed.
     refreshes: AtomicUsize,
     /// While set, `/profiles` requests wait; then they answer 500.
@@ -76,6 +81,8 @@ impl Proxy {
             http: reqwest::Client::new(),
             session_ids: Mutex::new(Vec::new()),
             refresh_delay: Mutex::new(Duration::ZERO),
+            revoke_delay: Mutex::new(Duration::ZERO),
+            revoke_answered_at: Mutex::new(None),
             refreshes: AtomicUsize::new(0),
             profiles_held: AtomicBool::new(false),
             profiles_requests: AtomicUsize::new(0),
@@ -97,6 +104,14 @@ impl Proxy {
 
     fn hold_refresh_answers(&self, delay: Duration) {
         *self.state.refresh_delay.lock().unwrap() = delay;
+    }
+
+    fn hold_revoke_answers(&self, delay: Duration) {
+        *self.state.revoke_delay.lock().unwrap() = delay;
+    }
+
+    fn revoke_answered_at(&self) -> Option<SystemTime> {
+        *self.state.revoke_answered_at.lock().unwrap()
     }
 
     fn refreshes(&self) -> usize {
@@ -159,6 +174,11 @@ async fn forward(State(state): State<Arc<ProxyState>>, request: Request) -> Resp
         state.refreshes.fetch_add(1, Ordering::SeqCst);
         let delay = *state.refresh_delay.lock().unwrap();
         tokio::time::sleep(delay).await;
+    }
+    if parts.method == Method::DELETE && parts.uri.path().starts_with("/sessions/") {
+        let delay = *state.revoke_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
+        *state.revoke_answered_at.lock().unwrap() = Some(SystemTime::now());
     }
     let status = answer.status();
     let content_type = answer.headers().get(CONTENT_TYPE).cloned();
@@ -661,6 +681,38 @@ async fn editing_a_strict_file_kills_the_game_and_the_next_play_restores_it() {
     assert_eq!(fs::read(&lib).unwrap(), b"library");
     assert_eq!(again.exit.tampered, None);
     assert_eq!(again.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn the_exit_is_stamped_before_the_session_is_revoked() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    env.proxy.hold_revoke_answers(Duration::from_millis(600));
+
+    let log = GameLog::new();
+    let outcome = env
+        .instance()
+        .play(
+            &steve,
+            request(&profile),
+            PlayEvents {
+                log: Some(log.clone()),
+                ..events()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(outcome.exit.session_ok);
+    let [_, GameEvent::Exited { at: exited, .. }] = console_events(&log)[..] else {
+        panic!("unexpected events {:?}", console_events(&log));
+    };
+    let revoked = env.proxy.revoke_answered_at().unwrap();
+    // The revoke's wait is no part of the game's run.
+    assert!(
+        revoked.duration_since(exited).unwrap() >= Duration::from_millis(400),
+        "exited {exited:?}, revoked {revoked:?}"
+    );
 }
 
 #[tokio::test]

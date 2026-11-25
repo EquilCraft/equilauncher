@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
@@ -140,11 +141,13 @@ impl Games {
         }
     }
 
-    /// Starts Play for `account` on the current tokio runtime. A key whose
-    /// game has ended is replaced, with a fresh console; a debug game keeps
-    /// the console in its entry, any other game's entry goes at its end.
+    /// Starts Play for `account` on the runtime `rt`; it may be called from
+    /// any thread. A key whose game has ended is replaced, with a fresh
+    /// console; a debug game keeps the console in its entry, any other game's
+    /// entry goes at its end.
     pub fn start(
         &self,
+        rt: &Handle,
         account: ActiveAccount,
         req: PlayRequest,
         profile_name: String,
@@ -191,7 +194,7 @@ impl Games {
             state.entries.remove(at);
         }
         state.entries.push(entry);
-        tokio::spawn(drive(
+        rt.spawn(drive(
             Arc::clone(&self.inner),
             key,
             account,
