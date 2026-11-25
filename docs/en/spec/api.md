@@ -367,7 +367,7 @@ Errors:
 
 ### GET /profiles
 
-Returns the profiles that the player can start. Each profile points, with `manifest_url`, to the signed ref of its manifest in storage, which is `profiles/<id>/current.json`. The operation needs an access token and has no request body.
+Returns the profiles that the player can start. Each profile points, with `manifest_url`, to the signed ref of its manifest in storage, which is `profiles/<id>/current.json`, or `test/profiles/<id>/current.json` for a test profile. The operation needs an access token and has no request body.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -376,7 +376,8 @@ Returns the profiles that the player can start. Each profile points, with `manif
 | `profiles[].name` | string | required | The display name. |
 | `profiles[].description` | string | none | A short description. |
 | `profiles[].version` | string | none | The Minecraft version of the profile, which the backend copies from `minecraft_version` of the profile manifest. Display text only; the launcher never parses it. |
-| `profiles[].manifest_url` | string | required | The absolute URL of the signed ref of the profile manifest. |
+| `profiles[].test` | boolean | `false` | `true` for a test profile, see [Test servers](#test-servers). |
+| `profiles[].manifest_url` | string | required | The absolute URL of the signed ref of the profile manifest. For a test profile it may carry an access query, see [Test servers](#test-servers). |
 
 The launcher trusts only keys compiled into it. It verifies the signed ref behind `manifest_url` and every BLAKE3 hash itself, so the list from the backend only says where to look.
 
@@ -395,10 +396,27 @@ Errors:
       "description": "Survival",
       "version": "1.20.1",
       "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
+    },
+    {
+      "id": "dev",
+      "name": "Dev server",
+      "test": true,
+      "manifest_url": "https://cdn.example.org/storage/test/profiles/dev/current.json?key=3f9a1c"
     }
   ]
 }
 ```
+
+### Test servers
+
+A test profile is a profile with `test = true` in its `profile.toml`. Its ref is at `test/profiles/<id>/current.json`, which is not publicly readable (see [storage.md](storage.md#test-profiles)). The rules for a backend and a launcher:
+
+- The backend lists a test profile only to the players who have the right to test. It decides who has the right, and the spec does not say how. The other players do not see the profile at all.
+- The `manifest_url` of a test profile carries an access query, signed in a way that the storage understands: an S3 presigned URL, a CDN signed URL or an nginx `secure_link`. The URL is valid for at least 5 minutes. The storage checks only that signature.
+- The launcher uses the URL as it is and never changes it. It sends no bearer token and no other credential to the storage.
+- The launcher calls `GET /profiles` right before each manifest download, so that the URL is fresh, and takes the URL from that answer. It never shows the query and never writes it to a log.
+- `POST /sessions` for a test profile answers `403` `forbidden` to a player who does not have the right.
+- The objects stay public, as for any profile.
 
 ## Game sessions
 
@@ -443,7 +461,7 @@ Errors:
 | --- | --- |
 | `400` `invalid_request` | The body is malformed. |
 | `401` `unauthorized` | The access token is missing, invalid or expired. |
-| `403` `forbidden` | The player may not start the profile. |
+| `403` `forbidden` | The player may not start the profile, for example a test profile without the right to test. |
 | `404` `not_found` | The profile does not exist. |
 
 ```json create-session

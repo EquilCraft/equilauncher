@@ -141,6 +141,7 @@ pub(super) async fn list(
             id: id.to_string(),
             description: None,
             version: minecraft_version(&state.storage_dir, &id).await,
+            test: false,
             manifest_url,
         });
     }

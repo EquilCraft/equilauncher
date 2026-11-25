@@ -35,6 +35,11 @@ impl ProfileBuild {
         self.profile.minecraft_version.as_deref()
     }
 
+    /// The ref goes under `test/`.
+    pub fn test(&self) -> bool {
+        self.profile.test
+    }
+
     pub fn manifest(&self, sequence: u64, assets: Option<AssetsRef>) -> Manifest {
         let mut manifest = Manifest::new(self.id.clone(), sequence, self.profile.launch());
         manifest.minecraft_version = self.profile.minecraft_version.clone();

@@ -20,6 +20,7 @@ The file is TOML. Every table of the file rejects keys that are not listed on th
 | `minecraft_version` | string | none | The Mojang id of the Minecraft version of the profile, for example `1.20.1` or `1.7.10`. The publisher takes the assets from the asset index of this version and copies the id into the manifest. It is data only: the launcher shows it and never branches on it. |
 | `strict` | array of paths | empty | The strict paths, see below. |
 | `linked` | array of paths, or `["*"]` | `["config"]` | The folders that an alt copy links, see below. |
+| `test` | boolean | `false` | Marks a test profile. The publisher keeps its ref at `test/profiles/<id>/current.json` instead of `profiles/<id>/current.json`, so that the storage can hide it, see [storage.md](storage.md#test-profiles). The key is not written into the manifest. |
 | `mod_groups` | array of tables | empty | The optional mod groups, see below. |
 | `platforms` | array of tables | empty | The platform sections, see below. |
 

@@ -360,15 +360,35 @@ async fn the_webhook_receives_the_published_profiles() {
     assert_eq!(
         received[0],
         serde_json::json!({"profiles": [
-            {"id": "alpha", "sequence": 1, "changed": true},
-            {"id": "beta", "sequence": 1, "changed": true},
+            {"id": "alpha", "sequence": 1, "changed": true, "test": false},
+            {"id": "beta", "sequence": 1, "changed": true, "test": false},
         ]})
     );
     assert_eq!(
         received[1],
         serde_json::json!({"profiles": [
-            {"id": "alpha", "sequence": 1, "changed": false},
-            {"id": "beta", "sequence": 1, "changed": false},
+            {"id": "alpha", "sequence": 1, "changed": false, "test": false},
+            {"id": "beta", "sequence": 1, "changed": false, "test": false},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn the_webhook_reports_test_profiles() {
+    let (url, received) = spawn_webhook(StatusCode::OK).await;
+    let fx = Fixture::new();
+    let beta = fx.path("beta/profile.toml");
+    let text = fs::read_to_string(&beta).unwrap();
+    fs::write(&beta, format!("test = true\n{text}")).unwrap();
+    let mut options = fx.options();
+    options.webhook = Some(url);
+    publish(fx.store(), &options).await.unwrap();
+
+    assert_eq!(
+        received.lock().unwrap()[0],
+        serde_json::json!({"profiles": [
+            {"id": "alpha", "sequence": 1, "changed": true, "test": false},
+            {"id": "beta", "sequence": 1, "changed": true, "test": true},
         ]})
     );
 }

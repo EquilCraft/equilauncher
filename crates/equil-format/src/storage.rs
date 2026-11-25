@@ -17,3 +17,9 @@ pub fn object_key(hash: &Blake3Hash) -> String {
 pub fn profile_ref_key(id: &ProfileId) -> String {
     format!("profiles/{id}/current.json")
 }
+
+/// The profile's ref when it is a test profile. Not publicly readable: the
+/// backend hands out signed URLs for it.
+pub fn test_profile_ref_key(id: &ProfileId) -> String {
+    format!("test/profiles/{id}/current.json")
+}

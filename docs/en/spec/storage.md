@@ -6,15 +6,16 @@ The launcher gets the base URLs of the storage from the backend, in the `storage
 
 ## Keys
 
-A key is a `/`-separated path relative to a storage base URL. There are three kinds of keys.
+A key is a `/`-separated path relative to a storage base URL. There are four kinds of keys.
 
 | Key | Mutable | Content |
 | --- | --- | --- |
 | `objects/<2 hex>/<hash>` | no | An object: the exact bytes whose BLAKE3 hash is `<hash>`. |
 | `profiles/<id>/current.json` | yes | The signed ref to the current manifest of the profile `<id>`. |
+| `test/profiles/<id>/current.json` | yes | The signed ref of a test profile `<id>`, in place of `profiles/<id>/current.json`. See [Test profiles](#test-profiles). |
 | `launcher/current.json` | yes | Reserved for the signed ref to the launcher release manifest. |
 
-In `objects/<2 hex>/<hash>`, `<hash>` is the file hash as 64 lowercase hex characters and `<2 hex>` is its first two characters. For example, the object with the hash `05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f` has the key `objects/05/05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f`. In `profiles/<id>/current.json`, `<id>` is a profile id as defined in [conventions.md](conventions.md#paths). There are no other keys.
+In `objects/<2 hex>/<hash>`, `<hash>` is the file hash as 64 lowercase hex characters and `<2 hex>` is its first two characters. For example, the object with the hash `05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f` has the key `objects/05/05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f`. In `profiles/<id>/current.json` and `test/profiles/<id>/current.json`, `<id>` is a profile id as defined in [conventions.md](conventions.md#paths). The ref of a profile is at exactly one of these two keys. There are no other keys.
 
 The `launcher/current.json` key is only a name that the publisher reserves. The release manifest is found through the `release_url` of `GET /meta`, which may be any URL; nothing builds this key from a base URL. The release manifest is described in [release.md](release.md).
 
@@ -84,12 +85,22 @@ The publisher writes in this order. An error stops it at the step where it happe
 1. File objects: every file of every profile, client files and Java runtime files, each only when its key is missing. Equal contents are sent once. The publisher hashes every file on every run and re-checks the bytes it sends, and it stops with an error if a file changed while it was being published.
 2. Mojang asset objects, for the profiles that ask for an asset index: the objects, then the Mojang index, then the asset list.
 3. Manifest objects, one for each profile whose manifest is new.
-4. Refs. A ref is written for each profile whose manifest is new, and the writing of a ref is the switch: before it, readers see the old manifest, after it the new one. A profile whose manifest did not change gets no new object and no new ref.
+4. Refs. A ref is written for each profile whose manifest is new, at the key that matches the `test` key of the profile, and the writing of a ref is the switch: before it, readers see the old manifest, after it the new one. A profile whose manifest did not change and whose ref is already at the right key gets no new object and no new ref. When the manifest did not change but the ref is at the other key, because `test` was turned on or off, the publisher writes the same ref bytes at the right key and keeps the sequence number. Only after that write does it delete the other key, and a key that is already missing is fine. The publisher reads the previous ref from both keys. If a crash left a ref at both, the one with the higher sequence number is the previous one, and the other key is deleted after the write.
 5. The webhook, when one is given (see the section on the webhook). It is called after every ref is written.
 
 Refs are switched one profile at a time, so a reader never sees a half-published profile, but two profiles may be switched at different moments. Steps 1 to 3 never change what a reader sees, because nothing refers to the new objects yet.
 
 The sequence number of a new manifest is decided in step 3. The rule is in [manifest.md](manifest.md#sequence-and-rollback-protection).
+
+## Test profiles
+
+A profile with `test = true` in its `profile.toml` is a test profile (see [profile.md](profile.md)). Its ref is at `test/profiles/<id>/current.json`, and the ref of a public profile is at `profiles/<id>/current.json`. The prefix exists so that one storage rule can cover every test ref: the keys under `objects/`, `profiles/` and `launcher/` are publicly readable, and `test/` is not. The storage does not need a rule for each profile.
+
+A test ref is therefore not readable by URL alone. The backend gives a launcher a `manifest_url` with an access query that only the storage understands, such as an S3 presigned URL, a CDN signed URL or an nginx `secure_link`. The URL stays valid for at least 5 minutes. The storage checks that signature and nothing else, so the launcher does not send a bearer token or any other credential to the storage. Which players get such a URL is the decision of the backend, see [api.md](api.md#test-servers).
+
+Everything else stays public. The objects of a test profile, its manifest and its files, are read by their keys under `objects/`. These keys are BLAKE3 hashes that only the manifest lists, and the manifest is reachable only through the ref, so they are not guessable. The signed ref and the manifest are verified exactly as for a public profile, see [Check order](#check-order).
+
+Turning `test` on or off moves the ref between the two keys, as described in step 4 of the publish order. The manifest is not touched and the sequence number does not change.
 
 ## Webhook
 
@@ -102,7 +113,8 @@ After step 4 of a successful run the publisher sends one `POST` request to the U
 | `profiles` | array of objects | required | One entry for every profile of the repository, sorted by `id`. |
 | `profiles[].id` | string | required | The profile id. |
 | `profiles[].sequence` | integer | required | The sequence number of the current manifest of the profile. |
-| `profiles[].changed` | boolean | required | `true` when this run wrote a new manifest and a new ref for the profile, `false` otherwise. |
+| `profiles[].changed` | boolean | required | `true` when this run wrote the ref of the profile: for a new manifest, or to move the same ref to the other key after `test` was switched. `false` otherwise. |
+| `profiles[].test` | boolean | required | `true` when the ref of the profile is at the test key, `false` when it is at the public key. |
 
 ```json
 {
@@ -110,12 +122,14 @@ After step 4 of a successful run the publisher sends one `POST` request to the U
     {
       "id": "main",
       "sequence": 7,
-      "changed": true
+      "changed": true,
+      "test": false
     },
     {
-      "id": "test",
+      "id": "dev",
       "sequence": 3,
-      "changed": false
+      "changed": false,
+      "test": true
     }
   ]
 }

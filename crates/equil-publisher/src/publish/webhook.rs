@@ -16,9 +16,10 @@ struct Entry<'a> {
     id: &'a str,
     sequence: u64,
     changed: bool,
+    test: bool,
 }
 
-/// POSTs `{"profiles":[{"id","sequence","changed"}]}`. The URL may carry a
+/// POSTs `{"profiles":[{"id","sequence","changed","test"}]}`. The URL may carry a
 /// secret, so it is never put into an error.
 pub(crate) async fn notify(url: &Url, profiles: &[ProfileReport]) -> Result<(), PublishError> {
     let payload = Payload {
@@ -28,6 +29,7 @@ pub(crate) async fn notify(url: &Url, profiles: &[ProfileReport]) -> Result<(), 
                 id: p.id.as_str(),
                 sequence: p.sequence,
                 changed: p.changed,
+                test: p.test,
             })
             .collect(),
     };

@@ -14,7 +14,7 @@ use equil_format::profile::ProfileFile;
 use equil_format::release::{Artifact, ArtifactKind, ReleaseManifest};
 use equil_format::sign::{PublicKey, SecretKey, SignError};
 use equil_format::signed_ref::{SignedRef, VerifyError, verify_object};
-use equil_format::storage::{RELEASE_REF_KEY, object_key, profile_ref_key};
+use equil_format::storage::{RELEASE_REF_KEY, object_key, profile_ref_key, test_profile_ref_key};
 use equil_format::{FORMAT_VERSION, FormatError};
 
 const FIXTURE: &str = include_str!("fixtures/profile.toml");
@@ -631,6 +631,23 @@ fn profile_defaults() {
     assert_eq!((p.java, p.natives_dir, p.working_dir), (None, None, None));
     assert_eq!((p.auth_jvm_arg, p.minecraft_version), (None, None));
     assert_eq!(p.linked, Linked::Dirs(vec![rel("config")]));
+    assert!(!p.test);
+}
+
+#[test]
+fn profile_test_flag() {
+    let p = ProfileFile::from_toml("main_class = \"M\"\ntest = true\n").unwrap();
+    assert!(p.test);
+    let written = toml::to_string(&p).unwrap();
+    assert_eq!(ProfileFile::from_toml(&written).unwrap(), p);
+    assert!(
+        !ProfileFile::from_toml("main_class = \"M\"\ntest = false\n")
+            .unwrap()
+            .test
+    );
+    // The flag never reaches the manifest, and a typo still fails.
+    assert!(ProfileFile::from_toml("main_class = \"M\"\ntset = true\n").is_err());
+    assert!(ProfileFile::from_toml("main_class = \"M\"\ntest = \"yes\"\n").is_err());
 }
 
 #[test]
@@ -926,6 +943,10 @@ fn storage_keys() {
     assert_eq!(
         profile_ref_key(&id("survival")),
         "profiles/survival/current.json"
+    );
+    assert_eq!(
+        test_profile_ref_key(&id("survival")),
+        "test/profiles/survival/current.json"
     );
     assert_eq!(RELEASE_REF_KEY, "launcher/current.json");
 }

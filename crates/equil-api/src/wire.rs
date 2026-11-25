@@ -154,7 +154,11 @@ pub struct ProfileInfo {
     /// launcher never parses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// URL of the SignedRef to the profile manifest.
+    /// A test profile: listed only to players with the right to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
+    /// URL of the SignedRef to the profile manifest. For a test profile it
+    /// carries an access query.
     pub manifest_url: Url,
 }
 
@@ -238,6 +242,40 @@ mod tests {
             "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
         }));
         assert_eq!(without.version, None);
+    }
+
+    #[test]
+    fn profile_info_test_is_omitted_when_false() {
+        let url = "https://cdn.example.org/storage/test/profiles/dev/current.json?key=abc";
+        let test: ProfileInfo = round_trip(json!({
+            "id": "dev",
+            "name": "Dev",
+            "test": true,
+            "manifest_url": url
+        }));
+        assert!(test.test);
+
+        let public: ProfileInfo = round_trip(json!({
+            "id": "main",
+            "name": "Main",
+            "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
+        }));
+        assert!(!public.test);
+        // An explicit `false` parses but is not written back.
+        let explicit: ProfileInfo = serde_json::from_value(json!({
+            "id": "main",
+            "name": "Main",
+            "test": false,
+            "manifest_url": "https://cdn.example.org/storage/profiles/main/current.json"
+        }))
+        .unwrap();
+        assert!(
+            !serde_json::to_value(&explicit)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("test")
+        );
     }
 
     #[test]

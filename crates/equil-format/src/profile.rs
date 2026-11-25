@@ -111,6 +111,9 @@ pub struct ProfileFile {
     pub strict: Vec<RelPath>,
     #[serde(default)]
     pub linked: Linked,
+    /// Keeps the profile's ref under `test/`. Not written into the manifest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
     // Arrays of tables go last so the TOML writer can emit the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mod_groups: Vec<ProfileModGroup>,

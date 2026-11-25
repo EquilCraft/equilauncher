@@ -9,7 +9,7 @@ use equil_format::hash::{Blake3Hash, hash_bytes};
 use equil_format::manifest::{Category, FileEntry, FileRoot, Manifest, ObjectRef};
 use equil_format::platform::{Arch, Os, PlatformFilter};
 use equil_format::sign::{SecretKey, SignError};
-use equil_format::signed_ref::{VerifyError, verify_object};
+use equil_format::signed_ref::{SignedRef, VerifyError, verify_object};
 use equil_publisher::keygen::{KeyError, generate_key_file, load_signing_key};
 use equil_publisher::publish::{PublishError, publish};
 use equil_publisher::storage::{StorageError, open_store};
@@ -335,6 +335,138 @@ async fn a_missing_previous_manifest_stops_the_publish() {
     fs::remove_file(fx.object_path(&equil_format::storage::object_key(&signed.hash))).unwrap();
     let err = publish(fx.store(), &fx.options()).await.unwrap_err();
     assert!(matches!(err, PublishError::Storage { .. }), "{err}");
+}
+
+/// Sets `test` in the profile; it is a top-level key, so it goes first.
+fn set_test(fx: &Fixture, id: &str, test: bool) {
+    let path = fx.path(&format!("{id}/profile.toml"));
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.replace("test = true\n", "");
+    let text = if test {
+        format!("test = true\n{text}")
+    } else {
+        text
+    };
+    fs::write(path, text).unwrap();
+}
+
+fn test_ref_path(fx: &Fixture, id: &str) -> std::path::PathBuf {
+    fx.storage.join(format!("test/profiles/{id}/current.json"))
+}
+
+fn public_ref_path(fx: &Fixture, id: &str) -> std::path::PathBuf {
+    fx.storage.join(format!("profiles/{id}/current.json"))
+}
+
+fn state(report: &equil_publisher::publish::PublishReport) -> Vec<(&str, u64, bool, bool)> {
+    report
+        .profiles
+        .iter()
+        .map(|p| (p.id.as_str(), p.sequence, p.changed, p.test))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_test_profile_has_its_ref_only_under_test() {
+    let fx = Fixture::new();
+    set_test(&fx, "beta", true);
+    let report = fx.publish().await;
+
+    assert_eq!(
+        state(&report),
+        [("alpha", 1, true, false), ("beta", 1, true, true)]
+    );
+    assert!(test_ref_path(&fx, "beta").is_file());
+    assert!(!public_ref_path(&fx, "beta").exists());
+    assert!(public_ref_path(&fx, "alpha").is_file());
+    assert!(!test_ref_path(&fx, "alpha").exists());
+
+    // The test ref opens like any other and the flag is not in the manifest.
+    let signed = SignedRef::from_json(&fs::read(test_ref_path(&fx, "beta")).unwrap()).unwrap();
+    let manifest =
+        fs::read(fx.object_path(&equil_format::storage::object_key(&signed.hash))).unwrap();
+    signed.open(&manifest, &[key_pk()]).unwrap();
+    assert!(!String::from_utf8(manifest).unwrap().contains("\"test\""));
+
+    // A second run finds the ref at the test key and changes nothing.
+    let again = fx.publish().await;
+    assert_eq!(again.uploaded, 0);
+    assert_eq!(
+        state(&again),
+        [("alpha", 1, false, false), ("beta", 1, false, true)]
+    );
+}
+
+#[tokio::test]
+async fn switching_with_an_unchanged_manifest_moves_the_ref() {
+    let fx = Fixture::new();
+    fx.publish().await;
+    let public_ref = fx.ref_bytes("beta");
+    let objects = fx.objects();
+
+    set_test(&fx, "beta", true);
+    let report = fx.publish().await;
+    assert_eq!(
+        state(&report),
+        [("alpha", 1, false, false), ("beta", 1, true, true)]
+    );
+    // Same ref bytes at the new key, the old key is gone, no new object.
+    assert_eq!(fs::read(test_ref_path(&fx, "beta")).unwrap(), public_ref);
+    assert!(!public_ref_path(&fx, "beta").exists());
+    assert_eq!(fx.objects(), objects);
+    assert_eq!(report.uploaded, 1);
+
+    // And back again.
+    set_test(&fx, "beta", false);
+    let back = fx.publish().await;
+    assert_eq!(state(&back)[1], ("beta", 1, true, false));
+    assert_eq!(fx.ref_bytes("beta"), public_ref);
+    assert!(!test_ref_path(&fx, "beta").exists());
+}
+
+#[tokio::test]
+async fn switching_with_a_change_continues_the_sequence() {
+    let fx = Fixture::new();
+    fx.publish().await;
+
+    set_test(&fx, "beta", true);
+    fx.write("beta/client/config/beta.txt", b"beta v2");
+    let report = fx.publish().await;
+    assert_eq!(state(&report)[1], ("beta", 2, true, true));
+    assert!(!public_ref_path(&fx, "beta").exists());
+    let signed = SignedRef::from_json(&fs::read(test_ref_path(&fx, "beta")).unwrap()).unwrap();
+    let manifest =
+        fs::read(fx.object_path(&equil_format::storage::object_key(&signed.hash))).unwrap();
+    assert_eq!(Manifest::from_json(&manifest).unwrap().sequence, 2);
+}
+
+#[tokio::test]
+async fn with_both_refs_present_the_higher_sequence_wins() {
+    let fx = Fixture::new();
+    fx.publish().await;
+    let old_ref = fx.ref_bytes("beta");
+
+    // A newer manifest at the public key, then a crashed switch to test:
+    // the test key still holds sequence 1.
+    fx.write("beta/client/config/beta.txt", b"beta v2");
+    fx.publish().await;
+    let new_ref = fx.ref_bytes("beta");
+    fs::create_dir_all(test_ref_path(&fx, "beta").parent().unwrap()).unwrap();
+    fs::write(test_ref_path(&fx, "beta"), &old_ref).unwrap();
+
+    set_test(&fx, "beta", true);
+    let report = fx.publish().await;
+    assert_eq!(state(&report)[1], ("beta", 2, true, true));
+    assert_eq!(fs::read(test_ref_path(&fx, "beta")).unwrap(), new_ref);
+    assert!(!public_ref_path(&fx, "beta").exists());
+
+    // The stale ref at the other key goes even when the target is newer.
+    fs::create_dir_all(public_ref_path(&fx, "beta").parent().unwrap()).unwrap();
+    fs::write(public_ref_path(&fx, "beta"), &old_ref).unwrap();
+    let again = fx.publish().await;
+    assert_eq!(state(&again)[1], ("beta", 2, false, true));
+    assert_eq!(fs::read(test_ref_path(&fx, "beta")).unwrap(), new_ref);
+    assert!(!public_ref_path(&fx, "beta").exists());
 }
 
 #[cfg(unix)]
