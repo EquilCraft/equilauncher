@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod alt;
 pub mod assets;
 mod atomic;
+pub mod cancel;
 pub mod config;
 pub mod data_dir;
 pub mod download;

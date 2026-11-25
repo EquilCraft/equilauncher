@@ -11,6 +11,7 @@ use std::time::Duration;
 use equil_format::paths::{ProfileId, RelPath};
 use uuid::Uuid;
 
+use crate::cancel::CancelToken;
 use crate::data_dir::Layout;
 
 #[derive(Debug, thiserror::Error)]
@@ -177,4 +178,88 @@ pub async fn try_lock_runtime(
     dir: &RelPath,
 ) -> Result<Option<FileLock>, LockError> {
     try_lock_path_retry(&runtime_lock_path(layout, dir)).await
+}
+
+/// How often a cancellable wait tries the lock again.
+const WAIT_POLL: Duration = Duration::from_millis(50);
+
+/// Waits for the lock on `path`, shared or exclusive, by trying it every
+/// [`WAIT_POLL`]. No thread is left blocked on the file, so giving up leaves
+/// nothing behind. `on_busy` runs once, when the first try found the lock
+/// held. `None` means `cancel` was cancelled before the lock was ours.
+async fn lock_path_or_cancel(
+    path: &Path,
+    shared: bool,
+    cancel: &CancelToken,
+    on_busy: impl FnOnce(),
+) -> Result<Option<FileLock>, LockError> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let file = open(path)?;
+    let io_err = |source| LockError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut on_busy = Some(on_busy);
+    loop {
+        let tried = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match tried {
+            Ok(()) => return Ok(Some(FileLock { _file: file })),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(source)) => return Err(io_err(source)),
+        }
+        if let Some(on_busy) = on_busy.take() {
+            on_busy();
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return Ok(None),
+            () = tokio::time::sleep(WAIT_POLL) => {}
+        }
+    }
+}
+
+/// [`lock_sync`] that gives up (`None`) on `cancel`. `on_busy` runs once when
+/// another holder has the lock.
+pub async fn lock_sync_or_cancel(
+    layout: &Layout,
+    profile: &ProfileId,
+    cancel: &CancelToken,
+    on_busy: impl FnOnce(),
+) -> Result<Option<FileLock>, LockError> {
+    lock_path_or_cancel(
+        &layout.locks().join(format!("{profile}.sync.lock")),
+        false,
+        cancel,
+        on_busy,
+    )
+    .await
+}
+
+/// [`lock_named`] that gives up (`None`) on `cancel`.
+pub async fn lock_named_or_cancel(
+    layout: &Layout,
+    name: &str,
+    cancel: &CancelToken,
+) -> Result<Option<FileLock>, LockError> {
+    lock_path_or_cancel(
+        &layout.locks().join(format!("{name}.lock")),
+        false,
+        cancel,
+        || {},
+    )
+    .await
+}
+
+/// [`lock_runtime_shared`] that gives up (`None`) on `cancel`.
+pub async fn lock_runtime_shared_or_cancel(
+    layout: &Layout,
+    dir: &RelPath,
+    cancel: &CancelToken,
+) -> Result<Option<FileLock>, LockError> {
+    lock_path_or_cancel(&runtime_lock_path(layout, dir), true, cancel, || {}).await
 }

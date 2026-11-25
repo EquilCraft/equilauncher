@@ -20,13 +20,16 @@ use axum::http::{Method, Response, StatusCode, Uri};
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::{ProfileInfo, StepKind};
 use equil_core::accounts::{Accounts, ActiveAccount, LoginProgress, MemoryStore};
+use equil_core::cancel::CancelToken;
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::download::Progress;
 use equil_core::game::{GameOutputLine, OutputStream};
 use equil_core::game_log::GameLog;
-use equil_core::instance::{Instance, InstanceError, PlayEvents, PlayOutcome, PlayRequest};
-use equil_core::locks::try_lock_play;
+use equil_core::instance::{
+    Instance, InstanceError, PlayEvents, PlayOutcome, PlayPhase, PlayRequest,
+};
+use equil_core::locks::{lock_sync, try_lock_play};
 use equil_core::sync::{ModSelection, SyncError, SyncReport};
 use equil_format::paths::ProfileId;
 use equil_format::platform::Platform;
@@ -396,6 +399,8 @@ fn request(profile: &ProfileInfo) -> PlayRequest {
 fn events() -> PlayEvents {
     PlayEvents {
         progress: watch::channel(Progress::default()).0,
+        phase: watch::channel(PlayPhase::default()).0,
+        cancel: CancelToken::new(),
         log: None,
     }
 }
@@ -1068,4 +1073,139 @@ strict = ["libraries"]
         )
     );
     assert!(env.proxy.session_ids().is_empty());
+}
+
+/// A Play on its own task, with the receiver of its phases and its token.
+struct Cancellable {
+    handle: PlayHandle,
+    phase: watch::Receiver<PlayPhase>,
+    cancel: CancelToken,
+}
+
+fn spawn_cancellable(
+    instance: &Arc<Instance>,
+    account: &ActiveAccount,
+    profile: &ProfileInfo,
+) -> Cancellable {
+    let (phase_tx, phase) = watch::channel(PlayPhase::default());
+    let cancel = CancelToken::new();
+    let events = PlayEvents {
+        phase: phase_tx,
+        cancel: cancel.clone(),
+        ..events()
+    };
+    let instance = Arc::clone(instance);
+    let account = account.clone();
+    let request = request(profile);
+    let handle = tokio::spawn(async move { instance.play(&account, request, events).await });
+    Cancellable {
+        handle,
+        phase,
+        cancel,
+    }
+}
+
+async fn reach(phase: &mut watch::Receiver<PlayPhase>, wanted: PlayPhase) {
+    tokio::time::timeout(Duration::from_secs(10), phase.wait_for(|p| *p == wanted))
+        .await
+        .unwrap_or_else(|_| panic!("the phase {wanted:?} was not reached"))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_while_waiting_for_the_sync_lock_stops_play_cleanly() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = Arc::new(env.instance());
+    let layout = Layout::new(env.data.path());
+    let id = ProfileId::new(&profile.id).unwrap();
+
+    let held = lock_sync(&layout, &id).await.unwrap();
+    let mut play = spawn_cancellable(&instance, &steve, &profile);
+    reach(&mut play.phase, PlayPhase::WaitingForLock).await;
+    play.cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(2), play.handle)
+        .await
+        .unwrap_or_else(|_| panic!("the cancel was not honoured fast"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(InstanceError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(env.proxy.session_ids().is_empty());
+    // The play lock is free again, and the sync lock was never ours.
+    let play_lock = try_lock_play(&layout, &id, steve.info().uuid)
+        .await
+        .unwrap();
+    assert!(play_lock.is_some());
+    drop(play_lock);
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(2), lock_sync(&layout, &id))
+        .await
+        .unwrap_or_else(|_| panic!("the sync lock is still held"))
+        .unwrap();
+
+    // The next Play works.
+    let outcome = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn a_token_cancelled_before_play_stops_it_at_once() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let with_token = PlayEvents { cancel, ..events() };
+    let result = env
+        .instance()
+        .play(&steve, request(&profile), with_token)
+        .await;
+    assert!(
+        matches!(result, Err(InstanceError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(env.proxy.session_ids().is_empty());
+    assert!(!env.game_dir().join("libraries").exists());
+}
+
+#[tokio::test]
+async fn play_reports_running_before_the_game_exits() {
+    let env = Env::new().await;
+    env.set_wait_mode();
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = Arc::new(env.instance());
+
+    let mut play = spawn_cancellable(&instance, &steve, &profile);
+    reach(&mut play.phase, PlayPhase::Running).await;
+    assert!(!play.handle.is_finished());
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.handle.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+}
+
+#[tokio::test]
+async fn a_cancel_after_running_leaves_the_game_to_exit_normally() {
+    let env = Env::new().await;
+    env.set_wait_mode();
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let instance = Arc::new(env.instance());
+
+    let mut play = spawn_cancellable(&instance, &steve, &profile);
+    reach(&mut play.phase, PlayPhase::Running).await;
+    play.cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!play.handle.is_finished(), "the cancel stopped the game");
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    let outcome = play.handle.await.unwrap().unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+    assert!(outcome.exit.session_ok);
+    assert_eq!(env.proxy.session_ids().len(), 1);
 }

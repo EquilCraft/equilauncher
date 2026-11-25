@@ -15,12 +15,13 @@ use std::time::Duration;
 use equil_api::client::ApiClient;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::accounts::ActiveAccount;
 use crate::game_log::GameLog;
+use crate::instance::PlayPhase;
 use crate::launch::CommandSpec;
 use crate::verify::TamperGuard;
 
@@ -93,12 +94,14 @@ pub fn command(spec: &CommandSpec) -> Command {
 /// Runs the game to its end. The session is extended every
 /// `keeper.extend_interval` (a failure is logged and the game keeps running),
 /// a change reported by `guard` kills the game, and the session is revoked
-/// once the game has exited. The `guard` lives as long as the game.
+/// once the game has exited. The `guard` lives as long as the game. `phase`
+/// gets [`PlayPhase::Running`] as soon as the process has spawned.
 pub async fn run(
     spec: &CommandSpec,
     guard: (TamperGuard, mpsc::UnboundedReceiver<PathBuf>),
     keeper: SessionKeeper,
     log: Option<GameLog>,
+    phase: &watch::Sender<PlayPhase>,
 ) -> Result<GameExit, GameError> {
     let (_guard, mut tamper) = guard;
     // A `working_dir` below the client may not exist yet; spawning needs it.
@@ -119,6 +122,7 @@ pub async fn run(
             });
         }
     };
+    phase.send_replace(PlayPhase::Running);
     let readers: Vec<_> = [
         child
             .stdout

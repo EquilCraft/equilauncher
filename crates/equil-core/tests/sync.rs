@@ -7,9 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use equil_core::cancel::CancelToken;
 use equil_core::data_dir::Layout;
 use equil_core::download::{Downloader, Progress};
-use equil_core::locks::{lock_runtime_shared, try_lock_runtime};
+use equil_core::locks::{lock_named, lock_runtime_shared, try_lock_runtime};
 use equil_core::sync::{
     ModSelection, SyncError, SyncOutcome, SyncReport, SyncRequest, VerifyMode, fetch_manifest,
     last_contacts, sync_profile,
@@ -742,4 +743,74 @@ async fn a_profile_without_java_holds_no_runtime() {
             .unwrap()
             .is_some()
     );
+}
+
+/// `sync_profile` of `env` with a downloader that watches `cancel`.
+async fn sync_with_cancel(env: &Env, cancel: &CancelToken) -> Result<SyncOutcome, SyncError> {
+    let dl = env.dl.clone().with_cancel(cancel.clone());
+    let (tx, _rx) = watch::channel(Progress::default());
+    let selection = ModSelection::defaults(&env.manifest);
+    let request = SyncRequest {
+        manifest: &env.manifest,
+        platform: LINUX,
+        selection: &selection,
+        mode: VerifyMode::Full,
+        keep: &[],
+    };
+    sync_profile(&dl, &env.layout, &request, &tx).await
+}
+
+#[tokio::test]
+async fn a_cancelled_token_stops_the_sync_and_keeps_the_extras() {
+    let env = Env::new().await;
+    env.full().await;
+    write(&env.client("mods/extra_mod.jar"), b"x");
+    write(&env.client("libraries/deep/x.jar"), b"x");
+    write(&env.client("mods/fun.jar"), b"edited");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let result = sync_with_cancel(&env, &cancel).await;
+    assert!(matches!(result, Err(SyncError::Cancelled)), "{result:?}");
+    assert!(env.client("mods/extra_mod.jar").exists());
+    assert!(env.client("libraries/deep/x.jar").exists());
+    assert_eq!(fs::read(env.client("mods/fun.jar")).unwrap(), b"edited");
+
+    // The next sync with a live token repairs everything.
+    let report = env.full().await;
+    assert_eq!(report.deleted, 2);
+    assert_eq!(report.downloaded, 1);
+}
+
+#[tokio::test]
+async fn a_cancel_ends_the_wait_for_the_java_lock() {
+    let env = Env::new().await;
+    let held = lock_named(&env.layout, "java").await.unwrap();
+    let cancel = CancelToken::new();
+    let task = tokio::spawn({
+        let cancel = cancel.clone();
+        let env_dl = env.dl.clone().with_cancel(cancel);
+        let layout = env.layout.clone();
+        let manifest = env.manifest.clone();
+        async move {
+            let (tx, _rx) = watch::channel(Progress::default());
+            let selection = ModSelection::defaults(&manifest);
+            let request = SyncRequest {
+                manifest: &manifest,
+                platform: LINUX,
+                selection: &selection,
+                mode: VerifyMode::Full,
+                keep: &[],
+            };
+            sync_profile(&env_dl, &layout, &request, &tx).await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!task.is_finished());
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap_or_else(|_| panic!("the cancel was not honoured"))
+        .unwrap();
+    assert!(matches!(result, Err(SyncError::Cancelled)), "{result:?}");
+    drop(held);
 }

@@ -14,6 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use equil_core::cancel::CancelToken;
 use equil_core::download::{DownloadError, DownloadItem, Downloader, Progress};
 use equil_format::hash::{Blake3Hash, hash_bytes};
 use equil_format::manifest::ObjectRef;
@@ -37,6 +38,9 @@ enum Mode {
     NotFound,
     /// Any request with a `Range` header answers 416.
     RangeRefused,
+    /// A request without `Range` gets half of the body, then nothing for a
+    /// long time. A request with `Range` is answered normally.
+    SlowBody,
 }
 
 struct Fault {
@@ -79,6 +83,7 @@ async fn object(
         Mode::CorruptOnce if first => return corrupt(data),
         Mode::CorruptAlways => return corrupt(data),
         Mode::CutOnce | Mode::CutOnceIgnoreRange if first => return cut(data),
+        Mode::SlowBody if range.is_none() => return stall(data),
         _ => {}
     }
     let honor = fault.mode != Mode::CutOnceIgnoreRange;
@@ -117,6 +122,28 @@ fn cut(data: &[u8]) -> Response {
                 1 => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     Some((Err(io::Error::other("cut")), 2))
+                }
+                _ => None,
+            }
+        }
+    });
+    Response::builder()
+        .header(header::CONTENT_LENGTH, data.len())
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+/// Sends half of the body, then stalls.
+fn stall(data: &[u8]) -> Response {
+    let half = Bytes::copy_from_slice(&data[..data.len() / 2]);
+    let stream = futures::stream::unfold(0, move |step| {
+        let half = half.clone();
+        async move {
+            match step {
+                0 => Some((Ok::<_, io::Error>(half), 1)),
+                1 => {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    None
                 }
                 _ => None,
             }
@@ -502,4 +529,145 @@ async fn refused_range_restarts_within_the_attempt() {
     assert_eq!(fs::read(&it.dest).unwrap(), objects[0]);
     assert_eq!(last.done_bytes, it.size);
     assert_eq!(server.fault.seen.lock().unwrap().values().sum::<usize>(), 2);
+}
+
+/// Waits until the `.part` of `item` has bytes.
+async fn wait_for_part(item: &DownloadItem) {
+    for _ in 0..250 {
+        if fs::metadata(part(item)).is_ok_and(|m| m.len() > 0) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no bytes reached {}", part(item).display());
+}
+
+#[tokio::test]
+async fn a_cancel_mid_body_keeps_the_part_and_the_next_run_resumes_it() {
+    let bytes = data(1, 200_000);
+    let server = serve(std::slice::from_ref(&bytes), Mode::SlowBody).await;
+    let dir = TempDir::new().unwrap();
+    let it = item(&dir, "big.bin", &bytes);
+    let cancel = CancelToken::new();
+    let dl = downloader(&[&server], 1).with_cancel(cancel.clone());
+    let task = tokio::spawn({
+        let items = vec![it.clone()];
+        async move { run(&dl, items).await }
+    });
+    wait_for_part(&it).await;
+
+    let cancelled_at = std::time::Instant::now();
+    cancel.cancel();
+    let (result, _) = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap_or_else(|_| panic!("the cancel was not honoured"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(DownloadError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+    let kept = fs::metadata(part(&it)).unwrap().len();
+    assert!(kept > 0 && kept < it.size, "{kept}");
+    assert!(!it.dest.exists());
+
+    let dl = downloader(&[&server], 1);
+    let (result, _) = run(&dl, vec![it.clone()]).await;
+    result.unwrap();
+    assert_eq!(fs::read(&it.dest).unwrap(), bytes);
+    assert!(!part(&it).exists());
+    assert_eq!(
+        *server.fault.ranges.lock().unwrap(),
+        vec![format!("bytes={kept}-")]
+    );
+}
+
+#[tokio::test]
+async fn a_token_cancelled_before_the_start_sends_no_request() {
+    let bytes = data(2, 5000);
+    let server = serve(std::slice::from_ref(&bytes), Mode::Correct).await;
+    let dir = TempDir::new().unwrap();
+    let it = item(&dir, "a.bin", &bytes);
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let dl = downloader(&[&server], 4).with_cancel(cancel);
+
+    let (result, _) = run(&dl, vec![it.clone()]).await;
+    assert!(
+        matches!(result, Err(DownloadError::Cancelled)),
+        "{result:?}"
+    );
+    let object = ObjectRef {
+        hash: it.hash,
+        size: it.size,
+    };
+    assert!(matches!(
+        dl.fetch_object(&object).await,
+        Err(DownloadError::Cancelled)
+    ));
+    let url = server.url.join("anything").unwrap();
+    assert!(matches!(
+        dl.fetch_url(&url, 100).await,
+        Err(DownloadError::Cancelled)
+    ));
+    assert!(server.fault.seen.lock().unwrap().is_empty());
+    assert!(!part(&it).exists());
+    assert!(!it.dest.exists());
+}
+
+#[tokio::test]
+async fn a_cancel_ends_a_backoff_sleep() {
+    let bytes = data(3, 5000);
+    let server = serve(std::slice::from_ref(&bytes), Mode::Fail(100)).await;
+    let dir = TempDir::new().unwrap();
+    let it = item(&dir, "a.bin", &bytes);
+    let cancel = CancelToken::new();
+    let dl = downloader(&[&server], 1)
+        .with_backoff(Duration::from_secs(30))
+        .with_cancel(cancel.clone());
+    let task = tokio::spawn(async move { run(&dl, vec![it]).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    cancel.cancel();
+    let (result, _) = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap_or_else(|_| panic!("the backoff sleep was not interrupted"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(DownloadError::Cancelled)),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_stops_every_worker_before_it_returns() {
+    let objects: Vec<Vec<u8>> = (0..4).map(|i| data(10 + i, 100_000)).collect();
+    let server = serve(&objects, Mode::SlowBody).await;
+    let dir = TempDir::new().unwrap();
+    let items: Vec<_> = objects
+        .iter()
+        .enumerate()
+        .map(|(i, d)| item(&dir, &format!("f{i}.bin"), d))
+        .collect();
+    let cancel = CancelToken::new();
+    let dl = downloader(&[&server], 4).with_cancel(cancel.clone());
+    let task = tokio::spawn({
+        let items = items.clone();
+        async move { run(&dl, items).await }
+    });
+    for it in &items {
+        wait_for_part(it).await;
+    }
+    cancel.cancel();
+    let (result, _) = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap_or_else(|_| panic!("the cancel was not honoured"))
+        .unwrap();
+    assert!(
+        matches!(result, Err(DownloadError::Cancelled)),
+        "{result:?}"
+    );
+    for it in &items {
+        assert!(fs::metadata(part(it)).unwrap().len() > 0);
+        assert!(!it.dest.exists());
+    }
 }

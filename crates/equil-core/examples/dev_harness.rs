@@ -13,7 +13,8 @@
 //!
 //! Password fields of the login form get `--password`, other form fields get
 //! `--username`. Steps that are not forms (an external page) are
-//! shown and answered on stdin. The game's output is printed.
+//! shown and answered on stdin. The game's output is printed, and so is every
+//! phase of Play; Ctrl-C cancels Play until the game starts.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -25,12 +26,13 @@ use clap::Parser;
 use equil_api::client::ApiClient;
 use equil_api::wire::{FieldKind, Step, StepKind};
 use equil_core::accounts::{Accounts, FileStore, LoginProgress};
+use equil_core::cancel::CancelToken;
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::download::Progress;
 use equil_core::game::{GameOutputLine, OutputStream};
 use equil_core::game_log::GameLog;
-use equil_core::instance::{Instance, PlayEvents, PlayRequest};
+use equil_core::instance::{Instance, PlayEvents, PlayPhase, PlayRequest};
 use equil_format::platform::Platform;
 use equil_format::sign::PublicKey;
 use tokio::sync::{oneshot, watch};
@@ -85,6 +87,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let (progress_tx, progress_rx) = watch::channel(Progress::default());
     let log = GameLog::new();
     let progress = tokio::spawn(print_progress(progress_rx));
+    let (phase_tx, phase_rx) = watch::channel(PlayPhase::default());
+    let phases = tokio::spawn(print_phases(phase_rx));
+    let cancel = CancelToken::new();
+    let interrupt = tokio::spawn({
+        let cancel = cancel.clone();
+        async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                println!("cancelling");
+                cancel.cancel();
+            }
+        }
+    });
     let (stop_tx, stop_rx) = oneshot::channel();
     let output = tokio::spawn(print_output(log.clone(), stop_rx));
 
@@ -95,11 +109,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let events = PlayEvents {
         progress: progress_tx,
+        phase: phase_tx,
+        cancel,
         log: Some(log.clone()),
     };
-    let outcome = instance.play(&account, request, events).await?;
-    // The progress sender is gone now, so its printer finishes.
+    let played = instance.play(&account, request, events).await;
+    interrupt.abort();
+    // The senders are gone now, so their printers finish.
     progress.await?;
+    phases.await?;
+    let outcome = played?;
     // Stop the live printer and print whatever it has not shown yet.
     let _ = stop_tx.send(());
     let seen = output.await?;
@@ -180,6 +199,13 @@ async fn print_progress(mut rx: watch::Receiver<Progress>) {
             "downloading: {} / {} bytes ({} B/s)",
             p.done_bytes, p.total_bytes, p.bytes_per_sec
         );
+    }
+}
+
+async fn print_phases(mut rx: watch::Receiver<PlayPhase>) {
+    println!("phase: {:?}", *rx.borrow_and_update());
+    while rx.changed().await.is_ok() {
+        println!("phase: {:?}", *rx.borrow_and_update());
     }
 }
 

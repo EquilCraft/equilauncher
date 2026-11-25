@@ -18,9 +18,10 @@ use equil_format::paths::RelPath;
 use tokio::sync::watch;
 
 use crate::atomic::write_atomic;
+use crate::cancel::CancelToken;
 use crate::data_dir::Layout;
 use crate::download::{DownloadItem, Downloader, Progress};
-use crate::locks::lock_named;
+use crate::locks::lock_named_or_cancel;
 use crate::sync::SyncError;
 
 /// Where the assets of one index are, for the launch arguments.
@@ -54,7 +55,10 @@ pub async fn sync_assets(
     game_dir: &Path,
     progress: &watch::Sender<Progress>,
 ) -> Result<SyncedAssets, SyncError> {
-    let _lock = lock_named(layout, "assets").await?;
+    let cancel = dl.cancel_token();
+    let _lock = lock_named_or_cancel(layout, "assets", cancel)
+        .await?
+        .ok_or(SyncError::Cancelled)?;
     let id = &assets.index_id;
     check_index_id(id)?;
     let list = AssetList::from_json(&dl.fetch_object(&assets.list).await?)?;
@@ -74,7 +78,8 @@ pub async fn sync_assets(
     let items = {
         let dir = objects_dir.clone();
         let index = index.clone();
-        blocking(&assets_dir, move || plan(&index, &list, &dir)).await??
+        let cancel = cancel.clone();
+        blocking(&assets_dir, move || plan(&index, &list, &dir, &cancel)).await??
     };
     dl.download_all(items, progress).await?;
 
@@ -91,10 +96,11 @@ pub async fn sync_assets(
         Vec::new()
     } else {
         let resources = resources_dir.clone();
+        let cancel = cancel.clone();
         blocking(&assets_dir, move || {
             let mut resource_copies = Vec::new();
             for target in &targets {
-                let covered = copy_names(&index, &objects_dir, target)?;
+                let covered = copy_names(&index, &objects_dir, target, &cancel)?;
                 if *target == resources {
                     resource_copies = covered;
                 }
@@ -206,12 +212,16 @@ fn plan(
     index: &MojangIndex,
     list: &AssetList,
     objects: &Path,
+    cancel: &CancelToken,
 ) -> Result<Vec<DownloadItem>, SyncError> {
     let known: BTreeMap<&str, &AssetObject> =
         list.objects.iter().map(|o| (o.sha1.as_str(), o)).collect();
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for object in index.objects.values() {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
         if !seen.insert(object.hash.as_str()) {
             continue;
         }
@@ -239,9 +249,13 @@ fn copy_names(
     index: &MojangIndex,
     objects: &Path,
     target: &Path,
+    cancel: &CancelToken,
 ) -> Result<Vec<PathBuf>, SyncError> {
     let mut covered = Vec::new();
     for (name, object) in &index.objects {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
         let Ok(rel) = RelPath::new(name.as_str()) else {
             tracing::warn!(name, "skipping an asset with an invalid name");
             continue;

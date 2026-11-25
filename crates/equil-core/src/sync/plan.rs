@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use super::{ModSelection, SyncError, VerifyMode};
+use crate::cancel::CancelToken;
 use crate::data_dir::Layout;
 use crate::download::DownloadItem;
 
@@ -84,24 +85,39 @@ pub(super) fn extra_roots(
 /// Finds the extras and the files that must be downloaded, then deletes the
 /// extras. The `keep` paths are never deleted as extras. A `frozen` runtime
 /// (its `dir` and its path) must not change: if it has an extra or a file to
-/// download, nothing is deleted and the result is `RuntimeBusy`.
+/// download, nothing is deleted and the result is `RuntimeBusy`. `cancel` is
+/// checked between files; once it is set the result is `Cancelled` and no
+/// extra has been deleted.
 pub(super) fn prepare(
     expected: &[Expected],
     roots: &[(PathBuf, PathBuf)],
     keep: &[PathBuf],
     frozen: &[(RelPath, PathBuf)],
     mode: VerifyMode,
+    cancel: &CancelToken,
 ) -> Result<Prepared, SyncError> {
+    let cancelled = || {
+        if cancel.is_cancelled() {
+            Err(SyncError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    cancelled()?;
     let keep: HashSet<&Path> = expected
         .iter()
         .map(|e| e.dest.as_path())
         .chain(keep.iter().map(PathBuf::as_path))
         .collect();
-    let extras = find_extras(roots, &keep)?;
+    let extras = find_extras(roots, &keep, cancel)?;
     let checked = expected
         .par_iter()
-        .map(|e| check(e, mode))
+        .map(|e| {
+            cancelled()?;
+            check(e, mode)
+        })
         .collect::<Result<Vec<_>, _>>()?;
+    cancelled()?;
     let busy = |path: &Path| {
         frozen
             .iter()
@@ -118,7 +134,7 @@ pub(super) fn prepare(
     if let Some(error) = needs_download.clone().find_map(|(e, _)| busy(&e.dest)) {
         return Err(error);
     }
-    let deleted = remove_extras(extras)?;
+    let deleted = remove_extras(extras, cancel)?;
     let hashed = checked.iter().filter(|(_, hashed)| *hashed).count();
     let items = needs_download
         .map(|(e, _)| DownloadItem {
@@ -163,6 +179,7 @@ fn check(e: &Expected, mode: VerifyMode) -> Result<(bool, bool), SyncError> {
 fn find_extras(
     roots: &[(PathBuf, PathBuf)],
     keep: &HashSet<&Path>,
+    cancel: &CancelToken,
 ) -> Result<BTreeSet<PathBuf>, SyncError> {
     let mut extras = BTreeSet::new();
     for (root, base) in roots {
@@ -171,6 +188,9 @@ fn find_extras(
             continue;
         }
         for entry in WalkDir::new(root).follow_links(false) {
+            if cancel.is_cancelled() {
+                return Err(SyncError::Cancelled);
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(e)
@@ -196,9 +216,12 @@ fn find_extras(
     Ok(extras)
 }
 
-fn remove_extras(extras: BTreeSet<PathBuf>) -> Result<usize, SyncError> {
+fn remove_extras(extras: BTreeSet<PathBuf>, cancel: &CancelToken) -> Result<usize, SyncError> {
     let mut deleted = 0;
     for path in extras {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
         match remove(&path) {
             Ok(()) => deleted += 1,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

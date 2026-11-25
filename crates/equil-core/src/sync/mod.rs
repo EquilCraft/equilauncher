@@ -21,12 +21,18 @@ pub use manifest::{fetch_manifest, last_contacts};
 
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
-use crate::locks::{FileLock, LockError, lock_named, lock_runtime_shared, try_lock_runtime};
+use crate::locks::{
+    FileLock, LockError, lock_named_or_cancel, lock_runtime_shared_or_cancel, try_lock_runtime,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     #[error(transparent)]
-    Download(#[from] DownloadError),
+    Download(DownloadError),
+    /// The [`CancelToken`](crate::cancel::CancelToken) was cancelled; the
+    /// files of finished steps stay, unfinished downloads keep their `.part`.
+    #[error("cancelled")]
+    Cancelled,
     #[error("invalid manifest reference or manifest: {0}")]
     Format(#[from] FormatError),
     #[error("the manifest is not trusted: {0}")]
@@ -49,6 +55,15 @@ pub enum SyncError {
     RuntimeBusy { dir: RelPath },
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
+}
+
+impl From<DownloadError> for SyncError {
+    fn from(error: DownloadError) -> Self {
+        match error {
+            DownloadError::Cancelled => Self::Cancelled,
+            other => Self::Download(other),
+        }
+    }
 }
 
 /// The ids of the optional mod groups that are switched on.
@@ -134,7 +149,10 @@ pub async fn sync_profile(
     req: &SyncRequest<'_>,
     progress: &watch::Sender<Progress>,
 ) -> Result<SyncOutcome, SyncError> {
-    let _java_lock = lock_named(layout, "java").await?;
+    let cancel = dl.cancel_token();
+    let _java_lock = lock_named_or_cancel(layout, "java", cancel)
+        .await?
+        .ok_or(SyncError::Cancelled)?;
     let mut exclusive = Vec::new();
     let mut frozen = Vec::new();
     for dir in runtime_dirs(req.manifest, req.platform) {
@@ -148,20 +166,25 @@ pub async fn sync_profile(
     }
     let expected = plan::expected(req.manifest, layout, req.platform, req.selection);
     let roots = plan::extra_roots(req.manifest, layout, req.platform);
-    let (mode, keep) = (req.mode, req.keep.to_vec());
-    let prepared =
-        tokio::task::spawn_blocking(move || plan::prepare(&expected, &roots, &keep, &frozen, mode))
-            .await
-            .map_err(|e| SyncError::Io {
-                path: layout.root().to_owned(),
-                source: io::Error::other(e),
-            })??;
+    let (mode, keep, token) = (req.mode, req.keep.to_vec(), cancel.clone());
+    let prepared = tokio::task::spawn_blocking(move || {
+        plan::prepare(&expected, &roots, &keep, &frozen, mode, &token)
+    })
+    .await
+    .map_err(|e| SyncError::Io {
+        path: layout.root().to_owned(),
+        source: io::Error::other(e),
+    })??;
     let downloaded = prepared.items.len();
     dl.download_all(prepared.items, progress).await?;
     // Our own exclusive handle would block the shared lock on the same file.
     drop(exclusive);
     let runtime = match req.manifest.launch.for_platform(req.platform).java {
-        Some(java) => Some(lock_runtime_shared(layout, &java.dir).await?),
+        Some(java) => Some(
+            lock_runtime_shared_or_cancel(layout, &java.dir, cancel)
+                .await?
+                .ok_or(SyncError::Cancelled)?,
+        ),
         None => None,
     };
     Ok(SyncOutcome {

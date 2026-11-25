@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 use crate::accounts::{AccountsError, ActiveAccount};
 use crate::alt::{self, AltError, AltWarning};
 use crate::assets::{AssetsInfo, sync_assets};
+use crate::cancel::CancelToken;
 use crate::config::CoreConfig;
 use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
@@ -23,7 +24,8 @@ use crate::game::{self, GameError, GameExit, SessionKeeper};
 use crate::game_log::GameLog;
 use crate::launch::{LaunchContext, LaunchError, build_command};
 use crate::locks::{
-    FileLock, LockError, lock_runtime_shared, lock_sync, try_lock_play, try_lock_run,
+    FileLock, LockError, lock_runtime_shared_or_cancel, lock_sync_or_cancel, try_lock_play,
+    try_lock_run,
 };
 use crate::sync::{
     ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
@@ -42,9 +44,13 @@ pub enum InstanceError {
     #[error(transparent)]
     Accounts(#[from] AccountsError),
     #[error(transparent)]
-    Download(#[from] DownloadError),
+    Download(DownloadError),
     #[error(transparent)]
-    Sync(#[from] SyncError),
+    Sync(SyncError),
+    /// Play was cancelled before the game started. No session was created;
+    /// unfinished downloads keep their `.part` files.
+    #[error("cancelled")]
+    Cancelled,
     #[error(transparent)]
     Verify(#[from] VerifyError),
     #[error(transparent)]
@@ -66,6 +72,41 @@ pub enum InstanceError {
     },
 }
 
+impl From<DownloadError> for InstanceError {
+    fn from(error: DownloadError) -> Self {
+        match error {
+            DownloadError::Cancelled => Self::Cancelled,
+            other => Self::Download(other),
+        }
+    }
+}
+
+impl From<SyncError> for InstanceError {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::Cancelled => Self::Cancelled,
+            SyncError::Download(DownloadError::Cancelled) => Self::Cancelled,
+            other => Self::Sync(other),
+        }
+    }
+}
+
+/// Awaits a network call, giving up on a cancel. Only for futures that own no
+/// file work: dropping one must leave nothing half done.
+async fn or_cancel<T, E>(
+    cancel: &CancelToken,
+    fut: impl Future<Output = Result<T, E>>,
+) -> Result<T, InstanceError>
+where
+    InstanceError: From<E>,
+{
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(InstanceError::Cancelled),
+        result = fut => Ok(result?),
+    }
+}
+
 /// `: {contacts}`, or nothing when there is nothing to show.
 fn contacts_suffix(contacts: &Contacts) -> String {
     let text = contacts.to_string();
@@ -85,9 +126,34 @@ pub struct PlayRequest {
     pub max_memory_mib: u32,
 }
 
-/// Where progress and the game console go.
+/// What [`Instance::play`] is doing. A cancel is honoured up to
+/// [`PlayPhase::Starting`]; later it changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayPhase {
+    /// Taking the play lock, asking the backend, fetching the manifest.
+    #[default]
+    Preparing,
+    /// Another launcher process holds the sync lock of the profile.
+    WaitingForLock,
+    /// Looking at the files on disk and what they should be.
+    Checking,
+    /// Downloading files; it alternates with `Checking`.
+    Downloading,
+    /// Creating the game session and building the command.
+    Starting,
+    /// The game process is running.
+    Running,
+}
+
+/// Where progress and the game console go, and how Play is cancelled.
 pub struct PlayEvents {
     pub progress: watch::Sender<Progress>,
+    /// Receives every phase change of the Play.
+    pub phase: watch::Sender<PlayPhase>,
+    /// Cancelling it stops Play before the game starts, with
+    /// [`InstanceError::Cancelled`]; it has no effect after
+    /// [`PlayPhase::Starting`].
+    pub cancel: CancelToken,
     /// The console of this game, for debug mode; the output is dropped when
     /// `None`.
     pub log: Option<GameLog>,
@@ -168,18 +234,34 @@ impl Instance {
         events: PlayEvents,
     ) -> Result<PlayOutcome, InstanceError> {
         let id = ProfileId::new(&req.profile.id)?;
+        let cancel = &events.cancel;
+        events.phase.send_replace(PlayPhase::Preparing);
+        if cancel.is_cancelled() {
+            return Err(InstanceError::Cancelled);
+        }
         // Held until this function returns, after the alt copy is removed.
         let _playing = try_lock_play(&self.layout, &id, account.info().uuid)
             .await?
             .ok_or(InstanceError::AlreadyPlaying)?;
 
-        let meta = self.api.meta().await?;
-        let dl = Downloader::new(meta.storage, self.config.parallel_downloads)?;
+        let meta = or_cancel(cancel, self.api.meta()).await?;
+        let dl = Downloader::new(meta.storage, self.config.parallel_downloads)?
+            .with_cancel(cancel.clone())
+            .with_phase(events.phase.clone());
         let game_dir = self.layout.clients(&id);
 
         // Everything up to the guard runs under the sync lock, so no other
         // launcher changes the files in between.
-        let sync_lock = lock_sync(&self.layout, &id).await?;
+        let mut waited = false;
+        let sync_lock = lock_sync_or_cancel(&self.layout, &id, cancel, || {
+            waited = true;
+            events.phase.send_replace(PlayPhase::WaitingForLock);
+        })
+        .await?
+        .ok_or(InstanceError::Cancelled)?;
+        if waited {
+            events.phase.send_replace(PlayPhase::Preparing);
+        }
         let (manifest, manifest_hash) = fetch_manifest(
             &dl,
             &req.profile.manifest_url,
@@ -199,6 +281,7 @@ impl Instance {
                 contacts: manifest.contacts.clone(),
             });
         }
+        events.phase.send_replace(PlayPhase::Checking);
         // Nobody holds the run lock: play in the real client. Otherwise the
         // profile already runs and this account gets an alt copy. The run
         // lock comes before any sync: a running game's files are never
@@ -226,7 +309,22 @@ impl Instance {
             warnings,
             runtime,
         } = prepared;
-        let result = self.launch(account, &req, &manifest, run, events.log).await;
+        // The last point where a cancel counts: from `Starting` on the game
+        // runs to its end.
+        if cancel.is_cancelled() {
+            // The files were not handed over to a game.
+            self.cache.invalidate(&id);
+            if let Some(copy) = alt
+                && let Err(error) = copy.remove()
+            {
+                tracing::warn!("removing the alt copy failed: {error}");
+            }
+            return Err(InstanceError::Cancelled);
+        }
+        events.phase.send_replace(PlayPhase::Starting);
+        let result = self
+            .launch(account, &req, &manifest, run, events.log, &events.phase)
+            .await;
         if let Some(copy) = alt
             && let Err(error) = copy.remove()
         {
@@ -306,7 +404,11 @@ impl Instance {
     async fn prepare_alt(&self, job: &Job<'_>) -> Result<Prepared, InstanceError> {
         // The runtime the alt uses must not change while it runs.
         let runtime = match job.manifest.launch.for_platform(self.platform).java {
-            Some(java) => Some(lock_runtime_shared(&self.layout, &java.dir).await?),
+            Some(java) => Some(
+                lock_runtime_shared_or_cancel(&self.layout, &java.dir, job.dl.cancel_token())
+                    .await?
+                    .ok_or(InstanceError::Cancelled)?,
+            ),
             None => None,
         };
         let copy = alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?;
@@ -352,6 +454,7 @@ impl Instance {
         manifest: &Manifest,
         run: RunSetup,
         log: Option<GameLog>,
+        phase: &watch::Sender<PlayPhase>,
     ) -> Result<GameExit, InstanceError> {
         let RunSetup {
             dir: game_dir,
@@ -399,6 +502,6 @@ impl Instance {
                 return Err(error.into());
             }
         };
-        Ok(game::run(&spec, guard, keeper, log).await?)
+        Ok(game::run(&spec, guard, keeper, log, phase).await?)
     }
 }

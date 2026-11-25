@@ -4,6 +4,10 @@
 //! never read again. A leftover `.part` is hashed once and resumed with a
 //! `Range` request. Each item gets up to [`MAX_ATTEMPTS`] attempts, rotating
 //! through the storage URLs with an exponential backoff.
+//!
+//! A [`CancelToken`] stops everything cooperatively: no item starts after it,
+//! a body in flight stops at its next chunk and keeps its `.part` for the next
+//! run, and no future that writes a file is ever dropped.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -18,13 +22,16 @@ use equil_format::hash::{Blake3Hash, Hasher};
 use equil_format::manifest::ObjectRef;
 use equil_format::signed_ref::{VerifyError, verify_object};
 use equil_format::storage::object_key;
-use futures::future::try_join_all;
+use futures::future::join_all;
 use reqwest::header::{CONTENT_RANGE, RANGE};
 use reqwest::{Response, StatusCode};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use url::Url;
+
+use crate::cancel::CancelToken;
+use crate::instance::PlayPhase;
 
 /// Attempts per item, the first one included.
 const MAX_ATTEMPTS: usize = 4;
@@ -47,6 +54,9 @@ pub enum DownloadError {
     Failed { hash: Blake3Hash, reason: String },
     #[error("fetching {url} failed: {reason}")]
     FetchFailed { url: String, reason: String },
+    /// The [`CancelToken`] was cancelled.
+    #[error("cancelled")]
+    Cancelled,
 }
 
 /// Why one attempt failed; it is only ever shown inside [`DownloadError`].
@@ -70,6 +80,56 @@ enum AttemptError {
     Verify(#[from] VerifyError),
     #[error("invalid URL: {0}")]
     Url(#[from] url::ParseError),
+    #[error("cancelled")]
+    Cancelled,
+}
+
+impl AttemptError {
+    /// `Cancelled` stays a cancel; any other error becomes `failed(reason)`.
+    fn into_download(self, failed: impl FnOnce(String) -> DownloadError) -> DownloadError {
+        match self {
+            Self::Cancelled => DownloadError::Cancelled,
+            other => failed(other.to_string()),
+        }
+    }
+}
+
+/// When the work must stop: the caller's token, or a failure of a sibling
+/// worker.
+#[derive(Debug, Clone, Default)]
+struct Stop {
+    user: CancelToken,
+    failed: CancelToken,
+}
+
+impl Stop {
+    fn new(user: &CancelToken) -> Self {
+        Self {
+            user: user.clone(),
+            failed: CancelToken::new(),
+        }
+    }
+
+    fn is_set(&self) -> bool {
+        self.user.is_cancelled() || self.failed.is_cancelled()
+    }
+
+    async fn wait(&self) {
+        tokio::select! {
+            () = self.user.cancelled() => {}
+            () = self.failed.cancelled() => {}
+        }
+    }
+
+    /// Awaits a network future, giving up when the work must stop. Only for
+    /// futures that own no file work.
+    async fn race<T>(&self, fut: impl Future<Output = T>) -> Result<T, AttemptError> {
+        tokio::select! {
+            biased;
+            () = self.wait() => Err(AttemptError::Cancelled),
+            value = fut => Ok(value),
+        }
+    }
 }
 
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> AttemptError {
@@ -104,6 +164,8 @@ pub struct Downloader {
     storages: Vec<Url>,
     parallel: usize,
     backoff: Duration,
+    cancel: CancelToken,
+    phase: Option<watch::Sender<PlayPhase>>,
 }
 
 impl Downloader {
@@ -136,6 +198,8 @@ impl Downloader {
             storages,
             parallel: parallel.max(1),
             backoff: DEFAULT_BACKOFF,
+            cancel: CancelToken::default(),
+            phase: None,
         })
     }
 
@@ -146,8 +210,37 @@ impl Downloader {
         self
     }
 
+    /// Stops every download of this downloader once `cancel` is cancelled.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// The token of [`Downloader::with_cancel`]; the sync code checks it
+    /// between files.
+    pub fn cancel_token(&self) -> &CancelToken {
+        &self.cancel
+    }
+
+    /// Makes [`Downloader::download_all`] report [`PlayPhase::Downloading`]
+    /// while it has items, and [`PlayPhase::Checking`] when it is done.
+    #[must_use]
+    pub fn with_phase(mut self, phase: watch::Sender<PlayPhase>) -> Self {
+        self.phase = Some(phase);
+        self
+    }
+
+    fn report_phase(&self, phase: PlayPhase) {
+        if let Some(tx) = &self.phase {
+            tx.send_replace(phase);
+        }
+    }
+
     /// Downloads every item with up to `parallel` concurrent workers. The first
-    /// item that fails all its attempts cancels the rest.
+    /// item that fails all its attempts stops the rest: they end at their next
+    /// chunk and keep their `.part` files. After a cancel no item starts and
+    /// the result is [`DownloadError::Cancelled`].
     pub async fn download_all(
         &self,
         items: Vec<DownloadItem>,
@@ -156,11 +249,19 @@ impl Downloader {
         let total = items.iter().map(|i| i.size).sum();
         let reporter = Reporter::new(progress, total);
         let workers = self.parallel.min(items.len());
+        if !items.is_empty() {
+            self.report_phase(PlayPhase::Downloading);
+        }
         let queue = Mutex::new(VecDeque::from(items));
-        let reporter_ref = &reporter;
-        let queue_ref = &queue;
-        let result = try_join_all((0..workers).map(|_| async move {
+        let stop = Stop::new(&self.cancel);
+        let (reporter_ref, queue_ref, stop_ref) = (&reporter, &queue, &stop);
+        // Every worker is awaited to its end: a worker that is dropped could
+        // leave a write half done.
+        let results = join_all((0..workers).map(|_| async move {
             loop {
+                if stop_ref.is_set() {
+                    return Err(DownloadError::Cancelled);
+                }
                 let next = queue_ref
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -168,38 +269,64 @@ impl Downloader {
                 let Some(item) = next else {
                     return Ok(());
                 };
-                self.download_item(&item, reporter_ref).await?;
+                if let Err(e) = self.download_item(&item, reporter_ref, stop_ref).await {
+                    stop_ref.failed.cancel();
+                    return Err(e);
+                }
             }
         }))
         .await;
         reporter.publish(true);
-        result.map(|_| ())
+        self.report_phase(PlayPhase::Checking);
+        let mut cancelled = false;
+        for result in results {
+            match result {
+                Ok(()) => {}
+                Err(DownloadError::Cancelled) => cancelled = true,
+                // A cancel of the caller wins over an error that raced it.
+                Err(e) if !self.cancel.is_cancelled() => return Err(e),
+                Err(_) => cancelled = true,
+            }
+        }
+        if cancelled {
+            Err(DownloadError::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
     /// Downloads one object into memory, verified against its size and hash,
     /// with the same retries as [`Downloader::download_all`].
     pub async fn fetch_object(&self, object: &ObjectRef) -> Result<Vec<u8>, DownloadError> {
-        self.retry(|n| async move {
+        let stop = Stop::new(&self.cancel);
+        let stop = &stop;
+        self.retry(stop, |n| async move {
             let url = self.object_url(n, &object.hash)?;
-            let bytes = self.read_body(url, object.size).await?;
+            let bytes = self.read_body(url, object.size, stop).await?;
             verify_object(&bytes, object)?;
             Ok(bytes)
         })
         .await
-        .map_err(|e| DownloadError::Failed {
-            hash: object.hash,
-            reason: e.to_string(),
+        .map_err(|e| {
+            e.into_download(|reason| DownloadError::Failed {
+                hash: object.hash,
+                reason,
+            })
         })
     }
 
     /// Downloads a mutable reference such as `current.json`; there is no hash
     /// to check, only the length limit.
     pub async fn fetch_url(&self, url: &Url, max_len: u64) -> Result<Vec<u8>, DownloadError> {
-        self.retry(|_| self.read_body(url.clone(), max_len))
+        let stop = Stop::new(&self.cancel);
+        let stop = &stop;
+        self.retry(stop, |_| self.read_body(url.clone(), max_len, stop))
             .await
-            .map_err(|e| DownloadError::FetchFailed {
-                url: url.to_string(),
-                reason: e.to_string(),
+            .map_err(|e| {
+                e.into_download(|reason| DownloadError::FetchFailed {
+                    url: url.to_string(),
+                    reason,
+                })
             })
     }
 
@@ -207,28 +334,43 @@ impl Downloader {
         self.storages[attempt % self.storages.len()].join(&object_key(hash))
     }
 
-    /// Runs `op(n)` for `n = 0..MAX_ATTEMPTS` until it succeeds.
-    async fn retry<T, Fut>(&self, mut op: impl FnMut(usize) -> Fut) -> Result<T, AttemptError>
+    /// Runs `op(n)` for `n = 0..MAX_ATTEMPTS` until it succeeds. A stop ends
+    /// it at once, also during a backoff sleep.
+    async fn retry<T, Fut>(
+        &self,
+        stop: &Stop,
+        mut op: impl FnMut(usize) -> Fut,
+    ) -> Result<T, AttemptError>
     where
         Fut: Future<Output = Result<T, AttemptError>>,
     {
         let mut n = 0;
         loop {
+            if stop.is_set() {
+                return Err(AttemptError::Cancelled);
+            }
             match op(n).await {
                 Ok(value) => return Ok(value),
+                Err(e @ AttemptError::Cancelled) => return Err(e),
                 Err(e) if n + 1 >= MAX_ATTEMPTS => return Err(e),
                 Err(e) => {
                     tracing::debug!(attempt = n + 1, error = %e, "download attempt failed");
                     let factor = 1u32 << n;
-                    tokio::time::sleep(self.backoff.saturating_mul(factor)).await;
+                    stop.race(tokio::time::sleep(self.backoff.saturating_mul(factor)))
+                        .await?;
                     n += 1;
                 }
             }
         }
     }
 
-    async fn read_body(&self, url: Url, max_len: u64) -> Result<Vec<u8>, AttemptError> {
-        let mut resp = self.http.get(url).send().await?;
+    async fn read_body(
+        &self,
+        url: Url,
+        max_len: u64,
+        stop: &Stop,
+    ) -> Result<Vec<u8>, AttemptError> {
+        let mut resp = stop.race(self.http.get(url).send()).await??;
         if !resp.status().is_success() {
             return Err(AttemptError::Status(resp.status()));
         }
@@ -236,7 +378,7 @@ impl Downloader {
             return Err(AttemptError::TooLong(max_len));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await? {
+        while let Some(chunk) = stop.race(resp.chunk()).await?? {
             if (body.len() + chunk.len()) as u64 > max_len {
                 return Err(AttemptError::TooLong(max_len));
             }
@@ -249,13 +391,16 @@ impl Downloader {
         &self,
         item: &DownloadItem,
         reporter: &Reporter<'_>,
+        stop: &Stop,
     ) -> Result<(), DownloadError> {
         let part = part_path(&item.dest);
         let part = &part;
-        self.retry(|n| async move {
+        self.retry(stop, |n| async move {
             let url = self.object_url(n, &item.hash)?;
             let mut counted = 0;
-            let result = self.attempt(item, part, url, reporter, &mut counted).await;
+            let result = self
+                .attempt(item, part, url, reporter, &mut counted, stop)
+                .await;
             if result.is_err() {
                 // The retry counts the kept `.part` bytes again.
                 reporter.sub(counted);
@@ -263,18 +408,20 @@ impl Downloader {
             result
         })
         .await
-        .map_err(|e| DownloadError::Failed {
-            hash: item.hash,
-            reason: e.to_string(),
+        .map_err(|e| {
+            e.into_download(|reason| DownloadError::Failed {
+                hash: item.hash,
+                reason,
+            })
         })
     }
 
-    async fn get(&self, url: Url, from: u64) -> Result<Response, AttemptError> {
+    async fn get(&self, url: Url, from: u64, stop: &Stop) -> Result<Response, AttemptError> {
         let mut request = self.http.get(url);
         if from > 0 {
             request = request.header(RANGE, format!("bytes={from}-"));
         }
-        Ok(request.send().await?)
+        Ok(stop.race(request.send()).await??)
     }
 
     /// One attempt. `counted` is how many bytes of this item this attempt has
@@ -286,7 +433,11 @@ impl Downloader {
         url: Url,
         reporter: &Reporter<'_>,
         counted: &mut u64,
+        stop: &Stop,
     ) -> Result<(), AttemptError> {
+        if stop.is_set() {
+            return Err(AttemptError::Cancelled);
+        }
         if let Some(dir) = item.dest.parent() {
             fs::create_dir_all(dir).await.map_err(io_at(dir))?;
         }
@@ -307,12 +458,12 @@ impl Downloader {
 
         // A complete `.part` (a crash before the rename) needs no request.
         if !(have > 0 && have == item.size) {
-            let mut resp = self.get(url.clone(), have).await?;
+            let mut resp = self.get(url.clone(), have, stop).await?;
             if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
                 fs::remove_file(part).await.map_err(io_at(part))?;
                 reporter.sub(*counted);
                 (hasher, have, *counted) = (Hasher::new(), 0, 0);
-                resp = self.get(url, 0).await?;
+                resp = self.get(url, 0, stop).await?;
             }
             let append = match resp.status() {
                 StatusCode::PARTIAL_CONTENT if have > 0 => {
@@ -347,11 +498,11 @@ impl Downloader {
             let streamed = stream_into(
                 &mut resp,
                 (&mut file, part),
-                &mut hasher,
-                &mut have,
+                (&mut hasher, &mut have),
                 item.size,
                 reporter,
                 counted,
+                stop,
             )
             .await;
             let flushed = file.flush().await.map_err(io_at(part));
@@ -414,13 +565,15 @@ async fn hash_existing(path: &Path, hasher: &mut Hasher) -> io::Result<u64> {
 async fn stream_into(
     resp: &mut Response,
     (file, part): (&mut fs::File, &Path),
-    hasher: &mut Hasher,
-    have: &mut u64,
+    (hasher, have): (&mut Hasher, &mut u64),
     size: u64,
     reporter: &Reporter<'_>,
     counted: &mut u64,
+    stop: &Stop,
 ) -> Result<(), AttemptError> {
-    while let Some(chunk) = resp.chunk().await? {
+    // Only the wait for the next chunk is raced; a chunk that arrived is
+    // written and hashed before the next check.
+    while let Some(chunk) = stop.race(resp.chunk()).await?? {
         let len = chunk.len() as u64;
         if *have + len > size {
             return Err(AttemptError::TooLong(size));
