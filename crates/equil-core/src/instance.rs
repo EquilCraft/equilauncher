@@ -29,7 +29,8 @@ use crate::locks::{
     try_lock_run,
 };
 use crate::sync::{
-    ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, fetch_manifest, sync_profile,
+    ModSelection, SyncError, SyncReport, SyncRequest, VerifyMode, cached_view, fetch_manifest,
+    sync_profile, view_manifest,
 };
 use crate::verify::{TamperGuard, VerifyCache, VerifyError, watch_set};
 
@@ -132,6 +133,31 @@ pub struct PlayRequest {
     /// without a choice keep the manifest's default, unknown ids are ignored.
     pub mods: BTreeMap<String, bool>,
     pub max_memory_mib: u32,
+}
+
+/// The manifest [`Instance::view_manifest`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestView {
+    pub manifest: Manifest,
+    /// The backend or the storage could not be reached, so this is the last
+    /// verified copy.
+    pub offline: bool,
+}
+
+/// True when `error` says the backend or the storage cannot be reached, as
+/// opposed to an answer that must not be worked around.
+fn is_unreachable(error: &InstanceError) -> bool {
+    matches!(
+        error,
+        InstanceError::Api(ClientError::Network(_))
+            | InstanceError::Accounts(AccountsError::Api(ClientError::Network(_)))
+            | InstanceError::Download(
+                DownloadError::FetchFailed { .. } | DownloadError::Failed { .. }
+            )
+            | InstanceError::Sync(SyncError::Download(
+                DownloadError::FetchFailed { .. } | DownloadError::Failed { .. }
+            ))
+    )
 }
 
 /// What [`Instance::play`] is doing. A cancel is honoured up to
@@ -259,6 +285,68 @@ impl Instance {
             .into_iter()
             .find(|profile| profile.id == id)
             .ok_or(InstanceError::ProfileUnavailable)
+    }
+
+    /// The verified manifest of the profile `profile_id`, for showing its mod
+    /// groups: no file is hashed, no sync state or lock is touched.
+    ///
+    /// The backend's list and storage are asked fresh; an unchanged ref costs
+    /// a `304`. When the backend or the storage cannot be reached the last
+    /// verified copy is returned with `offline` set, or the error when there
+    /// is none. A manifest that fails verification, or a profile the backend
+    /// does not list for `account`, is never answered from the copy.
+    pub async fn view_manifest(
+        &self,
+        account: &ActiveAccount,
+        profile_id: &str,
+    ) -> Result<ManifestView, InstanceError> {
+        let id = ProfileId::new(profile_id)?;
+        let error = match self.view_fresh(account, &id, profile_id).await {
+            Ok(manifest) => {
+                return Ok(ManifestView {
+                    manifest,
+                    offline: false,
+                });
+            }
+            Err(error) if is_unreachable(&error) => error,
+            Err(error) => return Err(error),
+        };
+        let (layout, keys) = (self.layout.clone(), self.config.public_keys.clone());
+        let cached = tokio::task::spawn_blocking({
+            let id = id.clone();
+            move || cached_view(&layout, &id, &keys)
+        })
+        .await
+        .map_err(|e| SyncError::Io {
+            path: self.layout.state(&id),
+            source: std::io::Error::other(e),
+        })??;
+        match cached {
+            Some(manifest) => Ok(ManifestView {
+                manifest,
+                offline: true,
+            }),
+            None => Err(error),
+        }
+    }
+
+    async fn view_fresh(
+        &self,
+        account: &ActiveAccount,
+        id: &ProfileId,
+        profile_id: &str,
+    ) -> Result<Manifest, InstanceError> {
+        let profile = self.profile(account, profile_id).await?;
+        let meta = self.api.meta().await?;
+        let dl = Downloader::new(meta.storage, self.config.parallel_downloads)?;
+        Ok(view_manifest(
+            &dl,
+            &profile.manifest_url,
+            id,
+            &self.config.public_keys,
+            &self.layout,
+        )
+        .await?)
     }
 
     /// Syncs the profile and runs its game for `account`; returns when the

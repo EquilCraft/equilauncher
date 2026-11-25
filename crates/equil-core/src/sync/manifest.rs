@@ -15,7 +15,7 @@ use url::Url;
 use super::SyncError;
 use crate::atomic::write_atomic;
 use crate::data_dir::Layout;
-use crate::download::Downloader;
+use crate::download::{Conditional, Downloader};
 
 /// Upper bound of a `current.json` reference.
 const MAX_REF_LEN: u64 = 64 * 1024;
@@ -72,6 +72,208 @@ pub async fn fetch_manifest(
         source: io::Error::other(e),
     })??;
     Ok((manifest, signed.hash))
+}
+
+/// `state/<id>.view.json`: the ref the cached manifest was opened with and
+/// the ETag the storage sent with it.
+#[derive(Serialize, Deserialize)]
+struct ViewMeta {
+    etag: Option<String>,
+    #[serde(rename = "ref")]
+    signed: SignedRef,
+}
+
+/// A manifest cached by a view, verified on every read.
+struct CachedView {
+    meta: ViewMeta,
+    bytes: Vec<u8>,
+    manifest: Manifest,
+}
+
+/// `state/<id>.view.json` and `state/<id>.manifest.json`.
+fn view_paths(layout: &Layout, id: &ProfileId) -> (PathBuf, PathBuf) {
+    let state = layout.state(id);
+    (
+        state.with_file_name(format!("{id}.view.json")),
+        state.with_file_name(format!("{id}.manifest.json")),
+    )
+}
+
+/// Fetches and verifies the manifest that `manifest_url` points to, for
+/// showing its mod groups: no file is hashed, nothing is stored in
+/// `state/<id>.json` or `contacts.json`, and no lock is taken.
+///
+/// The ref is fetched with the ETag of the cached copy: on a `304`, or when
+/// the ref names the cached manifest, the manifest object is not fetched
+/// again. The verified copy replaces the cache under `state/`. The checks are
+/// those of [`fetch_manifest`], except that the sequence is only compared
+/// with the stored maximum, never stored. A cache that fails its checks is
+/// ignored and replaced.
+pub async fn view_manifest(
+    dl: &Downloader,
+    manifest_url: &Url,
+    expected: &ProfileId,
+    keys: &[PublicKey],
+    layout: &Layout,
+) -> Result<Manifest, SyncError> {
+    let cached = {
+        let (layout, expected, keys) = (layout.clone(), expected.clone(), keys.to_vec());
+        blocking(layout.state(&expected), move || {
+            load_cached(&layout, &expected, &keys)
+        })
+        .await?
+    };
+    let cached = cached.unwrap_or_else(|e| {
+        tracing::warn!("ignoring the cached manifest: {e}");
+        None
+    });
+    let etag = cached.as_ref().and_then(|c| c.meta.etag.as_deref());
+    let (ref_bytes, etag) = match dl
+        .fetch_url_conditional(manifest_url, MAX_REF_LEN, etag)
+        .await?
+    {
+        Conditional::Fetched { bytes, etag } => (bytes, etag),
+        Conditional::NotModified => {
+            return match cached {
+                Some(cached) => Ok(cached.manifest),
+                // Only a request with an ETag can get a 304.
+                None => Err(state_error(
+                    &view_paths(layout, expected).0,
+                    "a 304 answer to a request without a cache",
+                )),
+            };
+        }
+    };
+    let signed = SignedRef::from_json(&ref_bytes)?;
+    let reused = cached
+        .as_ref()
+        .is_some_and(|c| c.meta.signed.hash == signed.hash && c.meta.signed.size == signed.size);
+    let (bytes, manifest) = match cached {
+        // The new ref has its own signature, so a reused manifest is opened
+        // again.
+        Some(cached) if reused => {
+            signed.open(&cached.bytes, keys)?;
+            (cached.bytes, cached.manifest)
+        }
+        _ => {
+            let bytes = dl
+                .fetch_object(&ObjectRef {
+                    hash: signed.hash,
+                    size: signed.size,
+                })
+                .await?;
+            signed.open(&bytes, keys)?;
+            let manifest = Manifest::from_json(&bytes)?;
+            (bytes, manifest)
+        }
+    };
+    check_manifest(&manifest, expected)?;
+    let (layout, id) = (layout.clone(), expected.clone());
+    let sequence = manifest.sequence;
+    let meta = ViewMeta { etag, signed };
+    blocking(layout.state(&id), move || {
+        check_sequence(&layout.state(&id), sequence)?;
+        store_view(&layout, &id, &meta, &bytes, !reused)
+    })
+    .await??;
+    Ok(manifest)
+}
+
+/// The manifest the last [`view_manifest`] cached, for when the backend or
+/// the storage cannot be reached; `None` when nothing was cached. It is
+/// verified like a fresh one: signature, profile id, and a sequence not below
+/// the stored maximum.
+pub fn cached_view(
+    layout: &Layout,
+    expected: &ProfileId,
+    keys: &[PublicKey],
+) -> Result<Option<Manifest>, SyncError> {
+    Ok(load_cached(layout, expected, keys)?.map(|c| c.manifest))
+}
+
+fn load_cached(
+    layout: &Layout,
+    expected: &ProfileId,
+    keys: &[PublicKey],
+) -> Result<Option<CachedView>, SyncError> {
+    let (meta_path, manifest_path) = view_paths(layout, expected);
+    let meta_bytes = match std::fs::read(&meta_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_at(&meta_path)(e)),
+    };
+    let meta: ViewMeta =
+        serde_json::from_slice(&meta_bytes).map_err(|e| state_error(&meta_path, e))?;
+    let bytes = match std::fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_at(&manifest_path)(e)),
+    };
+    meta.signed.open(&bytes, keys)?;
+    let manifest = Manifest::from_json(&bytes)?;
+    check_manifest(&manifest, expected)?;
+    check_sequence(&layout.state(expected), manifest.sequence)?;
+    Ok(Some(CachedView {
+        meta,
+        bytes,
+        manifest,
+    }))
+}
+
+fn check_manifest(manifest: &Manifest, expected: &ProfileId) -> Result<(), SyncError> {
+    if &manifest.profile == expected {
+        Ok(())
+    } else {
+        Err(SyncError::WrongProfile {
+            expected: expected.clone(),
+            got: manifest.profile.clone(),
+        })
+    }
+}
+
+/// Fails when `sequence` is below the stored maximum; stores nothing.
+fn check_sequence(state_path: &Path, sequence: u64) -> Result<(), SyncError> {
+    let seen = load_state(state_path)?.max_sequence;
+    if sequence < seen {
+        return Err(SyncError::Rollback {
+            seen,
+            got: sequence,
+        });
+    }
+    Ok(())
+}
+
+/// Writes the manifest (when it is new) before the ref that names it, so a
+/// crash in between leaves a cache that fails its check and is replaced.
+fn store_view(
+    layout: &Layout,
+    id: &ProfileId,
+    meta: &ViewMeta,
+    manifest_bytes: &[u8],
+    write_manifest: bool,
+) -> Result<(), SyncError> {
+    let (meta_path, manifest_path) = view_paths(layout, id);
+    if let Some(dir) = meta_path.parent() {
+        std::fs::create_dir_all(dir).map_err(io_at(&meta_path))?;
+    }
+    if write_manifest {
+        write_atomic(&manifest_path, manifest_bytes, false).map_err(io_at(&manifest_path))?;
+    }
+    let bytes = serde_json::to_vec(meta).map_err(|e| state_error(&meta_path, e))?;
+    write_atomic(&meta_path, &bytes, false).map_err(io_at(&meta_path))
+}
+
+/// Runs file work off the async threads.
+async fn blocking<T: Send + 'static>(
+    path: PathBuf,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, SyncError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| SyncError::Io {
+            path,
+            source: io::Error::other(e),
+        })
 }
 
 /// The contact lines of the last manifest [`fetch_manifest`] accepted; empty

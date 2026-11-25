@@ -23,7 +23,7 @@ use equil_format::manifest::ObjectRef;
 use equil_format::signed_ref::{VerifyError, verify_object};
 use equil_format::storage::object_key;
 use futures::future::join_all;
-use reqwest::header::{CONTENT_RANGE, RANGE};
+use reqwest::header::{CONTENT_RANGE, ETAG, IF_NONE_MATCH, RANGE};
 use reqwest::{Response, StatusCode};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -149,6 +149,28 @@ impl Stop {
     }
 }
 
+/// The body of a successful response, at most `max_len` bytes long.
+async fn read_success(
+    mut resp: Response,
+    max_len: u64,
+    stop: &Stop,
+) -> Result<Vec<u8>, AttemptError> {
+    if !resp.status().is_success() {
+        return Err(AttemptError::Status(resp.status()));
+    }
+    if resp.content_length().is_some_and(|len| len > max_len) {
+        return Err(AttemptError::TooLong(max_len));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = stop.race(resp.chunk()).await?? {
+        if (body.len() + chunk.len()) as u64 > max_len {
+            return Err(AttemptError::TooLong(max_len));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> AttemptError {
     let path = path.to_owned();
     move |source| AttemptError::Io { path, source }
@@ -171,6 +193,18 @@ pub struct Progress {
     pub done_bytes: u64,
     /// Speed over about the last second.
     pub bytes_per_sec: u64,
+}
+
+/// The answer to a conditional fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conditional {
+    /// The server still has the version the caller's ETag names.
+    NotModified,
+    Fetched {
+        bytes: Vec<u8>,
+        /// The `ETag` of the body, when the server sent one.
+        etag: Option<String>,
+    },
 }
 
 /// A downloader of one project's storage. Cloning is cheap and shares the
@@ -347,6 +381,28 @@ impl Downloader {
             })
     }
 
+    /// Like [`Downloader::fetch_url`], but sends `If-None-Match: etag` when
+    /// given, and answers [`Conditional::NotModified`] on a `304`.
+    pub async fn fetch_url_conditional(
+        &self,
+        url: &Url,
+        max_len: u64,
+        etag: Option<&str>,
+    ) -> Result<Conditional, DownloadError> {
+        let stop = Stop::new(&self.cancel);
+        let stop = &stop;
+        self.retry(stop, |_| {
+            self.read_conditional(url.clone(), max_len, etag, stop)
+        })
+        .await
+        .map_err(|e| {
+            e.into_download(|reason| DownloadError::FetchFailed {
+                url: redacted(url),
+                reason,
+            })
+        })
+    }
+
     fn object_url(&self, attempt: usize, hash: &Blake3Hash) -> Result<Url, url::ParseError> {
         self.storages[attempt % self.storages.len()].join(&object_key(hash))
     }
@@ -387,21 +443,32 @@ impl Downloader {
         max_len: u64,
         stop: &Stop,
     ) -> Result<Vec<u8>, AttemptError> {
-        let mut resp = stop.race(self.http.get(url).send()).await??;
-        if !resp.status().is_success() {
-            return Err(AttemptError::Status(resp.status()));
+        let resp = stop.race(self.http.get(url).send()).await??;
+        read_success(resp, max_len, stop).await
+    }
+
+    async fn read_conditional(
+        &self,
+        url: Url,
+        max_len: u64,
+        etag: Option<&str>,
+        stop: &Stop,
+    ) -> Result<Conditional, AttemptError> {
+        let mut request = self.http.get(url);
+        if let Some(etag) = etag {
+            request = request.header(IF_NONE_MATCH, etag);
         }
-        if resp.content_length().is_some_and(|len| len > max_len) {
-            return Err(AttemptError::TooLong(max_len));
+        let resp = stop.race(request.send()).await??;
+        if etag.is_some() && resp.status() == StatusCode::NOT_MODIFIED {
+            return Ok(Conditional::NotModified);
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = stop.race(resp.chunk()).await?? {
-            if (body.len() + chunk.len()) as u64 > max_len {
-                return Err(AttemptError::TooLong(max_len));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+        let etag = resp
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = read_success(resp, max_len, stop).await?;
+        Ok(Conditional::Fetched { bytes, etag })
     }
 
     async fn download_item(
