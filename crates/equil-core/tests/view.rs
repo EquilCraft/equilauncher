@@ -6,13 +6,11 @@
 
 mod support;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use equil_api::wire::StepKind;
-use equil_core::accounts::{Accounts, ActiveAccount, LoginProgress, MemoryStore};
+use equil_core::accounts::{Accounts, ActiveAccount, MemoryStore};
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::download::{Conditional, Downloader};
@@ -25,7 +23,7 @@ use equil_format::sign::{PublicKey, SecretKey};
 use equil_publisher::publish::{PublishOptions, publish};
 use equil_publisher::serve::RunningServer;
 use equil_publisher::storage::open_store;
-use support::{FixtureRepo, signing_key, start_backend};
+use support::{FixtureRepo, publish_fixture, start_backend};
 use tempfile::TempDir;
 use url::Url;
 
@@ -82,12 +80,7 @@ impl Env {
         repo.write("main/profile.toml", profile.as_bytes());
         repo.write("main/client/mods/fun.jar", b"fun");
         repo.write("main/client/mods/extra.jar", b"extra");
-        let storage = tempfile::tempdir().unwrap();
-        let key = signing_key();
-        let store = open_store(storage.path().to_str().unwrap()).unwrap();
-        publish(store, &PublishOptions::new(repo.root.clone(), key.clone()))
-            .await
-            .unwrap();
+        let (storage, key) = publish_fixture(&repo).await;
         let (server, api) = start_backend(&storage, adjust).await;
         let data = tempfile::tempdir().unwrap();
         let accounts = Accounts::new(
@@ -146,19 +139,7 @@ impl Env {
     }
 
     async fn log_in(&self, username: &str) -> ActiveAccount {
-        let mut flow = self.accounts.begin_login();
-        let LoginProgress::Step(step) = flow.start().await.unwrap() else {
-            panic!("the first call must return a step");
-        };
-        assert_eq!(step.kind, StepKind::Form);
-        let values: BTreeMap<String, String> = [("username", username), ("password", "pw")]
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        match flow.submit(values).await.unwrap() {
-            LoginProgress::Done(account) => account,
-            LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
-        }
+        support::log_in(&self.accounts, username).await
     }
 
     fn base_url(&self) -> &Url {
