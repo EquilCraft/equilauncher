@@ -6,13 +6,15 @@
 pub mod model;
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
+    size,
 };
 
 use crate::theme::{TypeStyle, size as sz, theme};
@@ -67,12 +69,29 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-end", SelectEnd, ctx),
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("secondary-a", SelectAll, ctx),
-        KeyBinding::new("secondary-c", Copy, ctx),
-        KeyBinding::new("secondary-x", Cut, ctx),
-        KeyBinding::new("secondary-v", Paste, ctx),
         KeyBinding::new("enter", Submit, ctx),
     ]);
+    // `secondary-` (Ctrl, or Cmd on macOS) is resolved by `load`; `new` would
+    // panic on it.
+    let context = match KeyBindingContextPredicate::parse(KEY_CONTEXT) {
+        Ok(context) => Rc::new(context),
+        Err(error) => {
+            tracing::error!("input key context {KEY_CONTEXT}: {error}");
+            return;
+        }
+    };
+    let bindings: [(&str, Box<dyn gpui::Action>); 4] = [
+        ("secondary-a", Box::new(SelectAll)),
+        ("secondary-c", Box::new(Copy)),
+        ("secondary-x", Box::new(Cut)),
+        ("secondary-v", Box::new(Paste)),
+    ];
+    for (keys, action) in bindings {
+        match KeyBinding::load(keys, action, Some(Rc::clone(&context)), false, None, cx) {
+            Ok(binding) => cx.bind_keys([binding]),
+            Err(error) => tracing::error!("input key binding {keys}: {error}"),
+        }
+    }
 }
 
 /// What the field is for; it sets the look and the clipboard rules.

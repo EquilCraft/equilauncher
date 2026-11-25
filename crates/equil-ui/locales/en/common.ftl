@@ -6,3 +6,5 @@ common-details = Details
 common-copy = Copy
 common-copied = Copied
 common-contact-admins = Contact the administration
+common-log-in = Log in
+common-session-ended = The session of { $name } has ended. Log in again.

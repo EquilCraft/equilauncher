@@ -6,3 +6,5 @@ common-details = Подробности
 common-copy = Скопировать
 common-copied = Скопировано
 common-contact-admins = Связаться с администрацией
+common-log-in = Войти
+common-session-ended = Сессия аккаунта { $name } закончилась. Войдите снова.
