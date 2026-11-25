@@ -128,7 +128,10 @@ pub fn action_zone(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut 
 
 fn play_view_of(model: &LauncherModel, games: &[&equil_core::games::GameView]) -> PlayView {
     let current = model.current.as_ref().map(|account| account.info().uuid);
-    super::view::play_view(model.update_ready, current, games)
+    let cancelling = model
+        .selected_key()
+        .is_some_and(|key| model.play.is_cancelling(&key));
+    super::view::play_view(model.update_ready, current, games, cancelling)
 }
 
 /// E9: the red line above the zone, with the way to the settings.
@@ -235,8 +238,7 @@ fn status_element(
         Status::CheckingUpdates => vec![
             div()
                 .flex_none()
-                .text_color(colors.muted)
-                .child(spinner(size::ICON))
+                .child(spinner(size::ICON, colors.muted))
                 .into_any_element(),
             one_line(t(cx, "play-checking-updates")),
         ],
@@ -333,7 +335,7 @@ fn play_button(
             .cursor_pointer()
             .shadow(glow(colors.gold))
             .on_click(on_play)
-            .child(icon(IconName::Play).size(size::ICON))
+            .child(icon(IconName::Play, colors.bg).size(size::ICON))
             .child(t(cx, "play-ready"))
             .into_any_element(),
         PlayButton::Disabled => base
@@ -342,11 +344,11 @@ fn play_button(
             .border_color(colors.line)
             .text_color(rgb(0x006f_6b65))
             .cursor(CursorStyle::OperationNotAllowed)
-            .child(icon(IconName::Play).size(size::ICON))
+            .child(icon(IconName::Play, rgb(0x006f_6b65).into()).size(size::ICON))
             .child(t(cx, "play-ready"))
             .into_any_element(),
         PlayButton::Busy(busy) => busy_base(base)
-            .child(spinner(size::ICON))
+            .child(spinner(size::ICON, colors.gold_text))
             .child(t(cx, busy_id(*busy)))
             .into_any_element(),
         PlayButton::Progress { percent } => {

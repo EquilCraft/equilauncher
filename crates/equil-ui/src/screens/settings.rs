@@ -264,7 +264,7 @@ pub fn render(model: &Entity<LauncherModel>, _window: &mut Window, cx: &mut App)
             .on_click(move |_, _, cx| {
                 model.update(cx, |model, cx| model.set_overlay(None, cx));
             })
-            .child(icon(IconName::X).size(size::ICON_LG))
+            .child(icon(IconName::X, t_.muted).size(size::ICON_LG))
     };
     let header = div()
         .flex()

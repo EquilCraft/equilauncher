@@ -680,7 +680,7 @@ fn tab_element(
             .on_click(move |_, _, cx| {
                 model.update(cx, |model, cx| model.close_log_tab(&key, cx));
             })
-            .child(icon(IconName::X).size(size::ICON_SM))
+            .child(icon(IconName::X, t_.muted).size(size::ICON_SM))
     });
 
     div()

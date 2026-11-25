@@ -9,6 +9,8 @@ use equil_api::client::ClientError;
 use equil_api::wire::{FieldKind, Step};
 use equil_core::accounts::AccountsError;
 
+use super::Host;
+
 /// How often an `external` step is polled when the backend names no interval.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(2);
 
@@ -51,6 +53,36 @@ pub fn poll_interval(seconds: Option<f64>) -> Duration {
 /// flow cannot go on by itself.
 pub fn shows_start_over(step_number: usize, ended: bool) -> bool {
     step_number >= 2 || ended
+}
+
+/// Whether the login card on the login route has a way back to the main
+/// screen: only when an account is in use to go back to.
+pub fn card_can_cancel(has_current_account: bool) -> bool {
+    has_current_account
+}
+
+/// What the card shows once the final call (the servers of the new account)
+/// failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardAfterUse {
+    /// The card no longer spins.
+    pub busy: bool,
+    /// The flow is over, so "Начать заново" shows: the account is saved and
+    /// the finished flow cannot be answered again.
+    pub ended: bool,
+}
+
+/// The card state after a failed use of the new account, or `None` when no
+/// card is on screen to tell: the modal is already closed, and the host
+/// screen of an older flow is gone.
+pub fn card_after_use_failure(host: Option<Host>, visible: bool) -> Option<CardAfterUse> {
+    match host {
+        Some(Host::Route(_)) if visible => Some(CardAfterUse {
+            busy: false,
+            ended: true,
+        }),
+        _ => None,
+    }
 }
 
 /// Whether a poll's answer is the step already on screen: the backend is
@@ -110,6 +142,7 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::LoginReason;
 
     fn step(url: &str) -> Step {
         Step {
@@ -177,6 +210,29 @@ mod tests {
         assert!(shows_start_over(3, false));
         // A flow that cannot go on offers it at once.
         assert!(shows_start_over(1, true));
+    }
+
+    #[test]
+    fn the_card_offers_a_way_back_only_with_an_account_in_use() {
+        assert!(card_can_cancel(true));
+        assert!(!card_can_cancel(false));
+    }
+
+    #[test]
+    fn a_failed_use_of_the_account_frees_the_card_and_offers_start_over() {
+        let host = Some(Host::Route(LoginReason::NoAccount));
+        let card = card_after_use_failure(host, true).unwrap();
+        assert!(!card.busy);
+        assert!(card.ended);
+        assert!(shows_start_over(1, card.ended));
+    }
+
+    #[test]
+    fn a_failed_use_of_the_account_tells_no_card_that_is_gone() {
+        let route = Some(Host::Route(LoginReason::NoAccount));
+        assert_eq!(card_after_use_failure(route, false), None);
+        assert_eq!(card_after_use_failure(Some(Host::Modal), true), None);
+        assert_eq!(card_after_use_failure(None, true), None);
     }
 
     #[test]

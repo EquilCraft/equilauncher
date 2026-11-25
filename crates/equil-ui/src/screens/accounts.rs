@@ -371,11 +371,7 @@ pub fn account_chip(
     };
     chip.child(head(source, size::HEAD_MD, None))
         .child(name)
-        .child(
-            icon(IconName::ChevronDown)
-                .size(size::ICON_SM)
-                .text_color(t.muted),
-        )
+        .child(icon(IconName::ChevronDown, t.muted).size(size::ICON_SM))
         .child(
             canvas(
                 move |chip_bounds, _, _| bounds.set(Some(chip_bounds)),
@@ -606,7 +602,7 @@ fn account_row(
             .items_center()
             .justify_center()
             .text_color(t.gold)
-            .child(icon(IconName::Check).size(size::ICON));
+            .child(icon(IconName::Check, t.gold).size(size::ICON));
         if view.can_remove {
             let group = group.clone();
             check = check.group_hover(group, |style| style.invisible());
@@ -642,7 +638,7 @@ fn account_row(
                 .invisible()
                 .group_hover(group.clone(), |style| style.visible())
                 .on_click(ask)
-                .child(icon(IconName::Trash).size(size::ICON_SM)),
+                .child(icon(IconName::Trash, red).size(size::ICON_SM)),
         );
     }
 
@@ -774,7 +770,7 @@ fn add_row(
         .border_dashed()
         .border_color(t.line_strong)
         .text_color(t.muted)
-        .child(icon(IconName::Plus).size(size::ICON_SM));
+        .child(icon(IconName::Plus, t.muted).size(size::ICON_SM));
     let mut row = div()
         .id("account-add")
         .flex()

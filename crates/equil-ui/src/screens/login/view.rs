@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::Host;
-use super::rules::shows_start_over;
+use super::rules::{card_can_cancel, shows_start_over};
 use crate::app::{LauncherModel, LoginReason, Overlay, Route};
 use crate::components::{Button, ButtonKind, NoteKind, card, note, spinner};
 use crate::i18n::{t, t_args};
@@ -49,6 +49,8 @@ struct Snapshot {
     busy: bool,
     message: Option<SharedString>,
     start_over: bool,
+    /// The card can go back to the main screen: an account is in use.
+    can_cancel: bool,
     /// B7: shown above the first step.
     session_note: Option<SharedString>,
     area: Entity<SelectionArea>,
@@ -153,6 +155,7 @@ fn snapshot(
         busy: state.busy,
         message: state.message.clone(),
         start_over: shows_start_over(state.step_number, state.ended),
+        can_cancel: card_can_cancel(model_ref.current.is_some()),
         session_note,
         area: state.area.clone()?,
     })
@@ -173,7 +176,7 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
             .gap(px(8.0))
             .text_body()
             .text_color(th.muted)
-            .child(div().text_color(th.gold).child(spinner(size::ICON)))
+            .child(spinner(size::ICON, th.gold))
             .child(selectable(area, order.next(), t(cx, "login-connecting")));
         return div().child(loading).into_any_element();
     };
@@ -273,7 +276,7 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
                     .gap(px(8.0))
                     .text_body()
                     .text_color(th.muted)
-                    .child(div().text_color(th.gold).child(spinner(size::ICON)))
+                    .child(spinner(size::ICON, th.gold))
                     .child(selectable(
                         area,
                         order.next(),
@@ -315,7 +318,22 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
         }
     };
     let buttons = match layout {
-        Layout::Card => div().child(main_button.full_width()),
+        Layout::Card => {
+            let back = snap.can_cancel.then(|| {
+                let model = model.clone();
+                Button::new("login-back", t(cx, "login-back"), ButtonKind::Ghost)
+                    .full_width()
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |model, cx| model.set_route(Route::Main, cx));
+                    })
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(main_button.full_width())
+                .children(back)
+        }
         Layout::Modal => {
             let cancel = {
                 let model = model.clone();

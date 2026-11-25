@@ -112,7 +112,7 @@ fn logs_button(model: &Entity<LauncherModel>, consoles: usize, cx: &App) -> AnyE
         .on_click(move |_, _, cx| {
             model.update(cx, |model, cx| model.set_route(Route::Logs, cx));
         })
-        .child(div().text_color(t_.muted).child(icon(IconName::Terminal)))
+        .child(icon(IconName::Terminal, t_.muted))
         .child(t(cx, "main-logs"))
         .children(count)
         .into_any_element()
@@ -145,7 +145,7 @@ fn settings_button(model: &Entity<LauncherModel>, open: bool, cx: &App) -> AnyEl
                 model.set_overlay(Some(Overlay::Settings), cx)
             });
         })
-        .child(icon(IconName::Settings).size(size::ICON_LG))
+        .child(icon(IconName::Settings, fg).size(size::ICON_LG))
         .into_any_element()
 }
 

@@ -51,7 +51,7 @@ impl RenderOnce for Dialog {
                 .border_color(colors.line)
                 .bg(colors.fill)
                 .text_color(colors.accent)
-                .child(icon(name).size(size::ICON_LG))
+                .child(icon(name, colors.accent).size(size::ICON_LG))
         });
         let footer = (!self.footer.is_empty()).then(|| {
             div()

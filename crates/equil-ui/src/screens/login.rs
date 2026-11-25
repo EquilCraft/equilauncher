@@ -78,9 +78,10 @@ mod tests {
     use crate::i18n::{Lang, Localizer};
 
     /// Every string the login draws, in both languages.
-    const IDS: [&str; 11] = [
+    const IDS: [&str; 12] = [
         "login-continue",
         "login-cancel",
+        "login-back",
         "login-start-over",
         "login-connecting",
         "login-external-opened",

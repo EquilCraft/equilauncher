@@ -100,7 +100,7 @@ impl RenderOnce for Note {
                     .flex()
                     .items_center()
                     .text_color(colors.accent)
-                    .child(icon(self.icon)),
+                    .child(icon(self.icon, colors.accent)),
             )
             .child(div().flex_1().min_w_0().child(self.content))
     }
@@ -157,7 +157,7 @@ impl RenderOnce for Banner {
                 div()
                     .flex_none()
                     .text_color(colors.accent)
-                    .child(icon(default_icon(self.kind))),
+                    .child(icon(default_icon(self.kind), colors.accent)),
             )
             .child(div().flex_1().min_w_0().child(self.content))
             .children(self.actions)

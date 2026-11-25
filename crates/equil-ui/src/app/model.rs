@@ -282,6 +282,8 @@ pub struct LauncherModel {
 
     pub(super) heads: HeadCache,
     pub(super) next_notice_id: u64,
+    /// The banner of each ended session that is still shown, by account.
+    pub(super) session_notices: std::collections::HashMap<Uuid, u64>,
     pub(super) games_task: Option<Task<()>>,
     pub(super) update_task: Option<Task<()>>,
     pub(super) account_task: Option<Task<()>>,
@@ -327,6 +329,7 @@ impl LauncherModel {
                 settings_ui: Default::default(),
                 heads: HeadCache::default(),
                 next_notice_id: 0,
+                session_notices: std::collections::HashMap::new(),
                 games_task: None,
                 update_task: None,
                 account_task: None,

@@ -229,7 +229,7 @@ fn caption_button(
         .text_color(t.muted)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .window_control_area(area)
-        .child(icon(glyph).size(WIN_GLYPH))
+        .child(icon(glyph, t.muted).size(WIN_GLYPH))
 }
 
 /// GNOME-style: 20 px round buttons, 8 px apart.
@@ -292,7 +292,7 @@ fn round_button(
                 on_click(window, cx);
             }
         })
-        .child(icon(glyph).size(LINUX_GLYPH))
+        .child(icon(glyph, t.text).size(LINUX_GLYPH))
 }
 
 #[cfg(test)]

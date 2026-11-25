@@ -11,7 +11,8 @@ use gpui::{AppContext as _, Context, SharedString};
 use gpui_tokio::{JoinError, Tokio};
 
 use super::rules::{
-    Failure, clears_after_refusal, field_values, focus_target, is_still_waiting, poll_interval,
+    Failure, card_after_use_failure, clears_after_refusal, field_values, focus_target,
+    is_still_waiting, poll_interval,
 };
 use super::{FieldInput, Host, LoginState};
 use crate::app::{LauncherModel, Overlay, Route, StartError};
@@ -112,7 +113,7 @@ impl LauncherModel {
             .step
             .as_ref()
             .is_some_and(|step| step.kind == StepKind::Form);
-        if self.login.busy || !is_form {
+        if self.login.busy || self.login.ended || !is_form {
             return;
         }
         let texts: Vec<(String, String)> = self
@@ -286,6 +287,19 @@ impl LauncherModel {
             self.set_overlay(None, cx);
         }
         self.use_account(account, cx);
+    }
+
+    /// The servers of the account that just signed in could not be read. On
+    /// the login card the card is freed and tells why, so it never stays busy.
+    pub(crate) fn login_use_failed(&mut self, error: &AccountsError, cx: &mut Context<Self>) {
+        let visible = self.login.host.is_some_and(|host| self.login_visible(host));
+        let Some(card) = card_after_use_failure(self.login.host, visible) else {
+            return;
+        };
+        self.login.busy = card.busy;
+        self.login.ended = card.ended;
+        self.login.message = Some(failure_text(&Failure::of(error), cx));
+        cx.notify();
     }
 
     fn login_failed(&mut self, kind: Kind, error: &AccountsError, cx: &mut Context<Self>) {

@@ -94,7 +94,7 @@ pub fn details_index(contacts: &Contacts) -> usize {
 /// The loader icon turning in `color`. An icon takes its colour from its own
 /// style, not from its parent's text colour.
 fn gold_spinner(color: gpui::Hsla) -> impl IntoElement {
-    icon(IconName::Loader).text_color(color).with_animation(
+    icon(IconName::Loader, color).with_animation(
         "splash-spinner",
         Animation::new(SPIN).repeat(),
         |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
@@ -177,7 +177,7 @@ pub fn error_card(
                 .gap(px(8.0))
                 .text_heading()
                 .text_color(colors.text)
-                .child(icon(icon_name).size(size::ICON_LG).text_color(colors.red))
+                .child(icon(icon_name, colors.red).size(size::ICON_LG))
                 .child(selectable(area, 0, title)),
         )
         .child(

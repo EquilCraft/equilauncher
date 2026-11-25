@@ -1,6 +1,7 @@
 //! Accounts and servers: which account is in use, the servers it sees and
 //! the one selected.
 
+use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
 
@@ -11,7 +12,7 @@ use gpui::{App, AppContext as _, Context, Task};
 use gpui_tokio::{JoinError, Tokio};
 use uuid::Uuid;
 
-use super::model::{LauncherModel, LoginReason, ModelAction, Route, StartError};
+use super::model::{LauncherModel, LoginReason, ModelAction, Notice, Route, StartError};
 use crate::components::NoteKind;
 use crate::i18n::{t, t_args};
 
@@ -47,6 +48,14 @@ async fn list_profiles(
             async move { api.profiles(&token).await }
         })
         .await
+}
+
+/// Whether the banner of the ended session of `uuid` is still on screen, so a
+/// second report of the same end adds no second banner.
+fn session_banner_shown(notices: &[Notice], banners: &HashMap<Uuid, u64>, uuid: Uuid) -> bool {
+    banners
+        .get(&uuid)
+        .is_some_and(|id| notices.iter().any(|notice| notice.id == *id))
 }
 
 /// A tokio task's result with its failure folded into the account errors.
@@ -105,8 +114,14 @@ impl LauncherModel {
             let result = fetched.await;
             this.update(cx, |model, cx| match result {
                 Ok(profiles) => model.apply_account(account, profiles, cx),
-                Err(AccountsError::SessionExpired) => model.session_ended(uuid, cx),
-                Err(error) => model.account_failed(&error, cx),
+                Err(error) => {
+                    model.login_use_failed(&error, cx);
+                    if matches!(error, AccountsError::SessionExpired) {
+                        model.session_ended(uuid, cx);
+                    } else {
+                        model.account_failed(&error, cx);
+                    }
+                }
             })
             .ok();
         }));
@@ -144,18 +159,20 @@ impl LauncherModel {
             .current
             .as_ref()
             .filter(|account| account.info().uuid == uuid)
+            .filter(|_| !session_banner_shown(&self.notices, &self.session_notices, uuid))
         {
             let name = current.info().username.clone();
             let text = t_args(cx, "common-session-ended", &[("name", name.into())]);
             let action: ModelAction = Rc::new(move |model, cx| {
                 model.set_route(Route::Login(LoginReason::SessionEnded(uuid)), cx);
             });
-            self.push_notice(
+            let id = self.push_notice(
                 NoteKind::Info,
                 text,
                 Some((t(cx, "common-log-in"), action)),
                 cx,
             );
+            self.session_notices.insert(uuid, id);
         }
         cx.notify();
     }
@@ -219,7 +236,30 @@ impl LauncherModel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::push_into;
     use super::*;
+
+    #[test]
+    fn one_ended_session_has_one_banner() {
+        let (mut notices, mut next) = (Vec::new(), 0);
+        let mut banners = HashMap::new();
+        let (alex, steve) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert!(!session_banner_shown(&notices, &banners, alex));
+        let id = push_into(
+            &mut notices,
+            &mut next,
+            NoteKind::Info,
+            "ended".into(),
+            None,
+        );
+        banners.insert(alex, id);
+        assert!(session_banner_shown(&notices, &banners, alex));
+        // Another account has its own banner.
+        assert!(!session_banner_shown(&notices, &banners, steve));
+        // Once the player closed it, a new end is told again.
+        notices.retain(|notice| notice.id != id);
+        assert!(!session_banner_shown(&notices, &banners, alex));
+    }
 
     fn profile(id: &str, test: bool) -> ProfileInfo {
         ProfileInfo {

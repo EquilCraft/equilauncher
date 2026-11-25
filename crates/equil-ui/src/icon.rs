@@ -1,6 +1,6 @@
 //! Lucide icons (stroke 2) and the window-button glyphs, compiled in.
 
-use gpui::{Styled, Svg, svg};
+use gpui::{Hsla, Styled, Svg, svg};
 
 use crate::theme::size;
 
@@ -63,10 +63,17 @@ icons! {
     WinClose => "win-close",
 }
 
-/// A 14 px icon in the current text colour. Change the size with `.size(..)`
-/// (12 px in small buttons, 16 px for the settings button and dialogs).
-pub fn icon(name: IconName) -> Svg {
-    svg().path(name.path()).size(size::ICON).flex_none()
+/// A 14 px icon in `color`. Change the size with `.size(..)` (12 px in small
+/// buttons, 16 px for the settings button and dialogs).
+///
+/// An svg does not inherit the text colour of its parent, so the colour is
+/// always set on the element itself.
+pub fn icon(name: IconName, color: Hsla) -> Svg {
+    svg()
+        .path(name.path())
+        .size(size::ICON)
+        .flex_none()
+        .text_color(color)
 }
 
 #[cfg(test)]

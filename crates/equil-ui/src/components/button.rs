@@ -159,10 +159,10 @@ impl RenderOnce for Button {
             size::ICON
         };
         let leading = if self.loading {
-            Some(spinner(icon_size).into_any_element())
+            Some(spinner(icon_size, colors.text).into_any_element())
         } else {
             self.icon
-                .map(|name| icon(name).size(icon_size).into_any_element())
+                .map(|name| icon(name, colors.text).size(icon_size).into_any_element())
         };
         let icon_only = self.label.is_empty();
 

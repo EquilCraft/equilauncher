@@ -18,7 +18,6 @@ use gpui_tokio::Tokio;
 use crate::app::LauncherModel;
 use crate::screens::play;
 use crate::text::selection::SelectionArea;
-use crate::theme::size;
 
 pub use self::view::{ModsView, ServerTab};
 
@@ -84,11 +83,12 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
                     .flex_1()
                     .min_w_0()
                     .child(content::pane(model, &area, cx))
+                    // No fixed height: the E9 note above the footer makes the zone
+                    // taller, and the footer keeps its own height.
                     .child(
                         div()
                             .flex_none()
                             .w_full()
-                            .h(size::ACTION_ZONE_H)
                             .child(play::action_zone(model, window, cx)),
                     ),
             )

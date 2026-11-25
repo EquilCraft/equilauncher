@@ -91,10 +91,19 @@ pub fn percent(done: u64, total: u64) -> u8 {
 /// The zone for `current` and the games of the selected server that have not
 /// ended. The current account's own game decides first, then the prestarter's
 /// check, then the other players.
-pub fn play_view(update_ready: bool, current: Option<Uuid>, games: &[&GameView]) -> PlayView {
+///
+/// `cancelling`: the player cancelled the current account's game and it has
+/// not ended yet, so the zone is already back to Play.
+pub fn play_view(
+    update_ready: bool,
+    current: Option<Uuid>,
+    games: &[&GameView],
+    cancelling: bool,
+) -> PlayView {
     let own = games
         .iter()
-        .find(|game| Some(game.key.account) == current && game.end.is_none());
+        .find(|game| Some(game.key.account) == current && game.end.is_none())
+        .filter(|_| !cancelling);
     if let Some(game) = own {
         return own_game_view(game);
     }
@@ -203,7 +212,26 @@ mod tests {
 
     fn view(ready: bool, current: Uuid, games: &[GameView]) -> PlayView {
         let refs: Vec<&GameView> = games.iter().collect();
-        play_view(ready, Some(current), &refs)
+        play_view(ready, Some(current), &refs, false)
+    }
+
+    #[test]
+    fn a_cancelled_game_shows_play_at_once() {
+        let games = [game(STEVE, "Steve", PlayPhase::Downloading)];
+        let refs: Vec<&GameView> = games.iter().collect();
+        let v = play_view(true, Some(STEVE), &refs, true);
+        assert_eq!(v.button, PlayButton::Ready);
+        assert_eq!(v.status, Status::None);
+        assert_eq!(v.side, Side::None);
+        // Another account's game stays listed.
+        let others = [
+            game(STEVE, "Steve", PlayPhase::Downloading),
+            game(ALEX, "Alex", PlayPhase::Running),
+        ];
+        let refs: Vec<&GameView> = others.iter().collect();
+        let v = play_view(true, Some(STEVE), &refs, true);
+        assert_eq!(v.button, PlayButton::Ready);
+        assert!(matches!(v.status, Status::Others(_)));
     }
 
     #[test]

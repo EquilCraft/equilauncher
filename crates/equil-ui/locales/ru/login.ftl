@@ -3,6 +3,7 @@
 
 login-continue = Продолжить
 login-cancel = Отмена
+login-back = Назад
 login-start-over = Начать заново
 login-connecting = Получаем данные
 login-external-opened = Страница входа открыта в браузере

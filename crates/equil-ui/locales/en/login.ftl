@@ -3,6 +3,7 @@
 
 login-continue = Continue
 login-cancel = Cancel
+login-back = Back
 login-start-over = Start over
 login-connecting = Loading
 login-external-opened = The login page is open in your browser

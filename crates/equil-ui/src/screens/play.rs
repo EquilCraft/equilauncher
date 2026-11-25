@@ -34,6 +34,9 @@ pub struct PlayState {
     /// The games whose last exit was an error (E9) and whose Play has not
     /// started again.
     exit_errors: HashSet<GameKey>,
+    /// The games the player cancelled that have not ended yet: the zone shows
+    /// Play for them at once.
+    cancelling: HashSet<GameKey>,
 }
 
 impl PlayState {
@@ -46,6 +49,11 @@ impl PlayState {
         self.area
             .get_or_insert_with(|| SelectionArea::new(cx))
             .clone()
+    }
+
+    /// Whether the player cancelled this pair's game and it is still ending.
+    pub fn is_cancelling(&self, key: &GameKey) -> bool {
+        self.cancelling.contains(key)
     }
 
     /// Whether the E9 line shows for this pair.
@@ -107,6 +115,7 @@ impl LauncherModel {
         match games.start(&handle, account, request, name, self.settings.debug) {
             Ok(()) => {
                 self.play.exit_errors.remove(&key);
+                self.play.cancelling.remove(&key);
             }
             // The status already says that this account plays it.
             Err(GamesError::AlreadyStarted) => {}
@@ -115,9 +124,11 @@ impl LauncherModel {
     }
 
     /// Q11: stops this game's sync; finished files and `.part` files stay.
-    pub fn cancel_play(&mut self, _cx: &mut Context<Self>) {
+    pub fn cancel_play(&mut self, cx: &mut Context<Self>) {
         if let (Some(core), Some(key)) = (&self.core, self.selected_key()) {
             core.games.cancel(&key);
+            self.play.cancelling.insert(key);
+            cx.notify();
         }
     }
 
@@ -155,6 +166,7 @@ impl LauncherModel {
 
     fn game_ended(&mut self, key: GameKey, end: &GameEnd, cx: &mut Context<Self>) {
         let kind = result_kind(end);
+        self.play.cancelling.remove(&key);
         match &kind {
             ResultKind::Nothing | ResultKind::AlreadyPlaying => {}
             ResultKind::ExitError => {
