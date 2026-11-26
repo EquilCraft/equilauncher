@@ -47,9 +47,14 @@ impl ksni::Tray for KsniTray {
 
     fn watcher_offline(&self, _reason: OfflineReason) -> bool {
         // Without a host the window must not stay hidden: tell the app, which
-        // shows it and stops hiding.
+        // shows it and stops hiding. The service stays: the host comes back
+        // when the shell restarts or the screen unlocks.
         send(&self.events, TrayEvent::Gone);
-        false
+        true
+    }
+
+    fn watcher_online(&self) {
+        send(&self.events, TrayEvent::Back);
     }
 }
 
@@ -247,7 +252,46 @@ pub fn start(cx: &mut App, setup: Setup) -> Task<anyhow::Result<Handle>> {
 
 #[cfg(test)]
 mod tests {
+    use ksni::Tray as _;
+
     use super::*;
+
+    fn tray_with_events() -> (
+        KsniTray,
+        futures::channel::mpsc::UnboundedReceiver<TrayEvent>,
+    ) {
+        let (events, received) = futures::channel::mpsc::unbounded();
+        let tray = KsniTray {
+            name: "test".to_owned(),
+            icons: Vec::new(),
+            text: MenuText {
+                games_header: String::new(),
+                open: String::new(),
+                accounts: String::new(),
+                quit: String::new(),
+                quit_ask: String::new(),
+                playing: String::new(),
+                needs_login: String::new(),
+            },
+            items: Vec::new(),
+            events,
+        };
+        (tray, received)
+    }
+
+    #[test]
+    fn a_host_that_goes_away_keeps_the_service_and_says_gone() {
+        let (tray, mut received) = tray_with_events();
+        assert!(tray.watcher_offline(OfflineReason::No));
+        assert_eq!(received.try_recv().ok(), Some(TrayEvent::Gone));
+    }
+
+    #[test]
+    fn a_host_that_is_back_says_back() {
+        let (tray, mut received) = tray_with_events();
+        tray.watcher_online();
+        assert_eq!(received.try_recv().ok(), Some(TrayEvent::Back));
+    }
 
     #[test]
     fn a_pixel_is_sent_as_argb() {

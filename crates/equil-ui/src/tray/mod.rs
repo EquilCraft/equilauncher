@@ -66,8 +66,11 @@ pub enum TrayEvent {
     /// An account of the group.
     Switch(Uuid),
     Quit,
-    /// The tray host went away: the icon is not shown any more.
+    /// The tray host went away: the icon is not shown any more. The service
+    /// stays and registers again when a host is back.
     Gone,
+    /// The tray host is back; the icon shows again.
+    Back,
 }
 
 /// The id of a native menu item, which comes back with its click.

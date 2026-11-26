@@ -36,6 +36,8 @@ const QUIT_NAMES_MAX: usize = 3;
 /// What the tray shows and the model last handed it.
 pub(super) struct TrayState {
     tray: Tray,
+    /// Whether a tray host shows the icon; false from `Gone` until `Back`.
+    host: bool,
     text: MenuText,
     /// The menu on screen; a rebuild that changes nothing is not sent.
     shown: Vec<TrayItem>,
@@ -124,8 +126,18 @@ fn window_step(
 }
 
 /// Whether the close button hides the window instead of quitting.
-fn closes_to_tray(hide_to_tray: bool, tray_exists: bool) -> bool {
-    hide_to_tray && tray_exists
+/// `tray_host`: `None` without a tray, else whether a host shows its icon.
+fn closes_to_tray(hide_to_tray: bool, tray_host: Option<bool>) -> bool {
+    hide_to_tray && tray_host == Some(true)
+}
+
+/// Whether a tray host shows the icon after `event`.
+fn host_after(host: bool, event: TrayEvent) -> bool {
+    match event {
+        TrayEvent::Gone => false,
+        TrayEvent::Back => true,
+        TrayEvent::Open | TrayEvent::Switch(_) | TrayEvent::Quit => host,
+    }
 }
 
 /// The body of G9: the servers whose games close, up to three, else "all
@@ -246,6 +258,7 @@ pub(super) fn start_tray(model: &Entity<LauncherModel>, cx: &mut App) {
             Ok(tray) => {
                 let state = TrayState {
                     tray,
+                    host: true,
                     text: input.text,
                     shown: items,
                 };
@@ -288,9 +301,9 @@ fn menu_text(cx: &App) -> MenuText {
 
 impl LauncherModel {
     /// The player closed the window: it hides to the tray when that is on and
-    /// there is a tray, else the launcher quits.
+    /// a tray host shows the icon, else the launcher quits.
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if closes_to_tray(self.settings.hide_to_tray, self.tray.is_some()) {
+        if closes_to_tray(self.settings.hide_to_tray, self.tray_host()) {
             // The player's own close: nothing brings the window back by itself.
             self.hidden_for_game = false;
             self.window = None;
@@ -410,9 +423,14 @@ impl LauncherModel {
         });
     }
 
+    /// `None` without a tray, else whether a host shows its icon.
+    fn tray_host(&self) -> Option<bool> {
+        self.tray.as_ref().map(|state| state.host)
+    }
+
     /// Whether a game starting hides the window.
     fn hides_to_tray(&self) -> bool {
-        closes_to_tray(self.settings.hide_to_tray, self.tray.is_some())
+        closes_to_tray(self.settings.hide_to_tray, self.tray_host())
     }
 
     /// Hides the window because a game started, if it is on screen.
@@ -500,10 +518,21 @@ impl LauncherModel {
             TrayEvent::Switch(uuid) => self.switch_from_tray(uuid, cx),
             TrayEvent::Gone => {
                 tracing::warn!("the tray host went away; the window close button quits");
-                self.tray = None;
+                if let Some(state) = &mut self.tray {
+                    state.host = host_after(state.host, event);
+                }
                 if self.window.is_none() {
                     self.show_window(cx);
                 }
+            }
+            TrayEvent::Back => {
+                tracing::info!("the tray host is back; the window close button hides again");
+                if let Some(state) = &mut self.tray {
+                    state.host = host_after(state.host, event);
+                    // The host forgot the menu: send it again.
+                    state.shown.clear();
+                }
+                self.sync_tray();
             }
         }
     }
@@ -665,10 +694,28 @@ mod tests {
     }
 
     #[test]
-    fn closing_hides_only_with_the_setting_and_a_tray() {
-        assert!(closes_to_tray(true, true));
-        assert!(!closes_to_tray(true, false));
-        assert!(!closes_to_tray(false, true));
+    fn closing_hides_only_with_the_setting_and_a_tray_with_a_host() {
+        assert!(closes_to_tray(true, Some(true)));
+        assert!(!closes_to_tray(true, Some(false)));
+        assert!(!closes_to_tray(true, None));
+        assert!(!closes_to_tray(false, Some(true)));
+    }
+
+    #[test]
+    fn the_host_is_gone_until_it_is_back() {
+        let uuid = Uuid::from_u128(1);
+        let mut host = true;
+        host = host_after(host, TrayEvent::Gone);
+        assert!(!host);
+        assert!(!closes_to_tray(true, Some(host)));
+        // Clicks do not bring the host back.
+        for event in [TrayEvent::Open, TrayEvent::Switch(uuid), TrayEvent::Quit] {
+            assert!(!host_after(host, event));
+        }
+        host = host_after(host, TrayEvent::Back);
+        assert!(host);
+        assert!(closes_to_tray(true, Some(host)));
+        assert!(host_after(true, TrayEvent::Open));
     }
 
     fn body(lang: Lang, names: &[&str]) -> String {
