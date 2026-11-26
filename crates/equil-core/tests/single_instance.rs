@@ -154,8 +154,63 @@ async fn a_root_longer_than_sun_path_still_connects() {
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
     assert!(matches!(got, Some(Signal::Show)), "{got:?}");
 
+    let dir = socket.parent().unwrap().to_owned();
     drop(primary);
     assert!(!socket.exists());
+    // The private directory goes with the socket.
+    assert!(!dir.exists());
+}
+
+/// Removes the fallback directory of a test, whatever the test does.
+#[cfg(unix)]
+struct DirGuard(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fallback directory made open to everybody, with a stray listener of
+/// "another user" bound inside.
+#[cfg(unix)]
+fn squatted(root: &std::path::Path) -> (DirGuard, std::os::unix::net::UnixListener) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let socket = equil_core::single_instance::default_socket_path(root);
+    let dir = socket.parent().unwrap().to_owned();
+    let guard = DirGuard(dir.clone());
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let stray = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    stray.set_nonblocking(true).unwrap();
+    (guard, stray)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_open_fallback_dir_is_neither_listened_in_nor_connected_through() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("d".repeat(120)).join("data");
+    let (_guard, stray) = squatted(&root);
+
+    let primary = primary(&root);
+    let error = primary.listen(&Handle::current()).unwrap_err();
+    let equil_core::single_instance::SingleInstanceError::Io { source, .. } = &error;
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+
+    // The stray socket is still there and nobody connected to it.
+    let error = secondary(&root).send(Request::Show).await.unwrap_err();
+    let equil_core::single_instance::SingleInstanceError::Io { source, .. } = &error;
+    assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+    let accepted = stray.accept();
+    assert_eq!(
+        accepted.unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the secondary reached the stray listener"
+    );
+    drop(primary);
 }
 
 #[tokio::test]

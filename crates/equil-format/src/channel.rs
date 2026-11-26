@@ -1,12 +1,16 @@
 //! The local endpoint of the running launcher and the lines clients send to
-//! it: shared by the launcher and the prestarter. No I/O here, only names and
-//! the line codec.
+//! it: shared by the launcher and the prestarter. No socket I/O here, only
+//! names and the line codec; the one exception is the Unix check that the
+//! private directory of a fallback socket is safe to use (a few `stat`s and
+//! one `mkdir`).
 //!
 //! One request line per connection. Only `close-for-update` is answered.
 
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::{fs, io};
 
 /// The lock file in the default root. It stays there when the data moves.
 pub const LOCK_FILE: &str = "launcher.lock";
@@ -30,15 +34,73 @@ pub fn root_tag(root: &Path) -> String {
 }
 
 /// Where the socket of the launcher of `root` lives: `<root>/launcher.sock`
-/// when that path fits `sun_path`, else `<runtime>/equilauncher-<tag>.sock`.
+/// when that path fits `sun_path`, else
+/// `<runtime>/equilauncher-<tag>/launcher.sock`, in a directory of its own
+/// that [`prepare_socket_dir`] makes private.
 #[cfg(unix)]
 pub fn socket_path(root: &Path, runtime: &Path) -> PathBuf {
     let in_root = root.join(SOCKET_FILE);
     if in_root.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
         in_root
     } else {
-        runtime.join(format!("equilauncher-{}.sock", root_tag(root)))
+        runtime
+            .join(format!("equilauncher-{}", root_tag(root)))
+            .join(SOCKET_FILE)
     }
+}
+
+/// For the listener: makes the private directory of a fallback `socket` (mode
+/// `0o700`, not recursive: the runtime dir must exist) and checks it with
+/// [`check_socket_dir`]. A socket in `root` needs no directory.
+#[cfg(unix)]
+pub fn prepare_socket_dir(root: &Path, socket: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    if let Some(dir) = fallback_dir(root, socket) {
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => {}
+            // Whoever made it before is judged by the check below.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    check_socket_dir(root, socket)
+}
+
+/// Whether the directory of `socket` may be trusted: a socket in `root` is
+/// always fine; a fallback one needs a real directory (not a link) that is
+/// owned by the owner of `root` and closed to group and others. Else
+/// `PermissionDenied` naming the directory.
+#[cfg(unix)]
+pub fn check_socket_dir(root: &Path, socket: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(dir) = fallback_dir(root, socket) else {
+        return Ok(());
+    };
+    let denied = |why: &str| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the socket directory {} {why}", dir.display()),
+        )
+    };
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(denied("is not a plain directory"));
+    }
+    if meta.uid() != fs::metadata(root)?.uid() {
+        return Err(denied("belongs to another user"));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(denied("is open to other users"));
+    }
+    Ok(())
+}
+
+/// The private directory of `socket` when it is not in `root`.
+#[cfg(unix)]
+fn fallback_dir<'a>(root: &Path, socket: &'a Path) -> Option<&'a Path> {
+    socket.parent().filter(|dir| *dir != root)
 }
 
 /// [`socket_path`] with the runtime directory of this process:
@@ -202,16 +264,121 @@ mod tests {
             assert!(socket_path(&over, runtime).starts_with(runtime));
         }
 
+        fn mode(path: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(path).unwrap().permissions().mode() & 0o777
+        }
+
+        fn set_mode(path: &Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        /// A root, a runtime dir and the fallback socket path for them.
+        fn fallback() -> (tempfile::TempDir, PathBuf, PathBuf) {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("r".repeat(120));
+            fs::create_dir(&root).unwrap();
+            let runtime = tmp.path().join("run");
+            fs::create_dir(&runtime).unwrap();
+            let socket = socket_path(&root, &runtime);
+            assert!(!socket.starts_with(&root));
+            (tmp, root, socket)
+        }
+
         #[test]
-        fn a_long_root_uses_the_runtime_dir_with_a_tag() {
+        fn prepare_makes_a_private_dir_and_accepts_it_again() {
+            let (_tmp, root, socket) = fallback();
+            let dir = socket.parent().unwrap();
+            prepare_socket_dir(&root, &socket).unwrap();
+            assert_eq!(mode(dir), 0o700);
+            prepare_socket_dir(&root, &socket).unwrap();
+            check_socket_dir(&root, &socket).unwrap();
+        }
+
+        #[test]
+        fn prepare_does_not_create_a_missing_runtime_dir() {
+            let (tmp, root, _) = fallback();
+            let socket = socket_path(&root, &tmp.path().join("absent"));
+            let error = prepare_socket_dir(&root, &socket).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        }
+
+        #[test]
+        fn check_rejects_an_open_dir() {
+            let (_tmp, root, socket) = fallback();
+            let dir = socket.parent().unwrap();
+            prepare_socket_dir(&root, &socket).unwrap();
+            for open in [0o755, 0o707, 0o770, 0o777] {
+                set_mode(dir, open);
+                let error = check_socket_dir(&root, &socket).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{open:o}");
+                assert!(error.to_string().contains(&dir.display().to_string()));
+                // Preparing does not repair a dir it did not make.
+                let error = prepare_socket_dir(&root, &socket).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{open:o}");
+            }
+            set_mode(dir, 0o700);
+            check_socket_dir(&root, &socket).unwrap();
+        }
+
+        #[test]
+        fn check_rejects_a_link_to_a_private_dir() {
+            let (tmp, root, socket) = fallback();
+            let target = tmp.path().join("target");
+            fs::DirBuilder::new().create(&target).unwrap();
+            set_mode(&target, 0o700);
+            std::os::unix::fs::symlink(&target, socket.parent().unwrap()).unwrap();
+            for result in [
+                check_socket_dir(&root, &socket),
+                prepare_socket_dir(&root, &socket),
+            ] {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            }
+        }
+
+        #[test]
+        fn check_rejects_a_missing_dir() {
+            let (_tmp, root, socket) = fallback();
+            let error = check_socket_dir(&root, &socket).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        }
+
+        #[test]
+        fn check_rejects_a_file_in_place_of_the_dir() {
+            let (_tmp, root, socket) = fallback();
+            fs::write(socket.parent().unwrap(), b"").unwrap();
+            let error = check_socket_dir(&root, &socket).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn a_socket_in_the_root_needs_no_dir() {
+            let tmp = tempfile::tempdir().unwrap();
+            let socket = socket_path(tmp.path(), Path::new("/nonexistent"));
+            assert_eq!(socket, tmp.path().join(SOCKET_FILE));
+            check_socket_dir(tmp.path(), &socket).unwrap();
+            prepare_socket_dir(tmp.path(), &socket).unwrap();
+            // Not even the root has to exist for the check.
+            let gone = tmp.path().join("gone");
+            check_socket_dir(&gone, &gone.join(SOCKET_FILE)).unwrap();
+        }
+
+        #[test]
+        fn a_long_root_uses_a_tagged_dir_under_the_runtime_dir() {
             let root = PathBuf::from(format!("/home/{}", "x".repeat(120)));
             let runtime = Path::new("/run/user/1000");
             let path = socket_path(&root, runtime);
-            assert_eq!(path.parent(), Some(runtime));
-            let name = path.file_name().unwrap().to_str().unwrap();
-            let tag = name
+            assert_eq!(path.file_name().unwrap(), SOCKET_FILE);
+            let dir = path.parent().unwrap();
+            assert_eq!(dir.parent(), Some(runtime));
+            let tag = dir
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
                 .strip_prefix("equilauncher-")
-                .and_then(|n| n.strip_suffix(".sock"))
                 .unwrap();
             assert_eq!(tag.len(), 16);
             assert!(tag.bytes().all(|b| b.is_ascii_hexdigit()));

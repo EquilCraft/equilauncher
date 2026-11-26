@@ -4,8 +4,13 @@
 //! The primary holds an exclusive lock on `<default_root>/launcher.lock` while
 //! it lives and listens on a local endpoint: a named pipe on Windows, or a Unix
 //! socket `<default_root>/launcher.sock` when that path fits `sun_path`, else
-//! `equilauncher-<tag>.sock` in `$XDG_RUNTIME_DIR` or the temp dir (names in
-//! `equil_format::channel`). A secondary sends one request line per
+//! `launcher.sock` in a directory `equilauncher-<tag>` of `$XDG_RUNTIME_DIR`
+//! or the temp dir (names in `equil_format::channel`). That directory is made
+//! with mode `0o700` by the listener, and neither side listens or connects
+//! through one that is a link, belongs to another user than the root's owner
+//! or is open to group or others: the error is `PermissionDenied`, so no
+//! other user can squat or sniff the socket. The primary removes the
+//! directory with the socket. A secondary sends one request line per
 //! connection: `show`, `check-finished` or `close-for-update`. Only the last
 //! one is answered, `closing` or `busy`; unknown lines are ignored.
 
@@ -26,6 +31,8 @@ use tokio::time::{Instant, sleep, timeout};
 pub use equil_format::channel::default_socket_path;
 use equil_format::channel::{LOCK_FILE, MAX_LINE_BYTES};
 pub use equil_format::channel::{Reply, Request};
+#[cfg(unix)]
+use equil_format::channel::{check_socket_dir, prepare_socket_dir};
 
 /// How long [`Secondary::send`] keeps trying to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -245,12 +252,14 @@ mod unix {
 
     #[derive(Debug)]
     pub(super) struct Endpoint {
+        root: PathBuf,
         socket: PathBuf,
     }
 
     impl Endpoint {
         pub(super) fn new(root: &Path) -> Self {
             Self {
+                root: root.to_owned(),
                 socket: default_socket_path(root),
             }
         }
@@ -264,6 +273,7 @@ mod unix {
             rt: &Handle,
             tx: UnboundedSender<Signal>,
         ) -> Result<AbortHandle, SingleInstanceError> {
+            prepare_socket_dir(&self.root, &self.socket).map_err(|e| self.err(e))?;
             // Holding the lock, no other launcher uses the socket: whatever
             // is there is left over from a crashed one.
             match fs::remove_file(&self.socket) {
@@ -292,12 +302,20 @@ mod unix {
         }
 
         pub(super) async fn connect(&self) -> io::Result<UnixStream> {
+            check_socket_dir(&self.root, &self.socket)?;
             UnixStream::connect(&self.socket).await
         }
 
         pub(super) fn cleanup(&self) {
+            // A directory we would not use is not ours to clean.
+            if check_socket_dir(&self.root, &self.socket).is_err() {
+                return;
+            }
             // Best effort: a leftover socket is removed by the next primary.
             let _ = fs::remove_file(&self.socket);
+            if let Some(dir) = self.socket.parent().filter(|dir| *dir != self.root) {
+                let _ = fs::remove_dir(dir);
+            }
         }
     }
 }

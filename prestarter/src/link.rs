@@ -279,23 +279,27 @@ async fn connect(
 #[cfg(unix)]
 mod endpoint {
     use super::*;
-    use equil_format::channel::default_socket_path;
+    use equil_format::channel::{check_socket_dir, default_socket_path};
     use tokio::net::UnixStream;
 
     pub(super) type Stream = UnixStream;
 
     pub(super) struct Endpoint {
+        root: PathBuf,
         socket: PathBuf,
     }
 
     impl Endpoint {
         pub(super) fn new(root: &Path) -> Self {
             Self {
+                root: root.to_owned(),
                 socket: default_socket_path(root),
             }
         }
 
         pub(super) async fn connect(&self) -> io::Result<Stream> {
+            // Never talk through a directory another user could control.
+            check_socket_dir(&self.root, &self.socket)?;
             UnixStream::connect(&self.socket).await
         }
     }
@@ -386,6 +390,40 @@ mod tests {
         assert!(send_check_finished(root.path(), None, FAST).await);
         let mut lines = late.await.unwrap();
         assert_eq!(lines.recv().await.unwrap(), b"check-finished\n");
+    }
+
+    /// Removes the fallback directory of a test, whatever the test does.
+    struct DirGuard(PathBuf);
+
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_fallback_dir_is_not_connected_through() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("d".repeat(120)).join("data");
+        fs::create_dir_all(&root).unwrap();
+        let path = socket(&root);
+        assert!(!path.starts_with(&root));
+        let dir = path.parent().unwrap().to_owned();
+        let _guard = DirGuard(dir.clone());
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let stray = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        stray.set_nonblocking(true).unwrap();
+
+        let limit = Duration::from_millis(300);
+        assert!(connect(&root, None, limit).await.is_none());
+        assert_eq!(
+            stray.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "the prestarter reached the stray listener"
+        );
     }
 
     #[tokio::test]
