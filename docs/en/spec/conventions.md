@@ -4,7 +4,7 @@ This page defines the primitives that every other page of the spec refers to: ve
 
 ## Versions
 
-There are two independent version numbers. Both are integers and both are 1 today.
+There are two independent version numbers. Both are integers, both are 1, and both are frozen for release 1.0 and every 1.x release.
 
 | Version | Value | Where it appears |
 | --- | --- | --- |
@@ -14,6 +14,8 @@ There are two independent version numbers. Both are integers and both are 1 toda
 The spec version covers the launcher API. A launcher sends the header `Equil-Spec-Version: 1` with every request to the backend. A backend that does not speak exactly that version answers `400` with the error code `spec_version_mismatch`. The launcher also compares the `spec_version` of the `GET /meta` answer with its own and stops when they differ. There is no negotiation and no compatibility mode: the numbers must be equal.
 
 The format version covers the documents the publisher writes to storage: the manifest, the signed ref, the asset list and the release manifest. Each of them has a top-level `format` field. A reader looks at `format` first, before it looks at anything else in the document. Any value other than `1` is rejected as an unsupported format, even when the rest of the document would be valid or is broken. The `profile.toml` file has no `format` field because it is an input of the publisher and is never published as is.
+
+Frozen means that the definition of version 1 no longer changes. Any change to the launcher API or to a published document, a new optional key included, takes a new version number and comes only with a new major release of the launcher and the publisher. There is no compatibility mode, so the backend, the publisher and the launcher of a project move to the new version together. Fixes of wording or examples that change no rule keep the number.
 
 The next example is a signed ref. Its `format` field and its signature object are explained on this page.
 

@@ -7,7 +7,7 @@ info:
     This document is the source of truth for the API that a project backend
     implements for equilauncher. The `version` above is the **spec version**.
     It is separate from the product version, and the launcher and the backend
-    must agree on it exactly.
+    must agree on it exactly. Spec version 1 is frozen for every 1.x release.
 
     ## Conventions
 

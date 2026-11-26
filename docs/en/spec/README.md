@@ -1,6 +1,6 @@
 # Specification
 
-This is the index of the specification that a project backend, a client repository and the publisher follow. It covers spec version 1 and format version 1. The HTTP API is defined by [openapi.yaml](../../openapi.yaml), which is the single machine-readable source of truth for it. The pages below explain the API in prose and define every other format. A launcher and a backend must speak exactly the same spec version: there is no negotiation.
+This is the index of the specification that a project backend, a client repository and the publisher follow. It covers spec version 1 and format version 1, frozen for every 1.x release (see [Versions](conventions.md#versions)). The HTTP API is defined by [openapi.yaml](../../openapi.yaml), which is the single machine-readable source of truth for it. The pages below explain the API in prose and define every other format. A launcher and a backend must speak exactly the same spec version: there is no negotiation.
 
 Russian version: [Спецификация](../../ru/spec/README.md).
 
