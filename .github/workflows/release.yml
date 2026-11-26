@@ -1,0 +1,214 @@
+# Builds equil-publisher and the demo launcher for six platforms, smoke-tests
+# and packs them, zips the two templates, and on a v* tag makes a draft GitHub
+# release with the CHANGELOG section as its notes. A manual run is a dry run:
+# everything but the release job. See RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  # The version of Cargo.toml must match the tag, and the changelog must have
+  # a section for it.
+  version:
+    name: version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read the version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sh .github/scripts/release-version.sh)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag $GITHUB_REF_NAME is not v$version, the version of Cargo.toml." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the changelog section
+        shell: bash
+        run: sh .github/scripts/release-notes.sh "${{ steps.version.outputs.version }}"
+
+  build:
+    name: build (${{ matrix.os }}-${{ matrix.arch }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            os: windows
+            arch: x86_64
+            exe: .exe
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            os: macos
+            arch: arm64
+            exe: ""
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            os: macos
+            arch: x86_64
+            exe: ""
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            os: linux
+            arch: x86_64
+            exe: ""
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            os: linux
+            arch: arm64
+            exe: ""
+    env:
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+      OS: ${{ matrix.os }}
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: |
+          rustup show
+          rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install GPUI system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
+            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev
+
+      - name: Build the publisher and the demo
+        run: cargo build --release --target "$TARGET" -p equil-publisher -p equilauncher
+
+      # The macOS x86_64 binaries are cross-built on an arm64 runner and
+      # cannot run there, so they are not smoke-tested.
+      - name: Smoke-test the publisher
+        if: runner.os != 'Windows' && matrix.target != 'x86_64-apple-darwin'
+        run: sh .github/scripts/release-smoke.sh "target/$TARGET/release/equil-publisher"
+
+      # The smoke script is for Unix; Windows only checks the version.
+      - name: Check the publisher version
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          got="$("target/$TARGET/release/equil-publisher.exe" --version | tr -d '\r')"
+          test "$got" = "equil-publisher $VERSION"
+
+      - name: Package the binaries
+        run: sh .github/scripts/release-package.sh "$VERSION" "$OS" "$ARCH" "target/$TARGET/release" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  # FreeBSD has no hosted runner: the build runs in a FreeBSD VM on a Linux one.
+  build-freebsd:
+    name: build (bsd-x86_64)
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          envs: "VERSION"
+          prepare: |
+            pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf vulkan-loader wayland zstd
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          run: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup show
+            cargo build --release -p equil-publisher -p equilauncher
+            sh .github/scripts/release-smoke.sh target/release/equil-publisher
+            sh .github/scripts/release-package.sh "$VERSION" bsd x86_64 target/release dist
+            # The VM syncs the workspace back; leave the build tree behind.
+            rm -rf target
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-bsd-x86_64
+          path: dist/
+          if-no-files-found: error
+
+  # The only job that writes: it makes the draft release on a tag.
+  release:
+    name: release
+    needs: [version, build, build-freebsd]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Zip the templates
+        run: |
+          set -euo pipefail
+          zip_template() {
+            folder="$1-$VERSION"
+            git archive --format=zip --prefix="$folder/" \
+              -o "dist/$folder.zip" "HEAD:templates/$2"
+          }
+          zip_template equilauncher-launcher-template launcher
+          zip_template equilauncher-client-template client
+
+      - name: Write the release notes
+        run: sh .github/scripts/release-notes.sh "$VERSION" > notes.md
+
+      - name: Check the assets
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test "$(ls dist | wc -l)" -eq 14
+
+      - name: Make the draft release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "equilauncher $VERSION" --notes-file notes.md dist/*
