@@ -154,7 +154,8 @@ integration tests.
 1. **API client and accounts** — login steps; tokens: a long-lived refresh
    token per account in the OS secret store (fallback: file readable only by
    the user, with a notice; `secret_store` in `<data>/launcher.toml` remembers
-   the fallback: `"file"` skips the OS store, `"os"` tries it again), a
+   the probe: a first working probe writes `"os"`, any failed probe writes
+   `"file"` for good, `"os"` by hand tries the OS store again), a
    short-lived launcher API access token, a per-launch game token;
    `max_accounts` (default 3); switching on the fly without affecting running
    games.
@@ -439,9 +440,10 @@ behaviour.
   a FreeBSD host runner for Gitea; cross-compiling is rejected because GPUI
   needs a FreeBSD sysroot with its X11 and Wayland libraries. The matrix runs
   through the dev harness (`--ready`), not a separate runner. When the OS
-  secret store fails its probe, the launcher still falls back to the file as a
-  whole; a value the working OS store refuses goes to `secrets.json` on its
-  own, without a change of `launcher.toml`.
+  secret store fails any probe, the launcher switches to the file as a whole
+  and writes `"file"` to `launcher.toml` for good (never over a file it
+  cannot read or parse); a value the working OS store refuses goes to
+  `secrets.json` on its own, without a change of `launcher.toml`.
 - **M11** (settled in the M11 design): SemVer, one version for the library, the
   publisher and the prestarter; the release is a draft GitHub release made
   from a `v*` tag, and a manual run of the workflow is a dry run; the CHANGELOG

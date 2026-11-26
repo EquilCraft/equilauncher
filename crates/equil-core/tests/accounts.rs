@@ -5,7 +5,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use equil_api::Secret;
@@ -525,6 +525,26 @@ fn launcher_toml(dir: &TempDir) -> std::path::PathBuf {
     dir.path().join("launcher.toml")
 }
 
+fn launcher_table(dir: &TempDir) -> toml::Table {
+    std::fs::read_to_string(launcher_toml(dir))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn stored_pref(dir: &TempDir) -> Option<String> {
+    launcher_table(dir)
+        .get("secret_store")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+}
+
+fn stored_other(dir: &TempDir) -> Option<i64> {
+    launcher_table(dir)
+        .get("other")
+        .and_then(|v| v.as_integer())
+}
+
 #[test]
 fn a_failing_probe_is_remembered_and_the_next_open_skips_the_os_store() {
     let dir = TempDir::new().unwrap();
@@ -556,34 +576,51 @@ fn a_first_working_probe_writes_os_and_keeps_other_keys() {
 }
 
 #[test]
-fn after_a_first_good_probe_a_failing_store_uses_the_file_and_leaves_launcher_toml_alone() {
+fn after_a_good_probe_a_failing_one_switches_to_the_file_for_good() {
     let dir = TempDir::new().unwrap();
     let (_, backend) = open_secret_store_with(CountingStore::new(true), dir.path());
     assert_eq!(backend, SecretBackend::Os);
-    let before = std::fs::read(launcher_toml(&dir)).unwrap();
 
     let failing = CountingStore::new(false);
     let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
     assert_eq!(backend, SecretBackend::File);
     assert!(failing.calls() > 0);
-    assert_eq!(std::fs::read(launcher_toml(&dir)).unwrap(), before);
+    assert_eq!(stored_pref(&dir).as_deref(), Some("file"));
+
+    let working = CountingStore::new(true);
+    let (_, backend) = open_secret_store_with(working.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert_eq!(working.calls(), 0);
 }
 
 #[test]
-fn os_in_the_file_tries_the_os_store_again_and_leaves_the_file_alone() {
+fn os_in_the_file_with_a_failing_probe_switches_to_the_file_and_keeps_other_keys() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(launcher_toml(&dir), "secret_store = \"os\"\nother = 7\n").unwrap();
+
+    let failing = CountingStore::new(false);
+    let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert!(failing.calls() > 0);
+    assert_eq!(stored_pref(&dir).as_deref(), Some("file"));
+    assert_eq!(stored_other(&dir), Some(7));
+
+    let working = CountingStore::new(true);
+    let (_, backend) = open_secret_store_with(working.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert_eq!(working.calls(), 0);
+}
+
+#[test]
+fn os_in_the_file_with_a_working_probe_leaves_the_file_byte_identical() {
     let dir = TempDir::new().unwrap();
     let text = "secret_store = \"os\"\n# kept\n";
     std::fs::write(launcher_toml(&dir), text).unwrap();
 
-    let failing = CountingStore::new(false);
-    let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
-    assert_eq!(backend, SecretBackend::File);
-    assert!(failing.calls() > 0);
-    assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
-
     let working = CountingStore::new(true);
-    let (_, backend) = open_secret_store_with(working, dir.path());
+    let (_, backend) = open_secret_store_with(working.clone(), dir.path());
     assert_eq!(backend, SecretBackend::Os);
+    assert!(working.calls() > 0);
     assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
 }
 
@@ -600,25 +637,103 @@ fn another_key_in_the_file_survives_the_write() {
 }
 
 #[test]
-fn an_unusable_file_is_never_rewritten() {
-    for text in [
-        "this is = = not toml",
-        "secret_store = \"keychain\"\n",
-        "secret_store = 5\n",
-    ] {
+fn a_file_that_cannot_be_read_as_toml_is_never_rewritten() {
+    let cases: [&[u8]; 2] = [b"this is = = not toml", &[0xff, 0xfe, 0xfd, b'\n']];
+    for bytes in cases {
         let dir = TempDir::new().unwrap();
-        std::fs::write(launcher_toml(&dir), text).unwrap();
+        std::fs::write(launcher_toml(&dir), bytes).unwrap();
+
+        // A failing probe uses the file, and the next start probes again.
+        for _ in 0..2 {
+            let failing = CountingStore::new(false);
+            let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
+            assert_eq!(backend, SecretBackend::File, "{bytes:?}");
+            assert!(failing.calls() > 0, "{bytes:?}");
+            assert_eq!(std::fs::read(launcher_toml(&dir)).unwrap(), bytes);
+        }
+
+        // Acts as "os": a working store is used.
+        let working = CountingStore::new(true);
+        let (_, backend) = open_secret_store_with(working.clone(), dir.path());
+        assert_eq!(backend, SecretBackend::Os, "{bytes:?}");
+        assert!(working.calls() > 0, "{bytes:?}");
+        assert_eq!(std::fs::read(launcher_toml(&dir)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn an_invalid_value_is_kept_while_the_probe_works_and_replaced_when_it_fails() {
+    for value in ["\"keychain\"", "5"] {
+        let dir = TempDir::new().unwrap();
+        let text = format!("secret_store = {value}\nother = 7\n");
+        std::fs::write(launcher_toml(&dir), &text).unwrap();
+
+        let working = CountingStore::new(true);
+        let (_, backend) = open_secret_store_with(working.clone(), dir.path());
+        assert_eq!(backend, SecretBackend::Os, "{value}");
+        assert!(working.calls() > 0, "{value}");
+        assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
 
         let failing = CountingStore::new(false);
         let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
-        assert_eq!(backend, SecretBackend::File, "{text}");
-        assert!(failing.calls() > 0, "{text}");
-        assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
+        assert_eq!(backend, SecretBackend::File, "{value}");
+        assert!(failing.calls() > 0, "{value}");
+        assert_eq!(stored_pref(&dir).as_deref(), Some("file"), "{value}");
+        assert_eq!(stored_other(&dir), Some(7), "{value}");
 
-        // Acts as "os": a working store is used.
-        let (_, backend) = open_secret_store_with(CountingStore::new(true), dir.path());
-        assert_eq!(backend, SecretBackend::Os, "{text}");
+        let again = CountingStore::new(true);
+        let (_, backend) = open_secret_store_with(again.clone(), dir.path());
+        assert_eq!(backend, SecretBackend::File, "{value}");
+        assert_eq!(again.calls(), 0, "{value}");
     }
+}
+
+/// An OS store double that passes the probe, then refuses every `set` once
+/// `refuse` is raised.
+struct RefusingStore {
+    refuse: AtomicBool,
+    inner: MemoryStore,
+}
+
+impl SecretStore for RefusingStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        self.inner.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<(), SecretError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(SecretError::Unavailable("refused".to_owned()));
+        }
+        self.inner.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+}
+
+#[test]
+fn a_set_refused_after_a_good_probe_lands_in_the_file_and_leaves_launcher_toml_alone() {
+    let dir = TempDir::new().unwrap();
+    let os = Arc::new(RefusingStore {
+        refuse: AtomicBool::new(false),
+        inner: MemoryStore::new(),
+    });
+    let (store, backend) = open_secret_store_with(os.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::Os);
+    let before = std::fs::read(launcher_toml(&dir)).unwrap();
+    os.refuse.store(true, Ordering::SeqCst);
+
+    let key = format!("refresh:{}", Uuid::new_v4());
+    store.set(&key, &Secret::new("token")).unwrap();
+    let file = FileStore::new(dir.path().join("secrets.json"));
+    assert_eq!(file.get(&key).unwrap().unwrap().expose(), "token");
+    assert_eq!(std::fs::read(launcher_toml(&dir)).unwrap(), before);
+
+    let working = CountingStore::new(true);
+    let (_, backend) = open_secret_store_with(working.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::Os);
+    assert!(working.calls() > 0);
 }
 
 /// An OS store double that refuses values over `limit` bytes, like Windows.

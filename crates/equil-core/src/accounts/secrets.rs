@@ -254,8 +254,9 @@ fn probe(store: &dyn SecretStore) -> Result<()> {
 }
 
 /// The OS secret store when it works, else `<dir>/secrets.json` and a warning.
-/// The first probe is remembered in `<dir>/launcher.toml`. A working OS store
-/// keeps `<dir>/secrets.json` behind it for the values it refuses.
+/// The first working probe and any failed probe are remembered in
+/// `<dir>/launcher.toml`. A working OS store keeps `<dir>/secrets.json` behind
+/// it for the values it refuses.
 pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore>, SecretBackend) {
     let keyring = KeyringStore::new(&format!("equilauncher {project_name}"));
     open_secret_store_with(Arc::new(keyring), dir)
@@ -267,14 +268,19 @@ pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore
 ///   works, `"file"` (and use the file) when it fails. Other keys are kept and
 ///   a failed write only warns;
 /// - `"file"`: `os` is never called;
-/// - `"os"`: probe `os`; on failure use the file for this run only;
-/// - an unusable file: a warning, then as `"os"`; the file is never rewritten.
+/// - `"os"`: probe `os` at every start; when it works the file stays
+///   byte-identical, when it fails `"file"` replaces the value and the file is
+///   used from then on;
+/// - an invalid value (`"keychain"`, `5`): a warning, then probe as for
+///   `"os"`; a working probe leaves the file alone, a failed one writes
+///   `"file"` over the value;
+/// - a file that cannot be read or is not TOML: a warning, then probe as for
+///   `"os"`; the file is never rewritten, so the probe repeats at every start.
 ///
 /// After a good probe the result is [`SecretBackend::Os`], and a value the OS
 /// store refuses (over the Windows limit, or any `set` error) lands in
 /// `<dir>/secrets.json` instead of failing. That never writes `launcher.toml`:
-/// after the first probe, one failing run cannot switch the machine to the
-/// file.
+/// only a failed probe switches the machine to the file.
 pub fn open_secret_store_with(
     os: Arc<dyn SecretStore>,
     dir: &Path,
@@ -289,10 +295,9 @@ pub fn open_secret_store_with(
     if pref == SecretStorePref::File {
         return file();
     }
-    let first = pref == SecretStorePref::Unset;
     match probe(os.as_ref()) {
         Ok(()) => {
-            if first {
+            if pref == SecretStorePref::Unset {
                 local_config::remember(dir, SecretStorePref::Os);
             }
             (
@@ -308,9 +313,10 @@ pub fn open_secret_store_with(
                 "the OS secret store is unavailable ({error}); \
                  refresh tokens go to a private file in the data directory instead"
             );
-            if first {
-                local_config::remember(dir, SecretStorePref::File);
-            }
+            // Every pref that reached the probe: a failure switches the
+            // machine to the file for good. `remember` leaves a file it
+            // cannot read or parse alone.
+            local_config::remember(dir, SecretStorePref::File);
             file()
         }
     }

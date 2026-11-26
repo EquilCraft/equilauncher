@@ -1,7 +1,8 @@
 //! `<data>/launcher.toml`: what this machine has learned about itself.
 //! Today one key, `secret_store`: `"file"` skips the OS secret store, `"os"`
-//! tries it on every start. The first probe writes whichever it found, so
-//! only that very first probe can switch a machine to the file.
+//! tries it on every start. The first working probe writes `"os"`; any failed
+//! probe writes `"file"`, also over `"os"` or an invalid value, so the machine
+//! stays on the file until the player writes `"os"` by hand.
 
 use std::fs;
 use std::io;
@@ -19,7 +20,8 @@ pub(super) enum SecretStorePref {
     Unset,
     /// Never touch the OS store.
     File,
-    /// Always probe; never write the file again.
+    /// Probe at every start. A working probe leaves the file alone; a failed
+    /// one replaces the value with `"file"`.
     Os,
 }
 
@@ -28,7 +30,8 @@ pub(super) fn path(dir: &Path) -> PathBuf {
 }
 
 /// Reads the preference. A file that cannot be used is a warning naming it,
-/// and counts as `"os"`: the player's file is never rewritten over a typo.
+/// and counts as `"os"`. A file that cannot be read or parsed is never
+/// rewritten by [`remember`]; an invalid value may be, after a failed probe.
 pub(super) fn read_pref(dir: &Path) -> SecretStorePref {
     let path = path(dir);
     let text = match fs::read_to_string(&path) {
@@ -60,8 +63,8 @@ fn unusable(path: &Path, why: &dyn std::fmt::Display) -> SecretStorePref {
 }
 
 /// Records `secret_store = "file"` or `"os"`, keeping other keys. Only warns
-/// on failure. `Unset` has nothing to record and does nothing. Call it only
-/// after [`read_pref`] returned [`SecretStorePref::Unset`].
+/// on failure. `Unset` has nothing to record and does nothing. It replaces an
+/// existing `secret_store` value, and skips a file it cannot read or parse.
 pub(super) fn remember(dir: &Path, pref: SecretStorePref) {
     let value = match pref {
         SecretStorePref::Unset => return,
