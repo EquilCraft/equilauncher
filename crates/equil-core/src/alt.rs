@@ -29,6 +29,12 @@ const LOCK_SUFFIX: &str = ".lock";
 pub enum AltError {
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
+    #[error("cannot copy {from} to {to}: {source}")]
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+        source: io::Error,
+    },
     #[error(transparent)]
     Lock(#[from] LockError),
     #[error("cannot walk {path}: {source}")]
@@ -191,11 +197,21 @@ fn copy_tree(source: &Path, target: &Path, skip: &[PathBuf]) -> Result<(), AltEr
             let is_dir = fs::metadata(from).map(|m| m.is_dir()).unwrap_or(false);
             make_link(&link_target, &to, is_dir).map_err(io_at(&to))?;
         } else if kind.is_file() {
-            clone_or_copy_file(from, &to).map_err(io_at(from))?;
+            copy_file_to(from, &to)?;
         }
         // Sockets, pipes and devices are not part of a client.
     }
     Ok(())
+}
+
+/// Clones or copies one file. A failure may come from either side, so the
+/// error names both paths.
+fn copy_file_to(from: &Path, to: &Path) -> Result<(), AltError> {
+    clone_or_copy_file(from, to).map_err(|source| AltError::Copy {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        source,
+    })
 }
 
 #[cfg(unix)]
@@ -338,4 +354,23 @@ pub fn cleanup_leftovers(layout: &Layout) -> Result<usize, AltError> {
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    // Tests unwrap on purpose: a failure is the assertion.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_failed_file_copy_names_both_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        fs::write(&from, b"x").unwrap();
+        let to = dir.path().join("missing-dir").join("to");
+        let message = copy_file_to(&from, &to).unwrap_err().to_string();
+        assert!(message.contains(&to.display().to_string()), "{message}");
+        assert!(message.contains(&from.display().to_string()), "{message}");
+    }
 }

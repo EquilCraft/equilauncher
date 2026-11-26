@@ -150,9 +150,10 @@ launcher settings, `demo.json` is in the new place.
 Refresh tokens go to the OS secret store: the Windows Credential Manager, the
 macOS keychain, or the Secret Service on Linux and FreeBSD. When the OS store
 is not available (no Secret Service on the session bus, for example) they go to
-a file readable only by you. The Windows Credential Manager keeps at most 1280
-characters per secret. `secret_store = "file"` in the `launcher.toml` of the data directory remembers
-that, and `"os"` makes the launcher try the OS store again.
+a file readable only by you. `secret_store = "file"` in the `launcher.toml` of
+the data directory remembers that, and `"os"` makes the launcher try the OS
+store again. The Windows Credential Manager keeps at most 1280 characters per
+secret, so a longer token cannot be stored there.
 
 The demo trusts only the key it saw on the first connection. After `keygen`
 makes another key (or you publish into a new storage with a new key) the
@@ -228,6 +229,10 @@ Both programs log one line at info level, which is the default:
   stderr (and to `launcher.log` with `--debug`);
 - the prestarter: `startup: launcher started after <ms> ms`, to stderr (and to
   `prestarter.log` with `--debug`).
+
+On Windows the template launcher and prestarter are windows-subsystem binaries
+with no console, so the line shows only in `launcher.log` or `prestarter.log`,
+and only with `--debug`. The demo has no `launcher.log`.
 
 Start the launcher (or the prestarter of a project build) from a shell, warm
 (run it once first so the files are in the page cache) and read the line.

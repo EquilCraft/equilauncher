@@ -101,17 +101,10 @@ jobs:
             . -> target
             prestarter -> target
 
-      - name: Install GPUI system libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
-            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
-            libxkbcommon-x11-dev libzstd-dev
-
       - name: Filesystem matrix (Linux)
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update
           sudo apt-get install -y btrfs-progs xfsprogs dosfstools exfatprogs
           bash .github/scripts/filesystems-linux.sh
       - name: Filesystem matrix (macOS)
@@ -153,17 +146,11 @@ jobs:
             . -> target
             prestarter -> target
 
-      - name: Install GPUI system libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
-            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
-            libxkbcommon-x11-dev libzstd-dev
-
       - name: Install gnome-keyring and dbus
         if: matrix.keyring
-        run: sudo apt-get install -y gnome-keyring dbus dbus-user-session
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring dbus dbus-user-session
 
       - name: Secret store test (no Secret Service)
         if: runner.os == 'Linux' && !matrix.keyring

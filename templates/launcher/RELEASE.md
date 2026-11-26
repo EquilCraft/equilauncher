@@ -15,7 +15,7 @@ The `build` job runs once per target, on its own runner, and the `build-freebsd`
 | `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
 | `ubuntu-latest` (GitHub), `freebsd` (Gitea) | the host target of FreeBSD, `x86_64-unknown-freebsd` | `bsd`/`x86_64` |
 
-On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-latest` and builds inside a FreeBSD 14.3 virtual machine with `vmactions/freebsd-vm`. It installs the system libraries and rustup with `pkg`, builds both programs with `cargo build --release` for the host target, and uploads `release-bsd-x86_64`. It does not package anything: FreeBSD gets the plain binaries. On Gitea there is no such action, so the same job runs on your own runner with the label `freebsd`.
+On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-latest` and builds inside a FreeBSD 14.3 virtual machine with `vmactions/freebsd-vm`. It installs the system libraries with `pkg` and rustup with its installer, builds both programs with `cargo build --release` for the host target, and uploads `release-bsd-x86_64`. It does not package anything: FreeBSD gets the plain binaries. On Gitea there is no such action, so the same job runs on your own runner with the label `freebsd`.
 
 Each run of `build` does this:
 

@@ -15,7 +15,7 @@
 | `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
 | `ubuntu-latest` (GitHub), `freebsd` (Gitea) | хостовая цель FreeBSD, `x86_64-unknown-freebsd` | `bsd`/`x86_64` |
 
-На GitHub `build-freebsd` (отображается как `build (bsd-x86_64)`) работает на `ubuntu-latest` и собирает внутри виртуальной машины FreeBSD 14.3 через `vmactions/freebsd-vm`. Он ставит системные библиотеки и rustup через `pkg`, собирает обе программы командой `cargo build --release` для хостовой цели и загружает `release-bsd-x86_64`. Ничего не упаковывается: FreeBSD получает голые бинарники. В Gitea такого действия нет, поэтому то же задание выполняется на вашем раннере с меткой `freebsd`.
+На GitHub `build-freebsd` (отображается как `build (bsd-x86_64)`) работает на `ubuntu-latest` и собирает внутри виртуальной машины FreeBSD 14.3 через `vmactions/freebsd-vm`. Он ставит системные библиотеки через `pkg`, а rustup его установщиком, собирает обе программы командой `cargo build --release` для хостовой цели и загружает `release-bsd-x86_64`. Ничего не упаковывается: FreeBSD получает голые бинарники. В Gitea такого действия нет, поэтому то же задание выполняется на вашем раннере с меткой `freebsd`.
 
 Каждый запуск `build` делает следующее:
 

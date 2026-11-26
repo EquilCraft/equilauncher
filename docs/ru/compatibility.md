@@ -74,9 +74,12 @@ Java-среда записи это редакция `runtimes/java<N>` из е�
 
 Опубликуйте репозиторий, поднимите его и запустите harness на профиле записи. `--ready` это подстрока строки вывода игры, а `--ready-timeout-secs` считается от начала Play и включает синхронизацию. Harness останавливает игру на строке готовности и завершается с кодом 0, если получил её, 1 при ошибке, 2 если игра завершилась раньше и 3 по таймауту.
 
+Запускайте команды из checkout equilauncher, а в `--repo` указывайте свой клиентский репозиторий. Подписывайте через `--key-file`, файл секретного ключа, созданный `keygen` (`cargo run -p equil-publisher -- keygen ./secret.key`), и задайте `PUBLIC_KEY` равным публичному ключу, который напечатал `keygen`.
+
 ```sh
-equil-publisher publish --repo . --storage ./storage
-equil-publisher serve --memory --storage ./storage &
+cargo run -p equil-publisher -- publish --repo <client repo> --storage ./storage \
+    --key-file ./secret.key
+cargo run -p equil-publisher -- serve --memory --storage ./storage &
 for profile in forge-1.7.10 forge-1.12.2 vanilla-1.16.5 forge-1.20.1; do
     cargo run -p equil-core --example dev_harness -- \
         --backend http://127.0.0.1:8080/ --data "./data/$profile" \

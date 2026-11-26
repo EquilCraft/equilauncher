@@ -74,9 +74,12 @@ Build an entry from the version JSON of the installer of its loader (Forge and N
 
 Publish the repository, serve it, and run the harness on the profile of the entry. `--ready` is a substring of an output line of the game, and `--ready-timeout-secs` is counted from the start of Play and includes the sync. The harness stops the game on the ready line, and exits with 0 when it got it, 1 on an error, 2 when the game ended first and 3 on a timeout.
 
+Run the commands from the equilauncher checkout, with `--repo` pointing at your client repository. Sign with `--key-file`, the secret key file made by `keygen` (`cargo run -p equil-publisher -- keygen ./secret.key`), and set `PUBLIC_KEY` to the public key that `keygen` printed.
+
 ```sh
-equil-publisher publish --repo . --storage ./storage
-equil-publisher serve --memory --storage ./storage &
+cargo run -p equil-publisher -- publish --repo <client repo> --storage ./storage \
+    --key-file ./secret.key
+cargo run -p equil-publisher -- serve --memory --storage ./storage &
 for profile in forge-1.7.10 forge-1.12.2 vanilla-1.16.5 forge-1.20.1; do
     cargo run -p equil-core --example dev_harness -- \
         --backend http://127.0.0.1:8080/ --data "./data/$profile" \
