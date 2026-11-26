@@ -1,6 +1,8 @@
 //! The build-script side of `launcher.toml`: checks the file and the files it
 //! names, scales the backlight and writes the Rust expression that compiles
-//! them in. A project's whole `build.rs` is `build_script`.
+//! them in. A project's whole `build.rs` is `build_script`, or
+//! `prestarter_build_script` for its prestarter, which compiles in only what
+//! it draws.
 
 mod backlight;
 mod font;
@@ -59,16 +61,34 @@ pub struct EmbedReport {
     pub warnings: Vec<String>,
 }
 
-/// The whole `build.rs` of a project: embeds `toml` into `$OUT_DIR` and tells
-/// Cargo what to rerun on and what to warn about.
+/// What an embedding is for: the launcher compiles in every part of
+/// `launcher.toml`, the prestarter only what it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbedFor {
+    Launcher,
+    Prestarter,
+}
+
+/// The whole `build.rs` of a project's launcher: embeds `toml` into `$OUT_DIR`
+/// and tells Cargo what to rerun on and what to warn about.
 pub fn build_script(toml: &Path) -> Result<(), EmbedError> {
+    build_script_for(EmbedFor::Launcher, toml)
+}
+
+/// The whole `build.rs` of a project's prestarter: like `build_script`, but
+/// compiles in only the toml, the build number and `fonts.ui`.
+pub fn prestarter_build_script(toml: &Path) -> Result<(), EmbedError> {
+    build_script_for(EmbedFor::Prestarter, toml)
+}
+
+fn build_script_for(what: EmbedFor, toml: &Path) -> Result<(), EmbedError> {
     let out_dir = env::var_os("OUT_DIR").ok_or(EmbedError::MissingEnv("OUT_DIR"))?;
     let build = match env::var(BUILD_ENV) {
         Ok(value) => Some(value),
         Err(env::VarError::NotPresent) => None,
         Err(env::VarError::NotUnicode(_)) => return Err(EmbedError::NonUnicodeEnv(BUILD_ENV)),
     };
-    let report = embed(toml, Path::new(&out_dir), build.as_deref())?;
+    let report = embed_for(what, toml, Path::new(&out_dir), build.as_deref())?;
     for input in &report.inputs {
         println!("cargo:rerun-if-changed={}", input.display());
     }
@@ -82,6 +102,18 @@ pub fn build_script(toml: &Path) -> Result<(), EmbedError> {
 /// Checks `toml` and the files it names, then writes `GENERATED_FILE` and the
 /// scaled backlights into `out_dir`. `build` is the text of `EQUIL_BUILD`.
 pub fn embed(toml: &Path, out_dir: &Path, build: Option<&str>) -> Result<EmbedReport, EmbedError> {
+    embed_for(EmbedFor::Launcher, toml, out_dir, build)
+}
+
+/// `embed` for `what`. The prestarter never reads `branding.logo`,
+/// `branding.backlight`, `branding.tray_icon` or `fonts.mono`: they are not
+/// inputs, no backlight is written and their parts of the output are empty.
+pub fn embed_for(
+    what: EmbedFor,
+    toml: &Path,
+    out_dir: &Path,
+    build: Option<&str>,
+) -> Result<EmbedReport, EmbedError> {
     let toml = absolute(toml)?;
     let out_dir = absolute(out_dir)?;
     let text = read_text(&toml)?;
@@ -109,15 +141,21 @@ pub fn embed(toml: &Path, out_dir: &Path, build: Option<&str>) -> Result<EmbedRe
         warnings: &mut warnings,
     };
 
-    let logo = ctx.logo(config.branding.logo.as_deref())?;
-    let backlights = ctx.backlights(
-        config.branding.backlight.as_deref(),
-        logo.is_some(),
-        &out_dir,
-    )?;
-    let tray_icon = ctx.tray_icon(config.branding.tray_icon.as_deref())?;
+    let (logo, backlights, tray_icon, mono_font) = match what {
+        EmbedFor::Launcher => {
+            let logo = ctx.logo(config.branding.logo.as_deref())?;
+            let backlights = ctx.backlights(
+                config.branding.backlight.as_deref(),
+                logo.is_some(),
+                &out_dir,
+            )?;
+            let tray_icon = ctx.tray_icon(config.branding.tray_icon.as_deref())?;
+            let mono_font = ctx.font("fonts.mono", &config.fonts.mono)?;
+            (logo, backlights, tray_icon, mono_font)
+        }
+        EmbedFor::Prestarter => (None, Vec::new(), None, None),
+    };
     let ui_font = ctx.font("fonts.ui", &config.fonts.ui)?;
-    let mono_font = ctx.font("fonts.mono", &config.fonts.mono)?;
 
     let parts = Parts {
         toml,

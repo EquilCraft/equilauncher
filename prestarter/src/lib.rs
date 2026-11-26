@@ -24,7 +24,8 @@ pub use equil_format::project as project_format;
 
 /// What the project's build script compiled in: an
 /// [`Embedded`](equil_format::project::Embedded) for [`run`]. The crate's
-/// `build.rs` must call `equil_format::project::embed::build_script`.
+/// `build.rs` must call
+/// `equil_format::project::embed::prestarter_build_script`.
 #[macro_export]
 macro_rules! project {
     () => {{

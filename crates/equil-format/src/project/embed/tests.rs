@@ -183,6 +183,110 @@ fn inputs_list_every_file() {
 }
 
 #[test]
+fn the_prestarter_embeds_only_the_toml_the_build_and_the_ui_font() {
+    let project = Project::full();
+    let report = embed_for(
+        EmbedFor::Prestarter,
+        &project.path("launcher.toml"),
+        project.out.path(),
+        Some("5"),
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let expected: BTreeSet<PathBuf> = [
+        "launcher.toml",
+        "fonts/Inter-Regular.ttf",
+        "fonts/Inter-Medium.ttf",
+    ]
+    .iter()
+    .map(|p| project.path(p))
+    .collect();
+    assert_eq!(
+        report.inputs.iter().cloned().collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(report.inputs.len(), expected.len());
+
+    let backlights: Vec<_> = fs::read_dir(project.out.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("backlight"))
+        .collect();
+    assert!(backlights.is_empty(), "{backlights:?}");
+
+    let text = project.generated();
+    assert!(text.contains("build: 5i64"));
+    assert!(text.contains("logo: None"));
+    assert!(text.contains("backlights: &[\n    ]"));
+    assert!(text.contains("tray_icon_png: None"));
+    assert!(text.contains("mono_font: None"));
+    assert!(!text.contains("JetBrains"));
+    assert!(text.contains("family: \"Inter\""));
+    assert!(text.contains("Inter-Medium.ttf"));
+}
+
+#[test]
+fn embed_is_embed_for_the_launcher() {
+    let project = Project::full();
+    let report = project.embed(Some("3")).unwrap();
+    let text = project.generated();
+    let again = embed_for(
+        EmbedFor::Launcher,
+        &project.path("launcher.toml"),
+        project.out.path(),
+        Some("3"),
+    )
+    .unwrap();
+    assert_eq!(report, again);
+    assert_eq!(text, project.generated());
+}
+
+#[test]
+fn a_missing_logo_fails_the_launcher_and_not_the_prestarter() {
+    let project =
+        Project::with_toml("backend_url = \"https://e.com\"\n[branding]\nlogo = \"nope.svg\"\n");
+    let toml = project.path("launcher.toml");
+    let message = error(project.embed(None));
+    assert!(message.contains("nope.svg"), "{message}");
+    let report = embed_for(EmbedFor::Prestarter, &toml, project.out.path(), None).unwrap();
+    assert_eq!(report.inputs, vec![toml]);
+}
+
+#[test]
+fn an_invalid_value_fails_both() {
+    let project = Project::with_toml("backend_url = \"ftp://e.com\"\n");
+    let toml = project.path("launcher.toml");
+    for what in [EmbedFor::Launcher, EmbedFor::Prestarter] {
+        let message = error(embed_for(what, &toml, project.out.path(), None));
+        assert!(message.contains("`backend_url`"), "{message}");
+        let message = error(embed_for(what, &toml, project.out.path(), Some("x")));
+        assert!(message.contains("`backend_url`"), "{message}");
+    }
+    project.put("launcher.toml", b"backend_url = \"https://e.com\"\n");
+    for what in [EmbedFor::Launcher, EmbedFor::Prestarter] {
+        let message = error(embed_for(what, &toml, project.out.path(), Some("x")));
+        assert!(message.contains(BUILD_ENV), "{message}");
+    }
+}
+
+#[test]
+fn the_prestarter_keeps_the_toml_warnings_and_leaves_the_rest_to_the_launcher() {
+    let project = Project::with_toml(
+        "backend_url = \"https://e.com\"\nbogus = 1\n[branding]\nbacklight = \"b.png\"\n",
+    );
+    let report = embed_for(
+        EmbedFor::Prestarter,
+        &project.path("launcher.toml"),
+        project.out.path(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(warnings_with(&report, "unknown key `bogus`"), 1);
+    assert_eq!(warnings_with(&report, "`public_keys` is empty"), 1);
+    assert_eq!(warnings_with(&report, "without `branding.logo`"), 0);
+}
+
+#[test]
 fn a_minimal_project_embeds_nothing_optional() {
     let project = Project::with_toml(&format!(
         "backend_url = \"https://example.com\"\npublic_keys = [\"{}\"]\n",
