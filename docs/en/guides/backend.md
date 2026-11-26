@@ -18,19 +18,19 @@ The backend serves no game files and verifies none. It only tells the launcher w
 
 ## The calls in order
 
-This is the order in which a launcher makes the calls. Every call of the launcher API carries `Equil-Spec-Version: 1`; the calls marked "access token" also carry `Authorization: Bearer <access_token>`.
+This is the order in which a launcher makes the calls, except `GET /account`, which this version of the launcher does not make. Every call of the launcher API carries `Equil-Spec-Version: 1`; the calls with "access token" in the Access column also carry `Authorization: Bearer <access_token>`.
 
-| Call | When | Spec |
-| --- | --- | --- |
-| `GET /meta` | First, on the compiled-in backend URL, before any login. The launcher reads it again before it downloads a manifest and before Play, to get the current `storage`. | [GET /meta](../spec/api.md#get-meta) |
-| `POST /auth/login` | At login, in a loop: the first call has no `flow`, every next one repeats the `flow` of the last step, until the backend answers `done`. | [The login flow](../spec/api.md#the-login-flow) |
-| `GET /account` | Reads the account of an access token. The `done` answer of the login already carries the account, but the call is part of the spec, so implement it. | [GET /account](../spec/api.md#get-account) |
-| `GET /profiles` | When the profile list is shown, and again right before each manifest fetch, so that a test server gets a fresh URL. | [GET /profiles](../spec/api.md#get-profiles) |
-| `POST /sessions` | When the player presses Play, after the files are verified. | [POST /sessions](../spec/api.md#post-sessions) |
-| `POST /sessions/{id}/extend` | Every `extend_interval` seconds while the game runs. | [Extend](../spec/api.md#post-sessionsidextend) |
-| `DELETE /sessions/{id}` | When the game exits. | [DELETE /sessions/{id}](../spec/api.md#delete-sessionsid) |
-| `POST /auth/refresh` | 30 seconds before the access token expires, and once after a `401`. | [Refreshing on a 401](../spec/api.md#refreshing-on-a-401) |
-| `POST /auth/logout` | When the player removes an account. The launcher ignores a failure of this call. | [POST /auth/logout](../spec/api.md#post-authlogout) |
+| Call | Access | When | Spec |
+| --- | --- | --- | --- |
+| `GET /meta` | none | First, on the compiled-in backend URL, before any login. The launcher reads it again before it downloads a manifest and before Play, to get the current `storage`. | [GET /meta](../spec/api.md#get-meta) |
+| `POST /auth/login` | none | At login, in a loop: the first call has no `flow`, every next one repeats the `flow` of the last step, until the backend answers `done`. | [The login flow](../spec/api.md#the-login-flow) |
+| `GET /account` | access token | Reads the account of an access token. The launcher of this version does not call it, because the `done` answer of the login already carries the account, but the call is part of the spec, so a backend must still serve it. | [GET /account](../spec/api.md#get-account) |
+| `GET /profiles` | access token | When the profile list is shown, and again right before each manifest fetch, so that a test server gets a fresh URL. | [GET /profiles](../spec/api.md#get-profiles) |
+| `POST /sessions` | access token | When the player presses Play, after the files are verified. | [POST /sessions](../spec/api.md#post-sessions) |
+| `POST /sessions/{id}/extend` | access token | Every `extend_interval` seconds while the game runs. | [Extend](../spec/api.md#post-sessionsidextend) |
+| `DELETE /sessions/{id}` | access token | When the game exits. | [DELETE /sessions/{id}](../spec/api.md#delete-sessionsid) |
+| `POST /auth/refresh` | none | 30 seconds before the access token expires, and once after a `401`. | [Refreshing on a 401](../spec/api.md#refreshing-on-a-401) |
+| `POST /auth/logout` | access token | When the player removes an account. The launcher ignores a failure of this call. | [POST /auth/logout](../spec/api.md#post-authlogout) |
 
 ## The handshake
 

@@ -123,7 +123,7 @@ A file that is not a PNG stops the build. A backlight needs a `logo`; without on
 
 ### Tray icon
 
-The tray icon is a PNG, and 64 px is enough. Unset, the launcher uses its own. The Linux AppImage of the template also uses it as the icon of the application.
+The tray icon is a PNG, and 64 px is enough. Unset, the launcher uses its own. The Linux AppImage of the template does not read this key: the workflow always packs the file `branding/tray.png` as the icon of the application. Keep your icon at that path, or change the workflow.
 
 ### Fonts
 
@@ -193,7 +193,7 @@ The player downloads the prestarter and starts it. On the first run the install 
 
 On every later run the prestarter starts the launcher at once and checks in the background: it reads the signed release and compares the hash of the installed launcher with it. When they are equal it exits. When a new release is out, it asks the running launcher to close, writes the new file, starts it, and exits. A launcher that is playing a game answers that it is busy, and the update then waits for the next start. A launcher that a player starts directly only starts the prestarter and exits, so the check is never skipped.
 
-The prestarter stays where the player put it. The launcher remembers its location, and after the launcher exits it updates the prestarter file there; if the location is not writable, it skips the update with a notice.
+The prestarter stays where the player put it. The launcher remembers its location, and after the prestarter exits, the running launcher replaces the prestarter file there; if the location is not writable, it skips the update with a notice.
 
 ### Linux: the plain binary and the AppImage
 
@@ -224,7 +224,7 @@ Only one launcher runs for a data directory. A second start does not open a seco
 
 The repository of the launcher is the submodule `equilauncher/`. Pin it to a release, not to a branch, and update it in this order:
 
-1. Move the submodule to the new release and record it in your repository. A release is the tag `vX.Y.Z`: `git -C equilauncher checkout v1.0.0`, then `git add equilauncher`.
+1. Move the submodule to the new release and record it in your repository. A release is the tag `vX.Y.Z`: `git -C equilauncher fetch --tags`, then `git -C equilauncher checkout v1.0.0`, then `git add equilauncher`.
 2. Copy the `[patch.crates-io]` entries from the `Cargo.toml` of the root of that release into the `Cargo.toml` of your project. GPUI needs Zed's forks of those crates, and Cargo ignores a patch that comes from a dependency.
 3. Copy `rust-toolchain.toml` from the root of that release, so that your repository builds with the same Rust.
 4. Check `launcher.toml` against this guide: a new version may know new keys, and the build warns about the keys it does not know.

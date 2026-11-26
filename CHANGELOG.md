@@ -6,10 +6,17 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 ### Changed
 
-- On Windows the refresh token is stored in the Credential Manager as a 2-byte marker plus UTF-8 instead of UTF-16, so up to 2558 bytes of UTF-8 fit, twice as many characters as before; values written by 1.0.0 still read and are rewritten at the next refresh.
+- On Windows the refresh token is stored in the Credential Manager as a 2-byte marker plus UTF-8 instead of UTF-16, so up to 2558 bytes of UTF-8 fit, twice as many ASCII characters as before; values written by 1.0.0 still read and are rewritten at the next refresh.
+- The first probe of the OS secret store is recorded either way: a working store with no `secret_store` key now writes `secret_store = "os"` to `launcher.toml` (a failed probe writes `"file"` as before), so a later failure of the OS store sends only that run to the file and the OS store is tried again at the next start.
+- The build of the prestarter embeds only what it draws. `equil_format::project::embed::prestarter_build_script` (with `embed_for` and `EmbedFor`) reads `launcher.toml`, the build number and `fonts.ui`, and never the logo, the backlight, the tray icon or `fonts.mono`; `embed` and `build_script` keep their signatures and mean the launcher. A project changes the line of its `prestarter/build.rs` to call `prestarter_build_script`.
+- Both `Cargo.lock` files are committed and the release workflow builds every target with `--locked`, so the release binaries are reproducible from the tagged tree.
 
 ### Fixed
 
+- The errors of an unreadable stored secret name their store: the file and the cause, the Credential Manager, or the failed probe of the OS store. When the OS store refuses a value and the file fails too, the refusal is logged with the key, the file path and both errors, never the value.
+- On Unix a data path too long for `launcher.sock` no longer puts the fallback socket directly in the runtime directory, where another local user could take its name. The socket now lives in `equilauncher-<tag>/` there, a directory that only the owner can open, and the launcher and the prestarter refuse a directory that is a link, belongs to another user or is open to the group or others.
+- Ctrl+A on a plugin route that no plugin draws selects in the main screen that the route shows, instead of doing nothing.
+- A manual run of the release workflow on a tag no longer creates a draft release; only the push of a tag does.
 - A refresh token that the OS secret store refuses, such as one over the Windows limit of 2560 bytes, no longer fails the login or the refresh: it is kept in `secrets.json` in the data directory and read first.
 
 ## [1.0.0] - 2026-11-26

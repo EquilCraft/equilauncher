@@ -1,5 +1,8 @@
-//! Checks the spec in `docs/en/` and `docs/ru/`: the two languages mirror each
-//! other, tagged examples parse with the real types, relative links resolve.
+//! Checks the documents of `docs/en/` and `docs/ru/` (the spec, the guides and
+//! the indexes): the two languages mirror each other, tagged examples parse
+//! with the real types, relative links resolve. Also checks the links of the
+//! template READMEs, which point into the `equilauncher/` submodule of a
+//! project repository.
 
 // Tests unwrap on purpose: a failure is the assertion.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -132,8 +135,12 @@ fn links(line: &str, number: usize) -> Vec<Link> {
 // ---------------------------------------------------------------------------
 // The documents on disk
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 fn docs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs")
+    repo_root().join("docs")
 }
 
 /// Every `*.md` under `dir` as (path relative to `dir` with `/`, text),
@@ -354,8 +361,12 @@ fn anchors(doc: &Doc) -> Vec<String> {
 }
 
 /// Problems of the relative links of one document that lives at `file`.
-fn link_problems(file: &Path, text: &str) -> Vec<String> {
-    let dir = file.parent().unwrap_or(Path::new(""));
+///
+/// A link is resolved from the directory of `file`. With `submodule_root` set,
+/// a link that starts with `equilauncher/` is resolved from that directory
+/// instead: in a project repository the submodule `equilauncher/` holds this
+/// repository, so its place here is the root.
+fn link_problems(file: &Path, submodule_root: Option<&Path>, text: &str) -> Vec<String> {
     let doc = parse(text);
     let mut out = Vec::new();
     for link in &doc.links {
@@ -380,7 +391,11 @@ fn link_problems(file: &Path, text: &str) -> Vec<String> {
             }
             continue;
         }
-        let mut resolved = dir.to_path_buf();
+        let (base, path) = match (submodule_root, path.strip_prefix("equilauncher/")) {
+            (Some(root), Some(inside)) => (root, inside),
+            _ => (file.parent().unwrap_or(Path::new("")), path),
+        };
+        let mut resolved = base.to_path_buf();
         for component in path.split('/') {
             match component {
                 "" | "." => {}
@@ -427,6 +442,20 @@ fn ru_mirrors_en() {
     report(&mirror_problems(&en, &ru));
 }
 
+#[test]
+fn template_readme_links_resolve() {
+    let root = repo_root();
+    let mut problems = Vec::new();
+    for template in ["client", "launcher"] {
+        for name in ["README.md", "README.ru.md"] {
+            let file = root.join("templates").join(template).join(name);
+            let text = fs::read_to_string(&file).unwrap();
+            problems.extend(link_problems(&file, Some(&root), &text));
+        }
+    }
+    report(&problems);
+}
+
 #[tokio::test]
 async fn examples_parse() {
     let mut problems = Vec::new();
@@ -442,7 +471,7 @@ fn relative_links_resolve() {
     for lang in ["en", "ru"] {
         let dir = docs_dir().join(lang);
         for (name, text) in read_docs(&dir) {
-            problems.extend(link_problems(&dir.join(name), &text));
+            problems.extend(link_problems(&dir.join(name), None, &text));
         }
     }
     report(&problems);
@@ -728,7 +757,7 @@ mono = "fonts/Mono-Regular.ttf"
         let text = "# Here\n[ok](real.md#real-heading-1) [self](#here) [yaml](../top.yaml#/paths) \
                     [dot](./real.md) [web](https://x.org/y#z) [mail](mailto:a@b.c) \
                     [x](real.md#x) [nope](#nope) [bad](missing.md) [bad2](../nope/x.md#a)\n";
-        let problems = link_problems(&file, text);
+        let problems = link_problems(&file, None, text);
         assert_eq!(problems.len(), 4, "{problems:?}");
         assert!(
             problems[0].contains("broken anchor `real.md#x`"),
@@ -746,5 +775,36 @@ mono = "fonts/Mono-Regular.ttf"
             problems[3].contains("broken link `../nope/x.md#a`"),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn a_submodule_link_resolves_from_the_submodule_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("docs/en")).unwrap();
+        fs::create_dir_all(root.join("templates/x")).unwrap();
+        fs::write(root.join("docs/en/g.md"), "# Guide\n").unwrap();
+        fs::write(root.join("templates/x/RELEASE.md"), "# Release\n").unwrap();
+        let file = root.join("templates/x/README.md");
+        let text = "[ok](equilauncher/docs/en/g.md#guide) [near](RELEASE.md#release) \
+                    [anchor](equilauncher/docs/en/g.md#nope) [gone](equilauncher/docs/en/h.md) \
+                    [far](docs/en/g.md)\n";
+        let problems = link_problems(&file, Some(root), text);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(
+            problems[0].contains("broken anchor `equilauncher/docs/en/g.md#nope`"),
+            "{problems:?}"
+        );
+        assert!(
+            problems[1].contains("broken link `equilauncher/docs/en/h.md`"),
+            "{problems:?}"
+        );
+        assert!(
+            problems[2].contains("broken link `docs/en/g.md`"),
+            "{problems:?}"
+        );
+        // Without the root the submodule path is looked up next to the README.
+        let without = link_problems(&file, None, "[a](equilauncher/docs/en/g.md)\n");
+        assert_eq!(without.len(), 1, "{without:?}");
     }
 }

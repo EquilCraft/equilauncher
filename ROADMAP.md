@@ -445,8 +445,8 @@ behaviour.
 - **M11** (settled in the M11 design): SemVer, one version for the library, the
   publisher and the prestarter; the release is a draft GitHub release made
   from a `v*` tag, and a manual run of the workflow is a dry run; the CHANGELOG
-  is English only; `Cargo.lock` stays git-ignored, committing it is left to
-  `equilauncher-4bv`.
+  is English only; `Cargo.lock` and `prestarter/Cargo.lock` are committed, and
+  the release builds use `--locked`.
 
 ## Known risks
 
@@ -470,8 +470,8 @@ behaviour.
   launcher stores a refresh token there as a 2-byte marker plus UTF-8, so up
   to 2558 bytes of UTF-8 fit; a longer token (or any value the OS store
   refuses) is kept in `secrets.json` in the data directory. Known limit: a
-  backend that wants its tokens in the Windows OS store keeps them under 2558
-  bytes.
+  backend that wants its tokens in the Windows OS store keeps them at most
+  2558 bytes long.
 - Windows junctions for `linked` files are not implemented; they wait for a
   dependency decision by the author.
 

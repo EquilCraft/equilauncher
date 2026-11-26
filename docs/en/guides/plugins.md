@@ -1,6 +1,6 @@
 # Writing a plugin
 
-This guide is for a developer of a project launcher. It shows how to write a plugin, add it to the launcher, and test it. The launcher itself is built and released as described in [launcher.md](launcher.md#builds-and-releases); the plugin API is also described in the docs of the code: run `cargo doc -p equilauncher --open` in the launcher's repository.
+This guide is for a developer of a project launcher. It shows how to write a plugin, add it to the launcher, and test it. The launcher itself is built and released as described in [launcher.md](launcher.md#builds-and-releases); the plugin API is also described in the docs of the code: run `cargo doc -p equilauncher --open` in your launcher repository.
 
 Russian version: [Написание плагина](../../ru/guides/plugins.md).
 
@@ -24,7 +24,7 @@ Using these paths and not a dependency of your own keeps the versions of all cra
 
 ## Adding a plugin
 
-A plugin is a crate under `plugins/` of the launcher's repository. The workspace takes every directory of `plugins/` as a member. A new plugin needs three steps.
+A plugin is a crate under `plugins/` of your launcher repository, your copy of `templates/launcher`. The workspace takes every directory of `plugins/` as a member. A new plugin needs three steps.
 
 1. Create `plugins/shop/Cargo.toml`. Copy the one of `plugins/example` and change the name:
 
@@ -50,6 +50,9 @@ shop-plugin = { path = "plugins/shop" }
 3. Write the code in `plugins/shop/src/lib.rs` and add one `.plugin(..)` call to `src/main.rs`:
 
 ```rust
+// A release build on Windows is a GUI program: no console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 
 use equilauncher::Launcher;
