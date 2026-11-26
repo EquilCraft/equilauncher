@@ -13,6 +13,8 @@ pub mod model;
 pub mod ui;
 
 #[cfg(test)]
+mod download_marks;
+#[cfg(test)]
 mod test_support;
 
 pub use app::run;
