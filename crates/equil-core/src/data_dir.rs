@@ -3,18 +3,22 @@
 //!
 //! The default location always holds `instance.lock`, the single-instance
 //! `launcher.lock` and, on Unix when its path fits `sun_path`, `launcher.sock`
-//! (a longer path moves the socket to the runtime dir), and, once the data is
-//! moved elsewhere, `relocated.txt` with the new root.
+//! (a longer path moves the socket to the runtime dir), the install directory
+//! `launcher/` (the launcher binary and the prestarter's files: it never
+//! moves) and, once the data is moved elsewhere, `relocated.txt` with the new
+//! root.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use equil_format::channel::{LOCK_FILE, SOCKET_FILE};
+use equil_format::install::INSTALL_DIR;
+pub use equil_format::install::default_root_for;
 use equil_format::paths::ProfileId;
 use equil_format::platform::Os;
 
 use crate::atomic::write_atomic;
-use crate::single_instance;
 
 const INSTANCE_LOCK: &str = "instance.lock";
 const POINTER_FILE: &str = "relocated.txt";
@@ -68,14 +72,6 @@ pub fn default_root(project_name: &str) -> Result<PathBuf, DataDirError> {
         &roaming,
         project_name,
     ))
-}
-
-/// Windows: `<roaming>/<name>`, elsewhere `<home>/.<name>`.
-pub fn default_root_for(os: Os, home: &Path, roaming: &Path, name: &str) -> PathBuf {
-    match os {
-        Os::Windows => roaming.join(name),
-        Os::Linux | Os::Macos | Os::Bsd => home.join(format!(".{name}")),
-    }
 }
 
 /// Paths inside a data directory.
@@ -214,8 +210,9 @@ pub fn move_data(
 fn is_reserved(name: &std::ffi::OsStr) -> bool {
     name == INSTANCE_LOCK
         || name == POINTER_FILE
-        || name == single_instance::LOCK_FILE
-        || name == single_instance::SOCKET_FILE
+        || name == LOCK_FILE
+        || name == SOCKET_FILE
+        || name == INSTALL_DIR
 }
 
 fn check_target(from: &Path, to: &Path, to_is_default: bool) -> Result<(), DataDirError> {

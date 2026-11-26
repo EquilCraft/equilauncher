@@ -4,6 +4,7 @@
 use equil_format::assets::{AssetList, AssetObject, MojangIndex};
 use equil_format::contacts::Contacts;
 use equil_format::hash::{Blake3Hash, hash_bytes};
+use equil_format::install::{InstallRecord, PrestarterLocation};
 use equil_format::manifest::{
     AssetsRef, Category, FileEntry, FileRoot, JavaRef, Launch, Linked, Manifest, ModGroup,
     ObjectRef, PlatformJava, PlatformLaunch, runtime_dir,
@@ -11,7 +12,7 @@ use equil_format::manifest::{
 use equil_format::paths::{ProfileId, RelPath};
 use equil_format::platform::{Arch, Os, Platform, PlatformFilter};
 use equil_format::profile::ProfileFile;
-use equil_format::release::{Artifact, ArtifactKind, ReleaseManifest};
+use equil_format::release::{Artifact, ArtifactKind, ReleaseError, ReleaseManifest};
 use equil_format::sign::{PublicKey, SecretKey, SignError};
 use equil_format::signed_ref::{SignedRef, VerifyError, verify_object};
 use equil_format::storage::{
@@ -778,6 +779,160 @@ fn release_rejects_unknown_artifact_kind() {
 fn release_rejects_a_string_build() {
     let json = r#"{"format":1,"build":"42","sequence":1}"#;
     assert!(ReleaseManifest::from_json(json.as_bytes()).is_err());
+}
+
+#[test]
+fn artifact_kind_names_round_trip() {
+    for kind in [
+        ArtifactKind::Launcher,
+        ArtifactKind::LauncherAppimage,
+        ArtifactKind::Prestarter,
+        ArtifactKind::PrestarterAppimage,
+    ] {
+        assert_eq!(kind.as_str().parse::<ArtifactKind>().unwrap(), kind);
+        assert_eq!(kind.to_string(), kind.as_str());
+        assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{kind}\""));
+    }
+    assert!("Launcher".parse::<ArtifactKind>().is_err());
+    assert!("".parse::<ArtifactKind>().is_err());
+}
+
+#[test]
+fn release_artifact_lookup() {
+    let release = sample_release();
+    let found = release
+        .artifact(ArtifactKind::LauncherAppimage, LINUX_X64)
+        .unwrap();
+    assert_eq!(found.file_name, "launcher.AppImage");
+    // Right kind, wrong platform; right platform, wrong kind.
+    assert!(release.artifact(ArtifactKind::Launcher, MAC_ARM).is_none());
+    assert!(
+        release
+            .artifact(ArtifactKind::Prestarter, LINUX_X64)
+            .is_none()
+    );
+    // The architecture counts too.
+    let win_x64 = Platform::new(Os::Windows, Arch::X86_64);
+    let win_arm = Platform::new(Os::Windows, Arch::Arm64);
+    assert!(
+        release
+            .artifact(ArtifactKind::Prestarter, win_x64)
+            .is_none()
+    );
+    assert_eq!(
+        release
+            .artifact(ArtifactKind::Prestarter, win_arm)
+            .unwrap()
+            .file_name,
+        "prestarter.exe"
+    );
+}
+
+#[test]
+fn release_open_verifies_then_parses() {
+    let sk = key();
+    let release = sample_release();
+    let bytes = release.to_json();
+    let signed = SignedRef::create(&bytes, &sk);
+    let opened = ReleaseManifest::open(&signed, &bytes, &[sk.public_key()]).unwrap();
+    assert_eq!(opened, release);
+}
+
+#[test]
+fn release_open_rejects_tampered_bytes_and_untrusted_keys() {
+    let sk = key();
+    let bytes = sample_release().to_json();
+    let signed = SignedRef::create(&bytes, &sk);
+
+    let mut tampered = bytes.clone();
+    tampered[10] ^= 1;
+    assert!(matches!(
+        ReleaseManifest::open(&signed, &tampered, &[sk.public_key()]),
+        Err(ReleaseError::Verify(VerifyError::HashMismatch))
+    ));
+    let mut longer = bytes.clone();
+    longer.push(b' ');
+    assert!(matches!(
+        ReleaseManifest::open(&signed, &longer, &[sk.public_key()]),
+        Err(ReleaseError::Verify(VerifyError::SizeMismatch { .. }))
+    ));
+
+    let other = SecretKey::generate().unwrap().public_key();
+    assert!(matches!(
+        ReleaseManifest::open(&signed, &bytes, &[other]),
+        Err(ReleaseError::Verify(VerifyError::Signature(
+            SignError::UntrustedKey
+        )))
+    ));
+    assert!(matches!(
+        ReleaseManifest::open(&signed, &bytes, &[]),
+        Err(ReleaseError::Verify(_))
+    ));
+}
+
+#[test]
+fn release_open_signed_garbage_is_a_format_error() {
+    let sk = key();
+    let bytes = b"not json".to_vec();
+    let signed = SignedRef::create(&bytes, &sk);
+    assert!(matches!(
+        ReleaseManifest::open(&signed, &bytes, &[sk.public_key()]),
+        Err(ReleaseError::Format(_))
+    ));
+}
+
+// ----------------------------------------------------------------- install
+
+fn sample_record() -> InstallRecord {
+    InstallRecord {
+        format: FORMAT_VERSION,
+        launcher_kind: ArtifactKind::LauncherAppimage,
+        launcher_file: Some("launcher.AppImage".into()),
+        prestarter: Some(PrestarterLocation {
+            path: "/home/p/Downloads/prestarter.AppImage".into(),
+            kind: ArtifactKind::PrestarterAppimage,
+        }),
+    }
+}
+
+#[test]
+fn install_record_round_trip_and_golden() {
+    let record = sample_record();
+    let bytes = record.to_json();
+    assert_eq!(InstallRecord::from_json(&bytes).unwrap(), record);
+    insta::assert_snapshot!("install_record", json_text(bytes));
+}
+
+#[test]
+fn install_record_new_is_a_plain_launcher_with_nothing_else() {
+    let record = InstallRecord::new();
+    assert_eq!(record.format, FORMAT_VERSION);
+    assert_eq!(record.launcher_kind, ArtifactKind::Launcher);
+    assert_eq!(record.launcher_file, None);
+    assert_eq!(record.prestarter, None);
+    let bytes = record.to_json();
+    assert_eq!(
+        json_text(bytes.clone()),
+        r#"{"format":1,"launcher_kind":"launcher"}"#
+    );
+    assert_eq!(InstallRecord::from_json(&bytes).unwrap(), record);
+}
+
+#[test]
+fn install_record_rejects_format_2() {
+    let bytes = with_format_2(&sample_record().to_json());
+    assert!(matches!(
+        InstallRecord::from_json(&bytes),
+        Err(FormatError::UnsupportedFormat(2))
+    ));
+}
+
+#[test]
+fn install_record_rejects_unknown_kinds() {
+    let json = r#"{"format":1,"launcher_kind":"installer"}"#;
+    assert!(InstallRecord::from_json(json.as_bytes()).is_err());
+    let json = r#"{"format":1,"launcher_kind":"launcher","prestarter":{"path":"/p","kind":"x"}}"#;
+    assert!(InstallRecord::from_json(json.as_bytes()).is_err());
 }
 
 // -------------------------------------------------------------- signed ref

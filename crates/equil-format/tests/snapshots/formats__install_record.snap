@@ -1,0 +1,5 @@
+---
+source: crates/equil-format/tests/formats.rs
+expression: json_text(bytes)
+---
+{"format":1,"launcher_kind":"launcher_appimage","launcher_file":"launcher.AppImage","prestarter":{"path":"/home/p/Downloads/prestarter.AppImage","kind":"prestarter_appimage"}}

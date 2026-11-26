@@ -46,7 +46,7 @@ reqwest 0.13.5 P
 serde 1.0.229
 serde_json 1.0.154
 sysinfo 0.40.4
-thiserror 2.0.21
+thiserror 2.0.21 P
 time 0.3.55
 tokio 1.54.1 P
 toml 1.2.1
@@ -60,7 +60,7 @@ url 2.5.8
 uuid 1.29.3
 walkdir 2.5.0
 insta 1.49.0 (dev)
-tempfile 3.27.0 (dev)
+tempfile 3.27.0 (dev) P
 ```
 
 CI tools (GitHub Actions):

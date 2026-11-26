@@ -1,8 +1,17 @@
 //! Operating systems, architectures and per-file platform filters.
 
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+#[error("unknown OS {0:?}")]
+pub struct ParseOsError(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("unknown architecture {0:?}")]
+pub struct ParseArchError(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +40,18 @@ impl fmt::Display for Os {
     }
 }
 
+impl FromStr for Os {
+    type Err = ParseOsError;
+
+    /// The wire names only: `windows`, `linux`, `macos`, `bsd`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [Os::Windows, Os::Linux, Os::Macos, Os::Bsd]
+            .into_iter()
+            .find(|os| os.as_str() == s)
+            .ok_or_else(|| ParseOsError(s.to_owned()))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Arch {
     #[serde(rename = "x86_64")]
@@ -52,6 +73,18 @@ impl Arch {
 impl fmt::Display for Arch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Arch {
+    type Err = ParseArchError;
+
+    /// The wire names only: `x86_64`, `arm64`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [Arch::X86_64, Arch::Arm64]
+            .into_iter()
+            .find(|arch| arch.as_str() == s)
+            .ok_or_else(|| ParseArchError(s.to_owned()))
     }
 }
 
@@ -203,6 +236,24 @@ mod tests {
         for os in [Os::Windows, Os::Linux, Os::Macos, Os::Bsd] {
             assert_eq!(serde_json::to_string(&os).unwrap(), format!("\"{os}\""));
         }
+    }
+
+    #[test]
+    fn from_str_takes_the_wire_names_only() {
+        for p in Platform::ALL {
+            assert_eq!(p.os.as_str().parse::<Os>().unwrap(), p.os);
+            assert_eq!(p.arch.as_str().parse::<Arch>().unwrap(), p.arch);
+        }
+        for bad in ["", "Linux", "freebsd", "openbsd"] {
+            assert!(bad.parse::<Os>().is_err(), "{bad}");
+        }
+        for bad in ["", "aarch64", "X86_64", "riscv64"] {
+            assert!(bad.parse::<Arch>().is_err(), "{bad}");
+        }
+        assert_eq!(
+            "freebsd".parse::<Os>().unwrap_err().to_string(),
+            "unknown OS \"freebsd\""
+        );
     }
 
     #[test]

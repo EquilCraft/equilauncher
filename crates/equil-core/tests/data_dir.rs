@@ -186,6 +186,32 @@ fn move_keeps_the_single_instance_files_in_the_default_root() {
 }
 
 #[test]
+fn move_keeps_the_install_dir_in_the_default_root() {
+    let tmp = TempDir::new().unwrap();
+    let default = tmp.path().join("default");
+    let target = tmp.path().join("elsewhere");
+    let mut lock = InstanceLock::acquire(&default).unwrap();
+    let from = resolve(&default).unwrap();
+    fill(from.root());
+    let install = default.join("launcher");
+    fs::create_dir_all(&install).unwrap();
+    fs::write(install.join("install.json"), b"{}").unwrap();
+    fs::write(install.join("launcher"), b"bin").unwrap();
+
+    let moved = move_data(&mut lock, &default, &from, &target).unwrap();
+    assert_eq!(fs::read(install.join("launcher")).unwrap(), b"bin");
+    assert_eq!(fs::read(install.join("install.json")).unwrap(), b"{}");
+    assert!(!target.join("launcher").exists());
+    assert!(target.join("accounts.json").exists());
+    assert!(names(&default).contains(&"launcher".to_owned()));
+
+    // Moving back onto the default root is not blocked by it, and it stays.
+    move_data(&mut lock, &default, &moved, &default).unwrap();
+    assert_eq!(fs::read(install.join("launcher")).unwrap(), b"bin");
+    assert!(default.join("accounts.json").exists());
+}
+
+#[test]
 fn move_rejects_non_empty_target_and_changes_nothing() {
     let tmp = TempDir::new().unwrap();
     let default = tmp.path().join("default");
