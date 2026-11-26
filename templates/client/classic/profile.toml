@@ -1,0 +1,90 @@
+# Minecraft 1.7.10 with Forge 10.13.4.1614.
+#
+# Put the client files under `classic/client/`; every path below is relative
+# to that directory:
+#
+#   classic/client/minecraft.jar          the client jar
+#   classic/client/libraries/             Forge, launchwrapper, LWJGL2 and the
+#                                         other library jars
+#   classic/client/mods/                  the mods
+#   classic/client/natives/<os>/          the LWJGL2 natives of each platform
+#
+# The Java runtimes go next to the profile folders, one folder per platform:
+#
+#   runtimes/java8-<os>-<arch>/           for example runtimes/java8-linux-x86_64/
+#
+# `<os>` is windows, linux, macos or bsd, `<arch>` is x86_64 or arm64.
+# The publisher skips a platform whose runtime folder is missing.
+
+main_class = "net.minecraft.launchwrapper.Launch"
+
+# The order of the list is the order of the class path. Only a few entries are
+# shown: list every library jar that the game needs, or it will not start.
+# LWJGL2 jars differ per platform and are listed in the [[platforms]] sections.
+classpath = [
+    "libraries/forge-1.7.10-10.13.4.1614-1.7.10-universal.jar",
+    "libraries/launchwrapper-1.12.jar",
+    "libraries/asm-all-5.0.3.jar",
+    "libraries/lwjgl-common.jar",
+    "minecraft.jar",
+]
+
+# The first argument removes the attach mechanism of the JVM, so that other
+# programs cannot attach to the game. An admin who needs profilers or similar
+# tools may remove it.
+jvm_args = [
+    "-XX:+DisableAttachMechanism",
+    "-Xmx${max_memory}M",
+    "-Djava.library.path=${natives_dir}",
+    "-cp",
+    "${classpath}",
+]
+
+game_args = [
+    "--username", "${username}",
+    "--uuid", "${uuid}",
+    "--accessToken", "${access_token}",
+    "--version", "1.7.10",
+    "--gameDir", "${game_dir}",
+    "--assetsDir", "${game_assets}",
+    "--assetIndex", "${asset_index}",
+    "--tweakClass", "cpw.mods.fml.common.launcher.FMLTweaker",
+]
+
+# The publisher takes the assets of this Minecraft version from Mojang.
+minecraft_version = "1.7.10"
+
+# The launcher checks the full hash of these paths and deletes the files in
+# them that are not published. Every other client file is only checked for
+# presence and never overwritten. `linked` is not set: an alt copy of the
+# client links the `config` folder only.
+strict = ["mods", "libraries", "minecraft.jar"]
+
+# Uncomment to publish this profile as a test profile: only testers of the
+# backend see it.
+# test = true
+
+[java]
+dir = "runtimes/java8"
+executable = "bin/java"
+
+# The LWJGL2 natives and jars of every platform. `files` and `natives_dir`
+# keep them away from the players of other platforms.
+[[platforms]]
+os = "windows"
+natives_dir = "natives/windows"
+classpath = ["libraries/lwjgl-windows.jar"]
+files = ["natives/windows", "libraries/lwjgl-windows.jar"]
+
+[[platforms]]
+os = "linux"
+natives_dir = "natives/linux"
+classpath = ["libraries/lwjgl-linux.jar"]
+files = ["natives/linux", "libraries/lwjgl-linux.jar"]
+
+[[platforms]]
+os = "macos"
+natives_dir = "natives/macos"
+classpath = ["libraries/lwjgl-macos.jar"]
+files = ["natives/macos", "libraries/lwjgl-macos.jar"]
+jvm_args = ["-XstartOnFirstThread"]

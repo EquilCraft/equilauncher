@@ -1,0 +1,5 @@
+# A local try of `equil-publisher publish --storage ./storage`.
+/storage/
+
+# Keep the signing key out of the repository.
+*.key

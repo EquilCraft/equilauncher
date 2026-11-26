@@ -1,0 +1,71 @@
+# Minecraft 26.3, vanilla.
+#
+# Put the client files under `latest/client/`; every path below is relative
+# to that directory:
+#
+#   latest/client/client.jar              the client jar
+#   latest/client/libraries/              the library jars of the version
+#   latest/client/natives/                the native libraries
+#   latest/client/mods/                   the mods, when the profile has any
+#
+# The Java runtimes go next to the profile folders, one folder per platform:
+#
+#   runtimes/java25-<os>-<arch>/          for example runtimes/java25-linux-x86_64/
+#
+# `<os>` is windows, linux, macos or bsd, `<arch>` is x86_64 or arm64.
+# The publisher skips a platform whose runtime folder is missing.
+
+main_class = "net.minecraft.client.main.Main"
+
+# The order of the list is the order of the class path. Only a few entries are
+# shown: list every library jar of the version, or the game will not start.
+classpath = [
+    "libraries/lwjgl.jar",
+    "libraries/netty-common.jar",
+    "libraries/guava.jar",
+    "client.jar",
+]
+
+# The first argument removes the attach mechanism of the JVM, so that other
+# programs cannot attach to the game. An admin who needs profilers or similar
+# tools may remove it.
+jvm_args = [
+    "-XX:+DisableAttachMechanism",
+    "-Xmx${max_memory}M",
+    "-Djava.library.path=${natives_dir}",
+    "-cp",
+    "${classpath}",
+]
+
+game_args = [
+    "--username", "${username}",
+    "--uuid", "${uuid}",
+    "--accessToken", "${access_token}",
+    "--version", "26.3",
+    "--gameDir", "${game_dir}",
+    "--assetsDir", "${assets_dir}",
+    "--assetIndex", "${asset_index}",
+]
+
+natives_dir = "natives"
+
+# The publisher takes the assets of this Minecraft version from Mojang.
+minecraft_version = "26.3"
+
+# The launcher checks the full hash of these paths and deletes the files in
+# them that are not published. Every other client file is only checked for
+# presence and never overwritten. `linked` is not set: an alt copy of the
+# client links the `config` folder only.
+strict = ["mods", "libraries", "client.jar"]
+
+# Uncomment to publish this profile as a test profile: only testers of the
+# backend see it.
+# test = true
+
+[java]
+dir = "runtimes/java25"
+executable = "bin/java"
+
+[[platforms]]
+os = "macos"
+jvm_args = ["-XstartOnFirstThread"]

@@ -1,0 +1,45 @@
+name: Publish
+
+on:
+  push:
+  workflow_dispatch:
+
+# Two publications at once could switch a profile to an older state.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          lfs: true
+
+      - name: Install the toolchain of the submodule
+        run: |
+          (cd equilauncher && rustup show)
+          toolchain=$(cd equilauncher && rustup show active-toolchain | cut -d' ' -f1)
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+
+      - name: Install equil-publisher
+        run: cargo install --path equilauncher/crates/equil-publisher
+
+      - name: Publish
+        env:
+          EQUIL_SIGNING_KEY: ${{ secrets.EQUIL_SIGNING_KEY }}
+          EQUIL_STORAGE: ${{ vars.EQUIL_STORAGE }}
+          EQUIL_WEBHOOK: ${{ secrets.EQUIL_WEBHOOK }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT: ${{ vars.AWS_ENDPOINT }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          # The webhook is optional: pass it only when the secret is set.
+          set --
+          if [ -n "$EQUIL_WEBHOOK" ]; then
+            set -- --webhook "$EQUIL_WEBHOOK"
+          fi
+          equil-publisher publish --repo . --storage "$EQUIL_STORAGE" "$@"

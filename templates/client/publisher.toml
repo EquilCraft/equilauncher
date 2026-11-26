@@ -1,0 +1,8 @@
+# Settings of the whole repository. The file is optional.
+
+# Contact lines shown to players when a profile cannot start. A link is
+# written as [text](url); the address starts with http://, https:// or mailto:.
+contacts = [
+    "Discord: [our server](https://discord.gg/example)",
+    "E-mail: [admin@example.org](mailto:admin@example.org)",
+]
