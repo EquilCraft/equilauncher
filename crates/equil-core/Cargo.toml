@@ -38,3 +38,8 @@ axum.workspace = true
 clap.workspace = true
 equil-publisher.workspace = true
 tempfile.workspace = true
+
+# `test = true` runs the unit tests of the harness.
+[[example]]
+name = "dev_harness"
+test = true

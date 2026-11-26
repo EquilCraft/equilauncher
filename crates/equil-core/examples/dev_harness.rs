@@ -15,12 +15,21 @@
 //! `--username`. Steps that are not forms (an external page) are
 //! shown and answered on stdin. The game's output is printed, and so is every
 //! phase of Play; Ctrl-C cancels Play until the game starts.
+//!
+//! With `--ready <TEXT>` the harness tells when a game has started: the first
+//! output line (stdout or stderr) that contains the text means the game is
+//! ready, for example `Sound engine started` for the main menu. The harness
+//! then stops the game and exits with 0. It exits with 2 when the game ends
+//! first, with 3 when `--ready-timeout-secs` (counted from the start of Play)
+//! pass first, and with 1 on any error.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use equil_api::client::ApiClient;
@@ -36,6 +45,7 @@ use equil_core::instance::{Instance, PlayEvents, PlayPhase, PlayRequest};
 use equil_format::platform::Platform;
 use equil_format::sign::PublicKey;
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 use url::Url;
 
 #[derive(Parser)]
@@ -58,10 +68,95 @@ struct Args {
     password: String,
     #[arg(long, default_value_t = 2048)]
     max_memory_mib: u32,
+    /// Text of a game output line that means the game is ready; the harness
+    /// then stops the game.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    ready: Option<String>,
+    /// How long to wait for the ready line, from the start of Play.
+    #[arg(long, default_value_t = 600)]
+    ready_timeout_secs: u64,
+}
+
+/// How a `--ready` watch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Ready,
+    /// The game ended before the ready line.
+    Exited,
+    TimedOut,
+}
+
+/// Decides whether the watch is over. `new_lines` are the lines that arrived
+/// since the last call, `game_ended` is read before they are taken, so a game
+/// that ended has all its lines here. A matching line wins over the end of the
+/// game, which wins over the timeout.
+fn decide(
+    ready: &str,
+    new_lines: &[GameOutputLine],
+    game_ended: bool,
+    elapsed: Duration,
+    timeout: Duration,
+) -> Option<Verdict> {
+    let matches = new_lines.iter().any(|l| {
+        matches!(l.stream, OutputStream::Stdout | OutputStream::Stderr) && l.line.contains(ready)
+    });
+    if matches {
+        Some(Verdict::Ready)
+    } else if game_ended {
+        Some(Verdict::Exited)
+    } else if elapsed >= timeout {
+        Some(Verdict::TimedOut)
+    } else {
+        None
+    }
+}
+
+/// The line that reports a verdict, and the exit code that goes with it.
+fn report(verdict: Verdict, elapsed: Duration, timeout_secs: u64) -> (String, u8) {
+    match verdict {
+        Verdict::Ready => (format!("ready after {:.1} s", elapsed.as_secs_f64()), 0),
+        Verdict::Exited => ("not ready: the game exited".to_owned(), 2),
+        Verdict::TimedOut => (format!("not ready: timed out after {timeout_secs} s"), 3),
+    }
+}
+
+/// Watches the game's output until [`decide`] ends the watch. A ready line or
+/// a timeout stops the game (and Play, if the game has not started yet).
+async fn watch_ready(
+    log: GameLog,
+    ready: &str,
+    timeout: Duration,
+    started: Instant,
+    mut ended: watch::Receiver<bool>,
+    stops: [CancelToken; 2],
+) -> (Verdict, Duration) {
+    let mut total = log.subscribe();
+    let mut seen = 0;
+    loop {
+        // Read before the lines: the game's last lines are pushed before it ends.
+        let game_ended = *ended.borrow_and_update();
+        let (lines, pushed) = log.since(seen);
+        seen = pushed;
+        let elapsed = started.elapsed();
+        if let Some(verdict) = decide(ready, &lines, game_ended, elapsed, timeout) {
+            if verdict != Verdict::Exited {
+                for token in &stops {
+                    token.cancel();
+                }
+            }
+            return (verdict, elapsed);
+        }
+        tokio::select! {
+            // Either sender lives as long as this loop, or the game is over.
+            _ = total.changed() => {}
+            _ = ended.changed() => {}
+            () = tokio::time::sleep_until(started + timeout) => {}
+        }
+    }
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let args = Args::parse();
     let key: PublicKey = args.public_key.parse()?;
     let api = ApiClient::new(args.backend.clone())?;
@@ -107,19 +202,44 @@ async fn main() -> Result<(), Box<dyn Error>> {
         mods: BTreeMap::new(),
         max_memory_mib: args.max_memory_mib,
     };
+    let stop = CancelToken::new();
     let events = PlayEvents {
         progress: progress_tx,
         phase: phase_tx,
-        cancel,
+        cancel: cancel.clone(),
         log: Some(log.clone()),
-        stop: CancelToken::new(),
+        stop: stop.clone(),
         alt_warnings: None,
     };
-    let played = instance.play(&account, request, events).await;
+    let started = Instant::now();
+    let (ended_tx, ended_rx) = watch::channel(false);
+    let play = async {
+        let played = instance.play(&account, request, events).await;
+        ended_tx.send_replace(true);
+        played
+    };
+    let timeout = Duration::from_secs(args.ready_timeout_secs);
+    let watch = async {
+        match &args.ready {
+            Some(text) => {
+                let stops = [stop, cancel];
+                Some(watch_ready(log.clone(), text, timeout, started, ended_rx, stops).await)
+            }
+            None => None,
+        }
+    };
+    let (played, verdict) = tokio::join!(play, watch);
     interrupt.abort();
     // The senders are gone now, so their printers finish.
     progress.await?;
     phases.await?;
+    // A timeout may cancel Play before the game starts: that is still a timeout.
+    if let (Err(e), Some((Verdict::TimedOut, _))) = (&played, &verdict) {
+        eprintln!("{e}");
+        let _ = stop_tx.send(());
+        output.await?;
+        return Ok(finish(Verdict::TimedOut, timeout, &args));
+    }
     let outcome = played?;
     // Stop the live printer and print whatever it has not shown yet.
     let _ = stop_tx.send(());
@@ -134,7 +254,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "game exited with {:?}, tampered: {:?}, session ok: {}",
         outcome.exit.code, outcome.exit.tampered, outcome.exit.session_ok
     );
-    Ok(())
+    Ok(match verdict {
+        Some((verdict, elapsed)) => finish(verdict, elapsed, &args),
+        None => ExitCode::SUCCESS,
+    })
+}
+
+/// Prints the verdict and gives the exit code.
+fn finish(verdict: Verdict, elapsed: Duration, args: &Args) -> ExitCode {
+    let (line, code) = report(verdict, elapsed, args.ready_timeout_secs);
+    println!("{line}");
+    ExitCode::from(code)
 }
 
 async fn log_in(
@@ -237,5 +367,108 @@ fn print_lines(lines: &[GameOutputLine]) {
             OutputStream::Stderr => eprintln!("{line}"),
             OutputStream::Event(event) => println!("[{event:?}]"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+    const SOON: Duration = Duration::from_secs(1);
+
+    fn line(stream: OutputStream, text: &str) -> GameOutputLine {
+        GameOutputLine {
+            stream,
+            line: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn nothing_matches_yet() {
+        let lines = [line(OutputStream::Stdout, "Loading")];
+        assert_eq!(decide("Sound", &lines, false, SOON, LIMIT), None);
+        assert_eq!(decide("Sound", &[], false, SOON, LIMIT), None);
+    }
+
+    #[test]
+    fn a_substring_of_stdout_or_stderr_is_ready() {
+        let out = [line(OutputStream::Stdout, "[Client] Sound engine started")];
+        let err = [line(OutputStream::Stderr, "Sound engine started!")];
+        for lines in [&out, &err] {
+            assert_eq!(
+                decide("Sound engine started", lines, false, SOON, LIMIT),
+                Some(Verdict::Ready)
+            );
+        }
+    }
+
+    #[test]
+    fn a_launcher_event_is_never_ready() {
+        let event = GameOutputLine {
+            stream: OutputStream::Event(equil_core::game::GameEvent::Exited {
+                at: std::time::SystemTime::UNIX_EPOCH,
+                code: Some(0),
+                stopped: false,
+                tampered: false,
+            }),
+            line: "Sound".to_owned(),
+        };
+        assert_eq!(decide("Sound", &[event], false, SOON, LIMIT), None);
+    }
+
+    #[test]
+    fn the_game_ending_first_is_exited() {
+        let lines = [line(OutputStream::Stdout, "Crash")];
+        assert_eq!(
+            decide("Sound", &lines, true, SOON, LIMIT),
+            Some(Verdict::Exited)
+        );
+    }
+
+    #[test]
+    fn the_ready_line_of_a_game_that_ended_still_counts() {
+        let lines = [line(OutputStream::Stdout, "Sound engine started")];
+        assert_eq!(
+            decide("Sound", &lines, true, SOON, LIMIT),
+            Some(Verdict::Ready)
+        );
+    }
+
+    #[test]
+    fn the_timeout_counts_from_its_limit_on() {
+        assert_eq!(
+            decide("Sound", &[], false, LIMIT, LIMIT),
+            Some(Verdict::TimedOut)
+        );
+        assert_eq!(
+            decide("Sound", &[], false, LIMIT - Duration::from_millis(1), LIMIT),
+            None
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_game_wins_over_the_timeout() {
+        assert_eq!(
+            decide("Sound", &[], true, LIMIT * 2, LIMIT),
+            Some(Verdict::Exited)
+        );
+    }
+
+    #[test]
+    fn the_verdicts_print_their_lines_and_exit_codes() {
+        let t = Duration::from_millis(12_340);
+        assert_eq!(
+            report(Verdict::Ready, t, 600),
+            ("ready after 12.3 s".to_owned(), 0)
+        );
+        assert_eq!(
+            report(Verdict::Exited, t, 600),
+            ("not ready: the game exited".to_owned(), 2)
+        );
+        assert_eq!(
+            report(Verdict::TimedOut, t, 600),
+            ("not ready: timed out after 600 s".to_owned(), 3)
+        );
     }
 }

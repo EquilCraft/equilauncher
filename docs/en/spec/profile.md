@@ -249,5 +249,4 @@ os = "macos"
 natives_dir = "natives/macos"
 classpath = ["libraries/lwjgl-macos.jar"]
 files = ["natives/macos", "libraries/lwjgl-macos.jar"]
-jvm_args = ["-XstartOnFirstThread"]
 ```

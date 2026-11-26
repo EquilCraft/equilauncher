@@ -77,6 +77,19 @@ fn classic_has_forge_and_per_platform_natives() {
 }
 
 #[test]
+fn classic_does_not_start_on_the_first_thread() {
+    // LWJGL2 hangs on macOS with it.
+    let p = profile("classic/profile.toml");
+    assert!(
+        p.platforms
+            .iter()
+            .flat_map(|s| &s.jvm_args)
+            .chain(&p.jvm_args)
+            .all(|a| a != "-XstartOnFirstThread")
+    );
+}
+
+#[test]
 fn publisher_toml_has_valid_contacts() {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -167,4 +180,47 @@ fn readmes_have_the_same_structure() {
     let en = headings_and_code(&read("README.md"));
     let ru = headings_and_code(&read("README.ru.md"));
     assert_eq!(en, ru);
+}
+
+/// The heading levels, the shape of every table (rows and columns) and the
+/// code blocks of a page.
+fn page_structure(text: &str) -> (Vec<usize>, Vec<(usize, usize)>, Vec<String>) {
+    let mut levels = Vec::new();
+    let mut tables: Vec<(usize, usize)> = Vec::new();
+    let mut code = Vec::new();
+    let mut block: Option<String> = None;
+    let mut in_table = false;
+    for line in text.lines() {
+        if line.starts_with("```") {
+            match block.take() {
+                Some(done) => code.push(done),
+                None => block = Some(String::new()),
+            }
+        } else if let Some(b) = block.as_mut() {
+            b.push_str(line);
+            b.push('\n');
+        } else if line.starts_with('#') {
+            levels.push(line.chars().take_while(|c| *c == '#').count());
+        } else if line.starts_with('|') {
+            let columns = line.matches(" | ").count() + 1;
+            match tables.last_mut() {
+                Some((rows, _)) if in_table => *rows += 1,
+                _ => tables.push((1, columns)),
+            }
+            in_table = true;
+        } else {
+            in_table = false;
+        }
+    }
+    (levels, tables, code)
+}
+
+#[test]
+fn the_compatibility_docs_have_the_same_structure() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let en = std::fs::read_to_string(docs.join("en/compatibility.md")).unwrap();
+    let ru = std::fs::read_to_string(docs.join("ru/compatibility.md")).unwrap();
+    let (en_structure, ru_structure) = (page_structure(&en), page_structure(&ru));
+    assert!(!en_structure.1.is_empty());
+    assert_eq!(en_structure, ru_structure);
 }

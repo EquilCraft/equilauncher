@@ -71,6 +71,8 @@ executable = "bin/java"
 
 # The LWJGL2 natives and jars of every platform. `files` and `natives_dir`
 # keep them away from the players of other platforms.
+# There is no `-XstartOnFirstThread` here: it hangs LWJGL2 on macOS. Use it
+# only with LWJGL3.
 [[platforms]]
 os = "windows"
 natives_dir = "natives/windows"
@@ -88,4 +90,3 @@ os = "macos"
 natives_dir = "natives/macos"
 classpath = ["libraries/lwjgl-macos.jar"]
 files = ["natives/macos", "libraries/lwjgl-macos.jar"]
-jvm_args = ["-XstartOnFirstThread"]
