@@ -199,14 +199,14 @@ server {
         secure_link $arg_md5,$arg_expires;
         secure_link_md5 "$secure_link_expires$uri <secret>";
         if ($secure_link = "") { return 403; }
-        if ($secure_link = "0") { return 410; }
+        if ($secure_link = "0") { return 403; }
         add_header Cache-Control "no-store";
         try_files $uri =404;
     }
 }
 ```
 
-nginx serves `Range` for static files by default. Add TLS to the `listen` line before you publish the address: the launcher downloads from the base URLs that the backend gives it.
+nginx serves `Range` for static files by default. Add TLS to the `listen` line before you publish the address: the launcher downloads from the base URLs that the backend gives it. The default access log keeps the query of a `test/` request, signature included; the guide `backend.md` shows a log format without it.
 
 ### A CDN
 

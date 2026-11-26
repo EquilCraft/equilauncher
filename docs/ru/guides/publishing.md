@@ -199,14 +199,14 @@ server {
         secure_link $arg_md5,$arg_expires;
         secure_link_md5 "$secure_link_expires$uri <secret>";
         if ($secure_link = "") { return 403; }
-        if ($secure_link = "0") { return 410; }
+        if ($secure_link = "0") { return 403; }
         add_header Cache-Control "no-store";
         try_files $uri =404;
     }
 }
 ```
 
-nginx по умолчанию обслуживает `Range` для статических файлов. Добавьте TLS в строку `listen` до того, как опубликуете адрес: лаунчер скачивает по базовым URL, которые ему даёт бэкенд.
+nginx по умолчанию обслуживает `Range` для статических файлов. Добавьте TLS в строку `listen` до того, как опубликуете адрес: лаунчер скачивает по базовым URL, которые ему даёт бэкенд. Журнал доступа по умолчанию сохраняет запрос к `test/` вместе с подписью; руководство `backend.md` показывает формат журнала без неё.
 
 ### CDN
 
