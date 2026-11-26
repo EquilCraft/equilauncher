@@ -26,7 +26,7 @@ use crate::assets::{Assets, load_fonts};
 use crate::components::Branding;
 use crate::i18n::{self, Lang};
 use crate::text::{input, selection};
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 
 pub use heads::physical_px;
 pub use lifecycle::close_handler;
@@ -111,9 +111,10 @@ pub fn run(config: AppConfig) -> anyhow::Result<()> {
 /// Everything that needs the running app: fonts, theme, strings, keys, the
 /// model, the window and the first step of the connection.
 fn start_app(config: &Rc<AppConfig>, cx: &mut App) -> anyhow::Result<()> {
-    if let Err(error) = load_fonts(cx) {
+    theme::set_families(&config.branding.fonts);
+    if let Err(error) = load_fonts(cx, &config.branding.fonts) {
         // The text system falls back to a system font.
-        tracing::warn!("cannot register the embedded fonts: {error}");
+        tracing::warn!("cannot register the fonts: {error}");
     }
     cx.set_global(config.branding.gold.map_or_else(Theme::default, Theme::new));
     i18n::init(cx, config.language);

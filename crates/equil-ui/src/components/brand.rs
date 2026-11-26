@@ -1,5 +1,5 @@
-//! The brand: what a project supplies (name, logo, gold, tray icon) and the
-//! mark drawn from it, on its backlight (§3.5).
+//! The brand: what a project supplies (name, logo, gold, tray icon, fonts) and
+//! the mark drawn from it, on its backlight (§3.5).
 
 use std::sync::Arc;
 
@@ -13,9 +13,10 @@ use crate::i18n::t;
 use crate::images::{self, ImageError};
 use crate::theme::theme;
 
-/// The mark's proportions: 1707 x 1793, so its width follows its height.
-const MARK_W: f32 = 1707.0;
-const MARK_H: f32 = 1793.0;
+/// The aspect (width over height) of the demo's own mark: 1707 x 1793. A
+/// project's logo brings its own.
+#[cfg(test)]
+const DEMO_ASPECT: f32 = 1707.0 / 1793.0;
 /// The backlight is this many times the mark's height.
 const BACKLIGHT_RATIO: f32 = 1.7;
 /// Where the backlight is centred, as a share of the mark's height.
@@ -49,17 +50,46 @@ impl BacklightImage {
 #[derive(Clone)]
 pub struct Logo {
     pub mark: Arc<Image>,
+    /// Width over height of the mark: its width follows its height.
+    pub aspect: f32,
     pub backlight: Vec<BacklightImage>,
 }
 
 impl Logo {
-    /// A logo from the mark's SVG bytes and its backlights.
-    pub fn new(mark_svg: Vec<u8>, backlight: Vec<BacklightImage>) -> Result<Self, ImageError> {
+    /// A logo from the mark's SVG bytes, its aspect (width over height) and
+    /// its backlights.
+    pub fn new(
+        mark_svg: Vec<u8>,
+        aspect: f32,
+        backlight: Vec<BacklightImage>,
+    ) -> Result<Self, ImageError> {
+        if !(aspect.is_finite() && aspect > 0.0) {
+            return Err(ImageError::Failed(format!(
+                "the logo's aspect {aspect} is not positive"
+            )));
+        }
         Ok(Self {
             mark: images::svg(mark_svg)?,
+            aspect,
             backlight,
         })
     }
+}
+
+/// One font family a project supplies: its name and its files (weight and
+/// bytes), compiled into the binary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandFont {
+    pub family: SharedString,
+    pub files: Vec<(u16, &'static [u8])>,
+}
+
+/// The project's fonts. A missing one keeps the embedded Inter or JetBrains
+/// Mono.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrandFonts {
+    pub ui: Option<BrandFont>,
+    pub mono: Option<BrandFont>,
 }
 
 /// The project's branding. A missing part falls back to the demo look.
@@ -72,6 +102,7 @@ pub struct Branding {
     /// Shows the permanent "Demo" badge.
     pub demo: bool,
     pub tray_icon_png: Option<Arc<[u8]>>,
+    pub fonts: BrandFonts,
 }
 
 impl Branding {
@@ -93,9 +124,9 @@ pub fn backlight_box(height: f32) -> (f32, f32) {
     )
 }
 
-/// The width of a mark `height` tall.
-pub fn mark_width(height: f32) -> f32 {
-    height * MARK_W / MARK_H
+/// The width of a mark `height` tall whose width over height is `aspect`.
+pub fn mark_width(height: f32, aspect: f32) -> f32 {
+    height * aspect
 }
 
 /// The backlight made for this height, at `scale` or else at 1 x.
@@ -158,7 +189,7 @@ impl RenderOnce for BrandMark {
                 .child("eq")
                 .into_any_element();
         };
-        let w = mark_width(h);
+        let w = mark_width(h, logo.aspect);
         let mut root = div().relative().flex_none().w(px(w)).h(px(h));
         if h >= BACKLIGHT_MIN_HEIGHT {
             let (side, center_y) = backlight_box(h);
@@ -201,8 +232,15 @@ mod tests {
 
     #[test]
     fn the_mark_keeps_its_proportions() {
-        let w = mark_width(100.0);
+        let w = mark_width(100.0, DEMO_ASPECT);
         assert!((w - 95.2).abs() < 0.1, "{w}");
+    }
+
+    #[test]
+    fn the_mark_width_follows_the_logos_aspect() {
+        assert_eq!(mark_width(48.0, 1.0), 48.0);
+        assert_eq!(mark_width(100.0, 2.5), 250.0);
+        assert!((mark_width(116.0, 0.5) - 58.0).abs() < 1e-4);
     }
 
     fn image(logo_height: u32, scale: u32) -> BacklightImage {
@@ -227,14 +265,18 @@ mod tests {
     fn a_logo_is_built_once_from_its_bytes() {
         let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"x"].concat();
         let back = BacklightImage::new(100, 1, png).unwrap();
-        let logo = Logo::new(b"<svg/>".to_vec(), vec![back]).unwrap();
+        let logo = Logo::new(b"<svg/>".to_vec(), 0.9, vec![back]).unwrap();
+        assert_eq!(logo.aspect, 0.9);
         let copy = logo.clone();
         assert!(Arc::ptr_eq(&logo.mark, &copy.mark));
         assert!(Arc::ptr_eq(
             &logo.backlight[0].image,
             &copy.backlight[0].image
         ));
-        assert!(Logo::new(Vec::new(), Vec::new()).is_err());
+        assert!(Logo::new(Vec::new(), 1.0, Vec::new()).is_err());
+        for aspect in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(Logo::new(b"<svg/>".to_vec(), aspect, Vec::new()).is_err());
+        }
         assert!(BacklightImage::new(100, 1, b"nope".to_vec()).is_err());
     }
 
@@ -244,5 +286,6 @@ mod tests {
         assert!(b.demo);
         assert!(b.logo.is_none());
         assert!(b.name.is_none() && b.gold.is_none() && b.tray_icon_png.is_none());
+        assert_eq!(b.fonts, BrandFonts::default());
     }
 }

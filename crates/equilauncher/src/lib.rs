@@ -1,3 +1,4 @@
+pub mod embedded;
 pub mod logging;
 pub mod project;
 

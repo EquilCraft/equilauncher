@@ -13,7 +13,7 @@ use crate::components::button::{Button, ButtonKind};
 use crate::i18n::t;
 use crate::icon::IconName;
 use crate::text::selection::{SelectionArea, selectable};
-use crate::theme::{MONO_FONT, size, theme};
+use crate::theme::{TypeStyle, size, theme};
 
 /// A handler of a click that needs no event.
 pub type SharedHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -138,7 +138,7 @@ impl RenderOnce for Details {
                 .border_color(t.line)
                 .bg(t.side)
                 .text_color(rgb(DETAILS_TEXT))
-                .font_family(MONO_FONT)
+                .font_mono()
                 .text_size(px(11.5))
                 .line_height(px(16.0))
                 .child(selectable(&self.area, self.index, self.text))

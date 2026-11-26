@@ -1,8 +1,12 @@
 //! Design tokens (GUI design §3.1–§3.4) and the type styles of §3.2.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use gpui::{App, FontFeatures, FontWeight, Global, Hsla, Rgba, Styled, px, rgb};
+use gpui::{
+    App, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, Rgba, SharedString, Styled, px, rgb,
+};
+
+use crate::components::{BrandFont, BrandFonts};
 
 /// Family name of the embedded UI font (Inter).
 pub const UI_FONT: &str = "Inter";
@@ -196,6 +200,71 @@ pub mod size {
     pub const HEAD_RING: Pixels = px(2.0);
 }
 
+/// One font family of the type styles: the name and, when it is a project's,
+/// the embedded family to fall back to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Family {
+    name: SharedString,
+    fallbacks: Option<FontFallbacks>,
+}
+
+impl Family {
+    /// The embedded `default`, or the project's family with the embedded one
+    /// behind it.
+    fn new(project: Option<&BrandFont>, default: &'static str) -> Self {
+        match project {
+            Some(font) => Self {
+                name: font.family.clone(),
+                fallbacks: Some(FontFallbacks::from_fonts(vec![default.to_owned()])),
+            },
+            None => Self {
+                name: default.into(),
+                fallbacks: None,
+            },
+        }
+    }
+
+    /// Sets this family on `element` and its children.
+    pub fn apply<S: Styled>(&self, mut element: S) -> S {
+        let text = element.text_style();
+        text.font_family = Some(self.name.clone());
+        text.font_fallbacks = self.fallbacks.clone();
+        element
+    }
+}
+
+/// The families of the UI and the monospaced text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Families {
+    pub ui: Family,
+    pub mono: Family,
+}
+
+impl Families {
+    pub fn new(fonts: &BrandFonts) -> Self {
+        Self {
+            ui: Family::new(fonts.ui.as_ref(), UI_FONT),
+            mono: Family::new(fonts.mono.as_ref(), MONO_FONT),
+        }
+    }
+}
+
+static FAMILIES: OnceLock<Families> = OnceLock::new();
+
+/// Fixes the families for the process; `start_app` calls it once, before any
+/// view is drawn. A later call changes nothing.
+pub fn set_families(fonts: &BrandFonts) {
+    // `TypeStyle` has no `cx` to read them from, so they live here.
+    if FAMILIES.set(Families::new(fonts)).is_err() {
+        tracing::warn!("the font families are already set");
+    }
+}
+
+/// The families in use: the embedded ones until `set_families` runs.
+pub fn families() -> &'static Families {
+    FAMILIES.get_or_init(|| Families::new(&BrandFonts::default()))
+}
+
 /// OpenType features that turn tabular figures on (`tnum`).
 pub fn tnum_features() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
@@ -206,7 +275,9 @@ pub fn tnum_features() -> FontFeatures {
 pub trait TypeStyle: Styled + Sized {
     /// 24/30, 300: the selected server, the project name.
     fn text_title(self) -> Self {
-        self.font_family(UI_FONT)
+        families()
+            .ui
+            .apply(self)
             .text_size(px(24.0))
             .line_height(px(30.0))
             .font_weight(FontWeight::LIGHT)
@@ -214,7 +285,9 @@ pub trait TypeStyle: Styled + Sized {
 
     /// 16/22, 600: login and error card titles, the empty state.
     fn text_heading(self) -> Self {
-        self.font_family(UI_FONT)
+        families()
+            .ui
+            .apply(self)
             .text_size(px(16.0))
             .line_height(px(22.0))
             .font_weight(FontWeight::SEMIBOLD)
@@ -222,7 +295,9 @@ pub trait TypeStyle: Styled + Sized {
 
     /// 14/20, 600: every dialog and modal title.
     fn text_dialog_title(self) -> Self {
-        self.font_family(UI_FONT)
+        families()
+            .ui
+            .apply(self)
             .text_size(px(14.0))
             .line_height(px(20.0))
             .font_weight(FontWeight::SEMIBOLD)
@@ -230,7 +305,9 @@ pub trait TypeStyle: Styled + Sized {
 
     /// 13/18, 400: text and buttons (callers raise it to 500 or 600).
     fn text_body(self) -> Self {
-        self.font_family(UI_FONT)
+        families()
+            .ui
+            .apply(self)
             .text_size(px(13.0))
             .line_height(px(18.0))
             .font_weight(FontWeight::NORMAL)
@@ -238,7 +315,9 @@ pub trait TypeStyle: Styled + Sized {
 
     /// 12/16, 400: descriptions, hints, field labels.
     fn text_secondary(self) -> Self {
-        self.font_family(UI_FONT)
+        families()
+            .ui
+            .apply(self)
             .text_size(px(12.0))
             .line_height(px(16.0))
             .font_weight(FontWeight::NORMAL)
@@ -246,7 +325,9 @@ pub trait TypeStyle: Styled + Sized {
 
     /// 11/14, 400: versions, account states, tags.
     fn text_small(self) -> Self {
-        self.font_family(UI_FONT)
+        families()
+            .ui
+            .apply(self)
             .text_size(px(11.0))
             .line_height(px(14.0))
             .font_weight(FontWeight::NORMAL)
@@ -254,10 +335,22 @@ pub trait TypeStyle: Styled + Sized {
 
     /// Mono 12/18: logs and the code field (which sets 20 itself).
     fn text_mono(self) -> Self {
-        self.font_family(MONO_FONT)
+        families()
+            .mono
+            .apply(self)
             .text_size(px(12.0))
             .line_height(px(18.0))
             .font_weight(FontWeight::NORMAL)
+    }
+
+    /// The family of the UI text, without the rest of a style.
+    fn font_ui(self) -> Self {
+        families().ui.apply(self)
+    }
+
+    /// The monospaced family, without the rest of a style.
+    fn font_mono(self) -> Self {
+        families().mono.apply(self)
     }
 
     /// Tabular figures, for numbers that change in place.
@@ -383,6 +476,55 @@ mod tests {
         let mut mono = div().text_mono();
         assert_eq!(mono.style().text.font_family.as_deref(), Some(MONO_FONT));
         assert_eq!(mono.style().text.font_size, Some(px(12.0).into()));
+    }
+
+    fn project_font(family: &str) -> BrandFont {
+        BrandFont {
+            family: family.to_owned().into(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_embedded_families_are_the_default() {
+        let families = Families::new(&BrandFonts::default());
+        let mut ui = families.ui.apply(div());
+        let ui = &ui.style().text;
+        assert_eq!(ui.font_family.as_deref(), Some(UI_FONT));
+        assert!(ui.font_fallbacks.is_none());
+        let mut mono = families.mono.apply(div());
+        let mono = &mono.style().text;
+        assert_eq!(mono.font_family.as_deref(), Some(MONO_FONT));
+        assert!(mono.font_fallbacks.is_none());
+    }
+
+    #[test]
+    fn a_project_family_puts_the_embedded_one_behind_it() {
+        let fonts = BrandFonts {
+            ui: Some(project_font("Cinzel")),
+            mono: None,
+        };
+        let families = Families::new(&fonts);
+        let mut ui = families.ui.apply(div());
+        let ui = &ui.style().text;
+        assert_eq!(ui.font_family.as_deref(), Some("Cinzel"));
+        let behind = ui.font_fallbacks.as_ref().map(|f| f.fallback_list());
+        assert_eq!(behind, Some([UI_FONT.to_owned()].as_slice()));
+        // The mono family stays the embedded one.
+        let mut mono = families.mono.apply(div());
+        let mono = &mono.style().text;
+        assert_eq!(mono.font_family.as_deref(), Some(MONO_FONT));
+        assert!(mono.font_fallbacks.is_none());
+
+        let fonts = BrandFonts {
+            ui: None,
+            mono: Some(project_font("Fira Code")),
+        };
+        let mut mono = Families::new(&fonts).mono.apply(div());
+        let mono = &mono.style().text;
+        assert_eq!(mono.font_family.as_deref(), Some("Fira Code"));
+        let behind = mono.font_fallbacks.as_ref().map(|f| f.fallback_list());
+        assert_eq!(behind, Some([MONO_FONT.to_owned()].as_slice()));
     }
 
     #[test]

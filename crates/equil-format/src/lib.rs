@@ -10,6 +10,7 @@ pub mod paths;
 pub mod placeholder;
 pub mod platform;
 pub mod profile;
+pub mod project;
 pub mod release;
 pub mod sign;
 pub mod signed_ref;

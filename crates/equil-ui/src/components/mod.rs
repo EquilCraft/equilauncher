@@ -17,7 +17,9 @@ pub mod tag;
 
 use gpui::{App, ClickEvent, Window};
 
-pub use brand::{BacklightImage, Branding, Logo, backlight_box, brand_mark, demo_badge};
+pub use brand::{
+    BacklightImage, BrandFont, BrandFonts, Branding, Logo, backlight_box, brand_mark, demo_badge,
+};
 pub use button::{Button, ButtonKind};
 pub use card::card;
 pub use contacts::contacts;
