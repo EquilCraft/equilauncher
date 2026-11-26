@@ -29,18 +29,23 @@ pub(super) fn encode(value: &str) -> Vec<u8> {
 pub(super) fn decode(bytes: &[u8]) -> Result<String> {
     if let Some(rest) = bytes.strip_prefix(&MARKER) {
         return String::from_utf8(rest.to_vec()).map_err(|_| {
-            SecretError::Corrupt("a marked credential is not valid UTF-8".to_owned())
+            SecretError::Corrupt(
+                "the Credential Manager holds a marked value that is not valid UTF-8".to_owned(),
+            )
         });
     }
     if !bytes.len().is_multiple_of(2) {
         return Err(SecretError::Corrupt(
-            "an unmarked credential has an odd length".to_owned(),
+            "the Credential Manager holds an unmarked value of odd length".to_owned(),
         ));
     }
     let (pairs, _) = bytes.as_chunks::<2>();
     let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-    String::from_utf16(&units)
-        .map_err(|_| SecretError::Corrupt("an unmarked credential is not valid UTF-16".to_owned()))
+    String::from_utf16(&units).map_err(|_| {
+        SecretError::Corrupt(
+            "the Credential Manager holds an unmarked value that is not valid UTF-16".to_owned(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -100,20 +105,17 @@ mod tests {
 
     #[test]
     fn corrupt_blobs() {
-        assert!(matches!(
-            decode(&[0x61, 0x00, 0x62]),
-            Err(SecretError::Corrupt(_))
-        ));
-        assert!(matches!(
-            decode(&[0x00, 0xD8]),
-            Err(SecretError::Corrupt(_))
-        ));
         let mut marked = MARKER.to_vec();
         marked.extend_from_slice(b"secret-token");
         marked.push(0xFF);
-        let err = decode(&marked).unwrap_err();
-        assert!(matches!(err, SecretError::Corrupt(_)));
-        assert!(!err.to_string().contains("secret-token"));
-        assert!(!format!("{err:?}").contains("secret-token"));
+        for blob in [vec![0x61, 0x00, 0x62], vec![0x00, 0xD8], marked] {
+            let err = decode(&blob).unwrap_err();
+            assert!(matches!(err, SecretError::Corrupt(_)));
+            let message = err.to_string();
+            assert!(message.contains("Credential Manager"), "{message}");
+            assert!(!message.contains("secrets file"), "{message}");
+            assert!(!message.contains("secret-token"), "{message}");
+            assert!(!format!("{err:?}").contains("secret-token"));
+        }
     }
 }

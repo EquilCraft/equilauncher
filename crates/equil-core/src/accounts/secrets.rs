@@ -23,7 +23,7 @@ pub enum SecretError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Lock(#[from] LockError),
-    #[error("the secrets file is unreadable: {0}")]
+    #[error("a stored secret is unreadable: {0}")]
     Corrupt(String),
 }
 
@@ -160,8 +160,8 @@ impl FileStore {
     }
 
     fn write(&self, map: &BTreeMap<String, Secret>) -> Result<()> {
-        let bytes =
-            serde_json::to_vec_pretty(map).map_err(|e| SecretError::Corrupt(e.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(map)
+            .map_err(|e| SecretError::Corrupt(format!("{}: {e}", self.path.display())))?;
         Ok(write_atomic(&self.path, &bytes, true)?)
     }
 
@@ -248,13 +248,13 @@ fn probe(store: &dyn SecretStore) -> Result<()> {
     match read? {
         Some(value) if value == probe => Ok(()),
         _ => Err(SecretError::Corrupt(
-            "the probe did not read back".to_owned(),
+            "the OS secret store did not return the probe".to_owned(),
         )),
     }
 }
 
 /// The OS secret store when it works, else `<dir>/secrets.json` and a warning.
-/// A failed probe is remembered in `<dir>/launcher.toml`. A working OS store
+/// The first probe is remembered in `<dir>/launcher.toml`. A working OS store
 /// keeps `<dir>/secrets.json` behind it for the values it refuses.
 pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore>, SecretBackend) {
     let keyring = KeyringStore::new(&format!("equilauncher {project_name}"));
@@ -263,14 +263,18 @@ pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore
 
 /// [`open_secret_store`] with the OS store given. The `secret_store` key of
 /// `<dir>/launcher.toml` decides:
-/// - no file or no key: probe `os`; on failure write `"file"` and use the file;
+/// - no file or no key: probe `os`, and write the result: `"os"` when it
+///   works, `"file"` (and use the file) when it fails. Other keys are kept and
+///   a failed write only warns;
 /// - `"file"`: `os` is never called;
 /// - `"os"`: probe `os`; on failure use the file for this run only;
 /// - an unusable file: a warning, then as `"os"`; the file is never rewritten.
 ///
 /// After a good probe the result is [`SecretBackend::Os`], and a value the OS
 /// store refuses (over the Windows limit, or any `set` error) lands in
-/// `<dir>/secrets.json` instead of failing. That never writes `launcher.toml`.
+/// `<dir>/secrets.json` instead of failing. That never writes `launcher.toml`:
+/// after the first probe, one failing run cannot switch the machine to the
+/// file.
 pub fn open_secret_store_with(
     os: Arc<dyn SecretStore>,
     dir: &Path,
@@ -285,21 +289,27 @@ pub fn open_secret_store_with(
     if pref == SecretStorePref::File {
         return file();
     }
+    let first = pref == SecretStorePref::Unset;
     match probe(os.as_ref()) {
-        Ok(()) => (
-            Arc::new(fallback::FallbackStore::new(
-                os,
-                FileStore::new(dir.join("secrets.json")),
-            )),
-            SecretBackend::Os,
-        ),
+        Ok(()) => {
+            if first {
+                local_config::remember(dir, SecretStorePref::Os);
+            }
+            (
+                Arc::new(fallback::FallbackStore::new(
+                    os,
+                    FileStore::new(dir.join("secrets.json")),
+                )),
+                SecretBackend::Os,
+            )
+        }
         Err(error) => {
             tracing::warn!(
                 "the OS secret store is unavailable ({error}); \
                  refresh tokens go to a private file in the data directory instead"
             );
-            if pref == SecretStorePref::Unset {
-                local_config::remember_file_store(dir);
+            if first {
+                local_config::remember(dir, SecretStorePref::File);
             }
             file()
         }
@@ -406,6 +416,30 @@ mod tests {
         fn delete(&self, _: &str) -> Result<()> {
             Ok(())
         }
+    }
+
+    /// Takes every write and returns nothing.
+    struct Forgetful;
+
+    impl SecretStore for Forgetful {
+        fn get(&self, _: &str) -> Result<Option<Secret>> {
+            Ok(None)
+        }
+        fn set(&self, _: &str, _: &Secret) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_probe_mismatch_names_the_os_store() {
+        let error = probe(&Forgetful).unwrap_err();
+        assert!(matches!(error, SecretError::Corrupt(_)));
+        let message = error.to_string();
+        assert!(message.contains("the OS secret store"), "{message}");
+        assert!(!message.contains("secrets file"), "{message}");
     }
 
     #[test]

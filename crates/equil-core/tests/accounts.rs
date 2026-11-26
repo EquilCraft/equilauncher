@@ -543,12 +543,30 @@ fn a_failing_probe_is_remembered_and_the_next_open_skips_the_os_store() {
 }
 
 #[test]
-fn a_working_os_store_writes_nothing() {
+fn a_first_working_probe_writes_os_and_keeps_other_keys() {
     let dir = TempDir::new().unwrap();
+    std::fs::write(launcher_toml(&dir), "other = 7\n").unwrap();
     let os = CountingStore::new(true);
     let (_, backend) = open_secret_store_with(os, dir.path());
     assert_eq!(backend, SecretBackend::Os);
-    assert!(!launcher_toml(&dir).exists());
+    let text = std::fs::read_to_string(launcher_toml(&dir)).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    assert_eq!(table["secret_store"].as_str(), Some("os"));
+    assert_eq!(table["other"].as_integer(), Some(7));
+}
+
+#[test]
+fn after_a_first_good_probe_a_failing_store_uses_the_file_and_leaves_launcher_toml_alone() {
+    let dir = TempDir::new().unwrap();
+    let (_, backend) = open_secret_store_with(CountingStore::new(true), dir.path());
+    assert_eq!(backend, SecretBackend::Os);
+    let before = std::fs::read(launcher_toml(&dir)).unwrap();
+
+    let failing = CountingStore::new(false);
+    let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert!(failing.calls() > 0);
+    assert_eq!(std::fs::read(launcher_toml(&dir)).unwrap(), before);
 }
 
 #[test]
@@ -647,7 +665,10 @@ async fn a_value_the_os_store_refuses_lands_in_secrets_json() {
     let kept = file.get(&key).unwrap().unwrap();
     assert!(kept.expose().len() > 16);
     assert!(os.get(&key).unwrap().is_none());
-    assert!(!env.data.path().join("launcher.toml").exists());
+    // Only the first probe wrote launcher.toml; the overflow did not touch it.
+    let text = std::fs::read_to_string(env.data.path().join("launcher.toml")).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    assert_eq!(table["secret_store"].as_str(), Some("os"));
 
     accounts.remove(uuid).await.unwrap();
     assert!(file.get(&key).unwrap().is_none());

@@ -40,8 +40,16 @@ impl SecretStore for FallbackStore {
                 Ok(())
             }
             Err(refusal) => {
-                // No silent loss: if the file fails too, the caller hears it.
-                self.file.set(key, secret)?;
+                // No silent loss: if the file fails too, the caller hears it,
+                // and so does the log, with the refusal that led here.
+                if let Err(error) = self.file.set(key, secret) {
+                    tracing::warn!(
+                        "the OS secret store refused {key} ({refusal}) and \
+                         {} failed too ({error})",
+                        self.file.path().display()
+                    );
+                    return Err(error);
+                }
                 tracing::warn!(
                     "the OS secret store refused {key} ({refusal}); \
                      it is kept in {} instead",
@@ -239,6 +247,21 @@ mod tests {
         store.set(KEY, &Secret::new(SHORT)).unwrap();
         assert!(store.set(KEY, &Secret::new(LONG)).is_err());
         assert_eq!(text(&store).as_deref(), Some(SHORT));
+    }
+
+    #[test]
+    fn when_both_stores_refuse_the_file_error_is_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = FakeOs::new(16);
+        os.refuse_all.store(true, Ordering::SeqCst);
+        fs::create_dir(dir.path().join("secrets.json.lock")).unwrap();
+        let store = FallbackStore::new(os, FileStore::new(dir.path().join("secrets.json")));
+        let error = store.set(KEY, &Secret::new(SHORT)).unwrap_err();
+        assert!(
+            matches!(error, SecretError::Io(_) | SecretError::Lock(_)),
+            "{error:?}"
+        );
+        assert!(!error.to_string().contains("keychain locked"), "{error}");
     }
 
     #[test]

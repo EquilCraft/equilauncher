@@ -1,6 +1,7 @@
 //! `<data>/launcher.toml`: what this machine has learned about itself.
 //! Today one key, `secret_store`: `"file"` skips the OS secret store, `"os"`
-//! tries it on every start.
+//! tries it on every start. The first probe writes whichever it found, so
+//! only that very first probe can switch a machine to the file.
 
 use std::fs;
 use std::io;
@@ -14,11 +15,11 @@ const KEY: &str = "secret_store";
 /// The value of `secret_store`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SecretStorePref {
-    /// No file or no key: probe, and remember a failure.
+    /// No file or no key: probe, and remember the result.
     Unset,
     /// Never touch the OS store.
     File,
-    /// Always probe; never write the file.
+    /// Always probe; never write the file again.
     Os,
 }
 
@@ -58,9 +59,15 @@ fn unusable(path: &Path, why: &dyn std::fmt::Display) -> SecretStorePref {
     SecretStorePref::Os
 }
 
-/// Records `secret_store = "file"`, keeping other keys. Only warns on failure.
-/// Call it only after [`read_pref`] returned [`SecretStorePref::Unset`].
-pub(super) fn remember_file_store(dir: &Path) {
+/// Records `secret_store = "file"` or `"os"`, keeping other keys. Only warns
+/// on failure. `Unset` has nothing to record and does nothing. Call it only
+/// after [`read_pref`] returned [`SecretStorePref::Unset`].
+pub(super) fn remember(dir: &Path, pref: SecretStorePref) {
+    let value = match pref {
+        SecretStorePref::Unset => return,
+        SecretStorePref::File => "file",
+        SecretStorePref::Os => "os",
+    };
     let path = path(dir);
     let mut table = match fs::read_to_string(&path) {
         Ok(text) => match text.parse::<toml::Table>() {
@@ -77,7 +84,7 @@ pub(super) fn remember_file_store(dir: &Path) {
             return;
         }
     };
-    table.insert(KEY.to_owned(), toml::Value::String("file".to_owned()));
+    table.insert(KEY.to_owned(), toml::Value::String(value.to_owned()));
     let text = match toml::to_string(&table) {
         Ok(text) => text,
         Err(e) => {
