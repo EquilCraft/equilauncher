@@ -30,6 +30,8 @@ use upload::{Counts, Source, Upload, upload_objects};
 pub enum PublishError {
     #[error("no profiles found: expected `<id>/profile.toml` in {}", .0.display())]
     NoProfiles(PathBuf),
+    #[error("profiles `{first}` and `{second}` differ only in letter case")]
+    ProfileIdCollision { first: ProfileId, second: ProfileId },
     #[error("{}: {reason}", path.display())]
     BadPath { path: PathBuf, reason: String },
     #[error("profile `{dir}`: {reason}")]

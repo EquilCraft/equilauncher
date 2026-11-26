@@ -206,6 +206,20 @@ fn discover(repo: &Path) -> Result<Vec<(ProfileId, PathBuf)>, PublishError> {
         found.push((id, dir));
     }
     found.sort();
+    // Report the first colliding pair in sorted order.
+    let mut seen: HashMap<String, &ProfileId> = HashMap::new();
+    let mut collision: Option<(ProfileId, ProfileId)> = None;
+    for (id, _) in &found {
+        if let Some(first) = seen.insert(id.folded(), id) {
+            let pair = (first.clone(), id.clone());
+            if collision.as_ref().is_none_or(|c| &pair < c) {
+                collision = Some(pair);
+            }
+        }
+    }
+    if let Some((first, second)) = collision {
+        return Err(PublishError::ProfileIdCollision { first, second });
+    }
     Ok(found)
 }
 

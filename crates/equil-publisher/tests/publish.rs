@@ -488,6 +488,21 @@ async fn a_symlink_in_the_java_dir_is_an_error() {
 }
 
 #[tokio::test]
+async fn profile_ids_differing_only_in_case_collide() {
+    let fx = Fixture::new();
+    let toml = fs::read(fx.path("alpha/profile.toml")).unwrap();
+    fx.write("Main/profile.toml", &toml);
+    fx.write("main/profile.toml", &toml);
+    let err = publish(fx.store(), &fx.options()).await.unwrap_err();
+    // A case-insensitive file system folds the two directories into one.
+    if let PublishError::ProfileIdCollision { first, second } = &err {
+        assert_eq!((first.as_str(), second.as_str()), ("Main", "main"));
+    } else {
+        assert!(fx.path("Main").join("profile.toml") == fx.path("main").join("profile.toml"));
+    }
+}
+
+#[tokio::test]
 async fn a_file_in_two_mod_groups_is_an_error() {
     let fx = Fixture::new();
     let toml = fs::read_to_string(fx.path("alpha/profile.toml")).unwrap();

@@ -1011,6 +1011,9 @@ async fn a_test_ref_needs_a_live_key_of_its_own_profile() {
         "/storage/%74est/profiles/beta/current.json",
         "/storage/test%2Fprofiles/beta/current.json",
         "/storage/test/profiles/%62eta/current.json",
+        "/storage/TEST/profiles/beta/current.json",
+        "/storage/Test/profiles/beta/current.json",
+        "/STORAGE/test/profiles/beta/current.json",
     ] {
         assert_eq!(
             status_of(&backend, &at(&format!("{encoded}?key={live}"))).await,

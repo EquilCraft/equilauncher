@@ -73,7 +73,7 @@ A relative path is a string of components joined with `/`. It is valid when all 
 
 Everything else is allowed: spaces, non-ASCII letters and components that start with a dot, such as `.hidden` or `...`. Paths are compared as exact, case-sensitive strings. A path is a prefix of another one by whole components: `a/b` is a prefix of `a/b/c`, but `a/b` is not a prefix of `a/bc`.
 
-A profile id names a profile. It is 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and it does not start with `.`. For example `main`, `Survival-1.20.1` and `a_b.c` are valid, while `.hidden`, `a b` and an empty string are not. The profile id is also the name of the profile directory of a client repository and a part of the storage keys of the profile.
+A profile id names a profile. It is 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and it does not start with `.`. Profile ids must differ regardless of letter case: `Main` and `main` cannot both exist. For example `main`, `Survival-1.20.1` and `a_b.c` are valid, while `.hidden`, `a b` and an empty string are not. The profile id is also the name of the profile directory of a client repository and a part of the storage keys of the profile.
 
 ## Platforms
 

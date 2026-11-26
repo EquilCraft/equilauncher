@@ -112,6 +112,7 @@ The publisher fails with an error that names the path when it finds any of the f
 | An overlap | A runtime directory that is the same as the `client/` directory of a profile of the repository, or lies inside it, or contains it. |
 | A file in two groups | A client file that belongs to two `[[mod_groups]]` entries with different ids. |
 | A bad profile directory | A name that is not a valid profile id. |
+| Profile ids that collide | Two profile directories whose names differ only in letter case, such as `Main` and `main`. |
 | A bad `profile.toml` | Invalid TOML, a missing required key, a key that is not listed in [profile.md](profile.md), a value of the wrong type or an invalid path. |
 | A `[platforms.java]` without `[java]` | A platform section names a Java edition, but the profile has no top-level `[java]` that gives the executable. |
 | A bad `publisher.toml` | Invalid TOML or a key that is not listed above. |

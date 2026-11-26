@@ -129,6 +129,11 @@ impl ProfileId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The ASCII-lowercased id: the key for comparing ids regardless of case.
+    pub fn folded(&self) -> String {
+        self.0.to_ascii_lowercase()
+    }
 }
 
 impl fmt::Display for ProfileId {
@@ -272,6 +277,11 @@ mod tests {
                 "input {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn folded_lowercases_ascii() {
+        assert_eq!(ProfileId::new("Main-1.20").unwrap().folded(), "main-1.20");
     }
 
     #[test]

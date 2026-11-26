@@ -55,7 +55,7 @@ pub(super) async fn guard_test_refs(
     let Some(segments) = decoded_segments(path) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let guarded = matches!(segments.as_slice(), [storage, test, ..] if storage == "storage" && test == "test");
+    let guarded = matches!(segments.as_slice(), [storage, test, ..] if storage.eq_ignore_ascii_case("storage") && test.eq_ignore_ascii_case("test"));
     // `..` could lead out of the guarded directory and back in.
     if segments.iter().any(|segment| segment == "..") {
         return StatusCode::FORBIDDEN.into_response();
@@ -64,8 +64,14 @@ pub(super) async fn guard_test_refs(
         return next.run(request).await;
     }
     let id = match segments.as_slice() {
-        [_, _, profiles, id, current]
-            if profiles == "profiles" && current == "current.json" && !path.contains('%') =>
+        // Only the exact lowercase spelling can open: any other case is
+        // refused, with or without a key.
+        [storage, test, profiles, id, current]
+            if storage == "storage"
+                && test == "test"
+                && profiles == "profiles"
+                && current == "current.json"
+                && !path.contains('%') =>
         {
             ProfileId::new(id).ok()
         }
