@@ -344,6 +344,7 @@ Run in the repository root and in `prestarter/`:
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings   # prestarter/: no --workspace
+cargo clippy -p equil-format --features embed --all-targets -- -D warnings   # root only
 cargo test --workspace                                  # prestarter/: no --workspace
 ```
 

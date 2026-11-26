@@ -9,11 +9,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The build-script side of `project`: checks the files of a launcher.toml.
+embed = ["dep:image"]
+
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
+image = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,5 +27,6 @@ toml.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 insta.workspace = true
 tempfile.workspace = true

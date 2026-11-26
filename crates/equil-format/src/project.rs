@@ -13,6 +13,9 @@ use url::Url;
 use crate::paths::ProfileId;
 use crate::sign::PublicKey;
 
+#[cfg(any(feature = "embed", test))]
+pub mod embed;
+
 /// The file name a build script writes into `OUT_DIR`.
 pub const GENERATED_FILE: &str = "equil_project.rs";
 /// The environment variable that sets the build number (the CI run).

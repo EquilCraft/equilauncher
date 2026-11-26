@@ -39,6 +39,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy (root)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (root, equil-format embed)
+        run: cargo clippy -p equil-format --features embed --all-targets -- -D warnings
       - name: Test (root)
         run: cargo test --workspace
 
