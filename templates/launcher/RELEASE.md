@@ -1,6 +1,6 @@
 # Releasing the launcher
 
-Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ only in the versions of the `actions/*` actions.
+Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ in the versions of the `actions/*` actions and in one extra Gitea-only step, "Install rustup", which installs rustup when the runner image lacks it.
 
 ## The workflow
 
@@ -79,7 +79,7 @@ Never commit a secret. The workflow reads each of them from the secrets store on
 
 ## Runner labels
 
-GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` and `macos-latest`. The Windows and macOS runners must run on the host (not in a container), and Windows needs Git Bash, rustup and the Windows SDK (signtool) when you sign. Gitea must support the version 4 artifact actions that its workflow uses.
+GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` and `macos-latest`. The Windows and macOS runners must run on the host (not in a container), and Windows needs Git Bash and the Windows SDK (signtool) when you sign. The Gitea jobs install rustup when the runner image lacks it. Gitea must support the version 4 artifact actions that its workflow uses.
 
 ## What is published and where
 

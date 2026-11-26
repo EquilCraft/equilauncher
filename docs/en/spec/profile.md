@@ -216,7 +216,7 @@ jvm_args = [
 ]
 game_args = [
     "--username", "${username}",
-    "--session", "${access_token}",
+    "--accessToken", "${access_token}",
     "--uuid", "${uuid}",
     "--version", "1.7.10",
     "--gameDir", "${game_dir}",

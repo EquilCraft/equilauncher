@@ -1,6 +1,6 @@
 # Выпуск лаунчера
 
-Каждый пуш в `main` (и каждый ручной запуск, `workflow_dispatch`) собирает лаунчер и престартер для всех целей, упаковывает их, подписывает, если заданы секреты подписи, и публикует релиз в ваше хранилище командой `equil-publisher publish-launcher`. Workflow: `.github/workflows/release.yml` для GitHub и `.gitea/workflows/release.yml` для Gitea. Задания и шаги у них одинаковые, различаются только версии действий `actions/*`.
+Каждый пуш в `main` (и каждый ручной запуск, `workflow_dispatch`) собирает лаунчер и престартер для всех целей, упаковывает их, подписывает, если заданы секреты подписи, и публикует релиз в ваше хранилище командой `equil-publisher publish-launcher`. Workflow: `.github/workflows/release.yml` для GitHub и `.gitea/workflows/release.yml` для Gitea. Задания и шаги у них одинаковые, различаются версии действий `actions/*` и один дополнительный шаг только для Gitea, «Install rustup», который устанавливает rustup, если его нет в образе раннера.
 
 ## Workflow
 
@@ -79,7 +79,7 @@ FreeBSD появится в одном из следующих этапов (M9)
 
 ## Метки раннеров
 
-GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` и `macos-latest`. Раннеры Windows и macOS должны работать на хосте (не в контейнере); для Windows нужны Git Bash, rustup и, если вы подписываете, Windows SDK (signtool). Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
+GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` и `macos-latest`. Раннеры Windows и macOS должны работать на хосте (не в контейнере); для Windows нужны Git Bash и, если вы подписываете, Windows SDK (signtool). Задания Gitea устанавливают rustup, если его нет в образе раннера. Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
 
 ## Что публикуется и куда
 
