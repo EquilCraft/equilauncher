@@ -27,7 +27,6 @@ pub fn key() -> SecretKey {
     SecretKey::from_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap()
 }
 
-/// A second fixed key, trusted by nobody.
 /// A config that trusts `key()` and talks to `backend_url`.
 pub fn config(backend_url: Url) -> Config {
     Config {
@@ -39,6 +38,7 @@ pub fn config(backend_url: Url) -> Config {
     }
 }
 
+/// A second fixed key, trusted by nobody.
 pub fn other_key() -> SecretKey {
     // 32 bytes of 0xff.
     SecretKey::from_base64("//////////////////////////////////////////8=").unwrap()

@@ -254,7 +254,7 @@ impl Render for Root {
             let model = self.model.read(cx);
             (model.route.clone(), model.overlay)
         };
-        let is_main = route == Route::Main;
+        let is_main = route.shows_main();
         let screen = self.screen(&route, window, cx);
 
         let mut root = div()

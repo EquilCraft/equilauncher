@@ -77,6 +77,15 @@ pub enum Route {
     Plugin(SharedString),
 }
 
+impl Route {
+    /// Whether the main screen is the base of the window: the overlays and the
+    /// add-account modal sit on it. A plugin route counts, as the main screen
+    /// shows when no plugin draws it.
+    pub fn shows_main(&self) -> bool {
+        matches!(self, Route::Main | Route::Plugin(_))
+    }
+}
+
 /// Why the login is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginReason {
@@ -770,6 +779,14 @@ mod tests {
         for (route, target) in cases {
             assert_eq!(select_target(false, None, &route), target, "{route:?}");
         }
+    }
+
+    #[test]
+    fn a_plugin_route_keeps_the_main_screen_as_the_base() {
+        assert!(Route::Main.shows_main());
+        assert!(Route::Plugin("shop".into()).shows_main());
+        assert!(!Route::Logs.shows_main());
+        assert!(!Route::Login(LoginReason::NoAccount).shows_main());
     }
 
     #[test]

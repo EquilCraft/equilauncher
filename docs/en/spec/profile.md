@@ -203,7 +203,7 @@ dir = "runtimes/zulu-21"
 
 ### A legacy profile
 
-This is a 1.7.10 style profile. It has no module path, and the native libraries differ per platform: each section has its own `natives_dir`, owns the files under it, and adds its own libraries to the class path.
+This is a 1.7.10 style profile. It has no module path, and the native libraries differ per platform: each section has its own `natives_dir`, owns the files under it, and adds its own libraries to the class path. The game arguments carry `--userProperties {}`: the 1.7.10 client does not start without it.
 
 ```toml profile
 main_class = "net.minecraft.launchwrapper.Launch"
@@ -222,6 +222,7 @@ game_args = [
     "--gameDir", "${game_dir}",
     "--assetsDir", "${game_assets}",
     "--assetIndex", "${asset_index}",
+    "--userProperties", "{}",
     "--tweakClass", "cpw.mods.fml.common.launcher.FMLTweaker",
 ]
 minecraft_version = "1.7.10"

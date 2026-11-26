@@ -42,18 +42,21 @@ If you rename a binary, change the variable too.
 
 Set them in the settings of the repository (GitHub: Settings, Secrets and variables, Actions; Gitea: Settings, Actions).
 
-Publishing, all required:
+Publishing, required:
 
 | Name | Kind | Meaning |
 | --- | --- | --- |
 | `EQUIL_STORAGE` | variable | Where to publish: a local directory, or `s3://bucket[/prefix]`. |
 | `EQUIL_SIGNING_KEY` | secret | The secret Ed25519 key of the project (made by `equil-publisher keygen`). Its public key goes to `public_keys` of `launcher.toml`. |
+
+Only when `EQUIL_STORAGE` is an `s3://` target. The publisher reads the `AWS_*` values only then; leave them unset for a local directory.
+
+| Name | Kind | Meaning |
+| --- | --- | --- |
 | `AWS_ACCESS_KEY_ID` | secret | The access key of the S3 storage. |
 | `AWS_SECRET_ACCESS_KEY` | secret | The secret key of the S3 storage. |
 | `AWS_REGION` | secret | The region of the bucket. Many S3-compatible services want `auto` or any fixed value. |
 | `AWS_ENDPOINT` | secret | The endpoint URL of the storage, for S3-compatible services. |
-
-The `AWS_*` values are read by the publisher only when `EQUIL_STORAGE` is an `s3://` target.
 
 Signing, all optional. A step runs only when its secrets are set; a build without them is unsigned, and the release still succeeds.
 

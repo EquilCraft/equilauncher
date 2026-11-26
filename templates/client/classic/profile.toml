@@ -48,6 +48,7 @@ game_args = [
     "--gameDir", "${game_dir}",
     "--assetsDir", "${game_assets}",
     "--assetIndex", "${asset_index}",
+    "--userProperties", "{}",
     "--tweakClass", "cpw.mods.fml.common.launcher.FMLTweaker",
 ]
 

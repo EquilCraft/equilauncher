@@ -22,7 +22,7 @@ Ordered steps from an empty repository to the first complete release.
 | M3 Demo backend: `serve --memory` | implemented; CI pending |
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | done (author approved the mockups) |
-| M6 GUI implementation and demo binary | implemented; the full flow on Windows, Linux and macOS and the idle measurement pending (author), see "Try the demo" and "Measure idle use" in the README; open: storage ETag, the `launcher.toml` RAM keys, Linux min = max window size |
+| M6 GUI implementation and demo binary | implemented; the full flow on Windows, Linux and macOS and the idle measurement pending (author), see "Try the demo" and "Measure idle use" in the README; open: storage ETag, Linux min = max window size; the `launcher.toml` RAM keys are read since M8 |
 | M7 Prestarter, self-update, release pipeline | implemented; the N→N+1 run on Windows, Linux (plain and AppImage), macOS and FreeBSD pending (author), see "Try the release pipeline" in the README |
 | M8 Plugin API and templates | implemented; the walkthrough in "Try the release pipeline" on Windows, Linux and macOS pending (author) |
 | M9 Platform hardening and compatibility matrix | not started |

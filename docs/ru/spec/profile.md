@@ -203,7 +203,7 @@ dir = "runtimes/zulu-21"
 
 ### Устаревший профиль
 
-Это профиль в стиле 1.7.10. В нём нет module path, а нативные библиотеки различаются по платформам: у каждой секции свой `natives_dir`, она владеет файлами под ним и добавляет в class path свои библиотеки.
+Это профиль в стиле 1.7.10. В нём нет module path, а нативные библиотеки различаются по платформам: у каждой секции свой `natives_dir`, она владеет файлами под ним и добавляет в class path свои библиотеки. В аргументах игры есть `--userProperties {}`: без него клиент 1.7.10 не запускается.
 
 ```toml profile
 main_class = "net.minecraft.launchwrapper.Launch"
@@ -222,6 +222,7 @@ game_args = [
     "--gameDir", "${game_dir}",
     "--assetsDir", "${game_assets}",
     "--assetIndex", "${asset_index}",
+    "--userProperties", "{}",
     "--tweakClass", "cpw.mods.fml.common.launcher.FMLTweaker",
 ]
 minecraft_version = "1.7.10"

@@ -65,6 +65,12 @@ fn classic_has_forge_and_per_platform_natives() {
             .windows(2)
             .any(|w| w == ["--tweakClass", "cpw.mods.fml.common.launcher.FMLTweaker"])
     );
+    // 1.7.10 does not start without it.
+    assert!(
+        p.game_args
+            .windows(2)
+            .any(|w| w == ["--userProperties", "{}"])
+    );
     let oses: Vec<_> = p.platforms.iter().map(|s| s.os).collect();
     assert_eq!(oses.len(), 3);
     assert!(p.platforms.iter().all(|s| s.natives_dir.is_some()));

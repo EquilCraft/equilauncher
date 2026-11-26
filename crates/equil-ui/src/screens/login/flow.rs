@@ -50,7 +50,7 @@ impl LauncherModel {
     fn login_visible(&self, host: Host) -> bool {
         match host {
             Host::Route(reason) => self.route == Route::Login(reason),
-            Host::Modal => self.route == Route::Main && self.overlay == Some(Overlay::AddAccount),
+            Host::Modal => self.route.shows_main() && self.overlay == Some(Overlay::AddAccount),
         }
     }
 
