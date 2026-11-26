@@ -8,23 +8,31 @@
 //! to the prestarter's path: the staged file must match the artifact of the
 //! saved, signed release.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use equil_format::FormatError;
 use equil_format::hash::{Blake3Hash, hash_file};
 use equil_format::install::{
-    ARG_DEBUG, InstallRecord, PRESTARTER_LOCK, RECORD_FILE, RELEASE_FILE, RELEASE_REF_FILE,
-    STAGED_PRESTARTER,
+    APPIMAGE_ENV, ARG_DEBUG, InstallRecord, PRESTARTER_LOCK, RECORD_FILE, RELEASE_FILE,
+    RELEASE_REF_FILE, STAGED_PRESTARTER,
 };
 use equil_format::platform::Platform;
 use equil_format::release::{ArtifactKind, ReleaseError, ReleaseManifest};
 use equil_format::sign::PublicKey;
 use equil_format::signed_ref::SignedRef;
 use tokio::sync::watch;
+
+/// How long a replacement is retried while Windows denies access, e.g. while
+/// the exiting prestarter's file is still locked.
+const REPLACE_RETRY_FOR: Duration = Duration::from_secs(2);
+const REPLACE_RETRY_PAUSE: Duration = Duration::from_millis(50);
+const OLD_SUFFIX: &str = ".old";
 
 /// What [`update_prestarter`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +102,7 @@ pub fn follow(install_dir: PathBuf, trusted: Vec<PublicKey>) -> PrestarterWatch 
                     }
                 };
                 exited_tx.send_replace(true);
+                remove_aside_files(&install_dir);
                 let outcome = match Platform::current() {
                     Some(platform) => update_prestarter(&install_dir, &trusted, platform),
                     None => Ok(PrestarterUpdate::UpToDate),
@@ -241,9 +250,29 @@ fn verified_artifact(
     Ok(artifact.hash)
 }
 
-/// Copies `staged` next to `target`, gives the copy the target's permissions
-/// and renames it over the target.
+/// Puts `staged` over `target`. Windows may deny access for a moment while the
+/// old file is still in use, so it is retried for a short time there.
 fn replace(staged: &Path, target: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + REPLACE_RETRY_FOR;
+    loop {
+        match replace_once(staged, target) {
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(REPLACE_RETRY_PAUSE);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Copies `staged` next to `target`, gives the copy the target's permissions
+/// and renames it over the target. On Windows, a target that cannot be
+/// replaced is moved aside to `<name>.<millis>.old` first (a running
+/// executable can be renamed but not overwritten).
+fn replace_once(staged: &Path, target: &Path) -> io::Result<()> {
     let permissions = fs::metadata(target)?.permissions();
     let name = target
         .file_name()
@@ -253,12 +282,64 @@ fn replace(staged: &Path, target: &Path) -> io::Result<()> {
     let result = (|| {
         fs::copy(staged, &temp)?;
         fs::set_permissions(&temp, permissions)?;
-        fs::rename(&temp, target)
+        match fs::rename(&temp, target) {
+            Err(e) if cfg!(windows) => rename_after_aside(&temp, target).map_err(|_| e),
+            result => result,
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Moves `target` aside and renames `temp` into its place. When that fails,
+/// the old file goes back.
+fn rename_after_aside(temp: &Path, target: &Path) -> io::Result<()> {
+    let aside = move_aside(target)?;
+    fs::rename(temp, target).inspect_err(|_| {
+        let _ = fs::rename(&aside, target);
+    })
+}
+
+/// Renames `path` to `<name>.<millis>.old` and returns the new path.
+fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let mut name = path.file_name().map(OsString::from).unwrap_or_default();
+    name.push(format!(".{millis}{OLD_SUFFIX}"));
+    let aside = path.with_file_name(name);
+    fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// Best effort: deletes `<name>.<millis>.old` files next to the recorded
+/// prestarter. Only plain files go; a link is never followed.
+fn remove_aside_files(install_dir: &Path) {
+    let Ok(Some((target, _))) = recorded_prestarter(install_dir) else {
+        return;
+    };
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{}.", name.to_string_lossy());
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else { continue };
+        let is_aside = file
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(OLD_SUFFIX))
+            .is_some_and(|millis| !millis.is_empty() && millis.bytes().all(|b| b.is_ascii_digit()));
+        // `file_type` does not follow links.
+        if is_aside && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Starts the prestarter of the install record, detached from the launcher:
@@ -275,6 +356,11 @@ pub fn start_prestarter(install_dir: &Path, debug: bool) -> Result<(), Prestarte
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // The launcher may run from an AppImage; the prestarter must not take
+    // that for its own location.
+    for name in APPIMAGE_ENV {
+        command.env_remove(name);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

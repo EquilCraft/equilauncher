@@ -11,7 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use equil_format::channel::{LOCK_FILE, MAX_LINE_BYTES, Reply, Request};
-use equil_format::install::{ARG_DEBUG, ARG_FROM_PRESTARTER};
+use equil_format::install::{APPIMAGE_ENV, ARG_DEBUG, ARG_FROM_PRESTARTER};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::{Instant, sleep, timeout};
@@ -24,9 +24,6 @@ const LOCK_PROBE: Duration = Duration::from_millis(100);
 const EXIT_POLL: Duration = Duration::from_millis(25);
 /// Linux shells report a command that cannot be run with this status.
 const EXIT_CONFLICT: i32 = 127;
-/// Environment of the prestarter's own AppImage; it must not leak into the
-/// launcher, which may be an AppImage of its own.
-const APPIMAGE_ENV: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
 
 #[derive(Debug, Error)]
 pub enum LinkError {

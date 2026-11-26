@@ -243,10 +243,15 @@ pub fn is_current(path: &Path, artifact: &Artifact) -> bool {
     hash_file(path).is_ok_and(|(hash, size)| hash == artifact.hash && size == artifact.size)
 }
 
-/// A plain file name (see [`is_plain_file_name`]) and none of the
-/// install directory's own files.
+/// A plain file name (see [`is_plain_file_name`]), none of the install
+/// directory's own files and no leftover suffix.
 fn check_name(name: &str) -> Result<(), InstallError> {
-    if !is_plain_file_name(name) || RESERVED.contains(&name) {
+    // `*.part` and `*.old` are leftovers the next start deletes.
+    if !is_plain_file_name(name)
+        || RESERVED.contains(&name)
+        || name.ends_with(PART_SUFFIX)
+        || name.ends_with(OLD_SUFFIX)
+    {
         return Err(InstallError::InvalidFileName(name.to_owned()));
     }
     Ok(())
@@ -446,6 +451,8 @@ mod tests {
             "install.json",
             "prestarter.new",
             "launcher.lock",
+            "game.old",
+            "game.part",
         ] {
             let a = artifact(bad, b"x");
             assert!(

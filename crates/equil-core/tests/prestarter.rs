@@ -343,3 +343,54 @@ fn start_prestarter_needs_a_recorded_prestarter() {
     fs::remove_file(s.install.join(RECORD_FILE)).unwrap();
     assert!(start_prestarter(&s.install, false).is_err());
 }
+
+#[test]
+fn follow_deletes_the_files_moved_aside_next_to_the_prestarter() {
+    let s = setup(Platform::current().unwrap());
+    let bin = s.target.parent().unwrap();
+    for name in ["prestarter.1700000000000.old", "prestarter.5.old"] {
+        fs::write(bin.join(name), b"old").unwrap();
+    }
+    // Not leftovers of the prestarter: other names, other directories.
+    for name in [
+        "prestarter.old",
+        "prestarter.x.old",
+        "other.5.old",
+        "prestarter.5",
+    ] {
+        fs::write(bin.join(name), b"keep").unwrap();
+    }
+    fs::write(s.install.join("prestarter.5.old"), b"keep").unwrap();
+
+    let mut watch = follow(s.install.clone(), s.trusted());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        timeout(
+            Duration::from_secs(5),
+            watch.update.wait_for(|outcome| outcome.is_some()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+
+    let mut names: Vec<_> = fs::read_dir(bin)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "other.5.old",
+            "prestarter",
+            "prestarter.5",
+            "prestarter.old",
+            "prestarter.x.old"
+        ]
+    );
+    assert!(s.install.join("prestarter.5.old").exists());
+}

@@ -32,6 +32,11 @@ pub const ARG_FROM_PRESTARTER: &str = "--from-prestarter";
 /// Turns on the log files of both programs.
 pub const ARG_DEBUG: &str = "--debug";
 
+/// Environment an AppImage sets for its own process. The prestarter and the
+/// launcher must not pass it on to each other, or the child would take the
+/// parent's AppImage for its own location.
+pub const APPIMAGE_ENV: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
+
 /// `<default_root>/launcher`.
 pub fn install_dir(default_root: &Path) -> PathBuf {
     default_root.join(INSTALL_DIR)
