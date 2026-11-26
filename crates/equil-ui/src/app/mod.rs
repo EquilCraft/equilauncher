@@ -11,6 +11,8 @@ mod login_layout;
 mod model;
 mod root;
 mod session;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -135,13 +137,19 @@ fn start_app(config: &Rc<AppConfig>, cx: &mut App) -> anyhow::Result<()> {
     lifecycle::keep_alive(&model, cx);
     lifecycle::listen_single(&model, cx);
     lifecycle::start_tray(&model, cx);
+    start_model(&model, cx);
+    Ok(())
+}
+
+/// Runs the start hooks of the plugins in order, then starts the model.
+pub(crate) fn start_model(model: &gpui::Entity<LauncherModel>, cx: &mut App) {
     model.update(cx, |model, cx| {
+        let config = Rc::clone(&model.config);
         for plugin in &config.plugins {
             plugin.start(model, cx);
         }
         model.start(cx);
     });
-    Ok(())
 }
 
 /// Set once the first window has drawn; a window opened later from the tray
@@ -185,7 +193,33 @@ pub fn open_main_window(
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{self, Recorder, lines};
     use super::*;
+
+    #[gpui::test]
+    fn start_model_runs_the_start_hooks_in_order_before_the_model_starts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (plugins, log) = Recorder::plugins(&["first", "second"]);
+        let (_dir, model) = test_support::model(cx, plugins);
+
+        cx.update(|cx| start_model(&model, cx));
+        cx.run_until_parked();
+
+        // Both hooks saw the splash and no core: they run before `start`.
+        assert_eq!(
+            lines(&log),
+            [
+                "first start route=Starting core=false",
+                "second start route=Starting core=false",
+            ]
+        );
+        // An empty data directory has no backend yet.
+        assert_eq!(
+            model.read_with(cx, |model, _| model.route.clone()),
+            Route::DemoSetup
+        );
+    }
 
     #[test]
     fn the_first_frame_line_counts_whole_milliseconds() {

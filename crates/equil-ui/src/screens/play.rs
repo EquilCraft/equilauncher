@@ -321,8 +321,10 @@ mod tests {
     use std::sync::Arc;
 
     use equil_core::game::GameExit;
+    use uuid::Uuid;
 
     use super::*;
+    use crate::app::test_support::{self, Recorder, lines};
 
     #[test]
     fn a_queued_play_starts_only_after_a_cancel_for_the_same_account_and_server() {
@@ -340,5 +342,39 @@ mod tests {
         for end in [&exited, &failed] {
             assert!(!queued_play_starts(end, true, true));
         }
+    }
+
+    /// A game the launcher stopped for tampering: it has a dialog of its own.
+    fn tampered() -> GameEnd {
+        GameEnd::Exited(GameExit {
+            code: None,
+            tampered: Some(std::path::PathBuf::from("mods/a.jar")),
+            stopped: false,
+            session_ok: true,
+        })
+    }
+
+    #[gpui::test]
+    fn game_ended_runs_the_hooks_in_order_before_the_launchers_own_result(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (plugins, log) = Recorder::plugins(&["first", "second"]);
+        let (_dir, model) = test_support::model(cx, plugins);
+        let key = GameKey {
+            profile_id: "main".to_owned(),
+            account: Uuid::nil(),
+        };
+
+        model.update(cx, |model, cx| model.game_ended(key, &tampered(), cx));
+
+        // No dialog while the hooks run; the result's dialog comes after them.
+        assert_eq!(
+            lines(&log),
+            [
+                "first game_ended main dialogs=0",
+                "second game_ended main dialogs=0"
+            ]
+        );
+        assert_eq!(model.read_with(cx, |model, _| model.dialogs.len()), 1);
     }
 }

@@ -62,7 +62,9 @@ pub trait Plugin: Send + Sync + 'static {
     /// Draws the screen of `route` instead of the built-in one. Runs on the UI
     /// thread at every render of the window; the first plugin that returns
     /// `Some` wins. A [`Route::Plugin`] that no plugin draws shows the main
-    /// screen.
+    /// screen, and Ctrl+A selects in it. On a screen a plugin draws, Ctrl+A is
+    /// left to the app-wide handler, which selects where the pointer last was,
+    /// unless a dialog or an overlay is on top.
     fn screen(
         &self,
         _route: &Route,
@@ -192,5 +194,102 @@ mod tests {
         assert_eq!(ids, ["main-a-b", "-a-b", "-b"]);
         assert_eq!(*first.seen.lock().unwrap(), ["Steve"]);
         assert_eq!(*second.seen.lock().unwrap(), ["Steve"]);
+    }
+
+    /// Adds an argument and an environment variable named after itself.
+    struct Launcher(&'static str);
+
+    impl Plugin for Launcher {
+        fn pre_launch(&self, info: &LaunchInfo<'_>, command: &mut CommandSpec) {
+            command.args.push(format!("{}:{}", self.0, info.profile_id));
+            command.env.push((self.0.to_owned(), "1".to_owned()));
+        }
+    }
+
+    fn command() -> CommandSpec {
+        use equil_api::Secret;
+        use equil_core::launch::{LaunchContext, build_command};
+        use equil_format::manifest::{JavaRef, Launch};
+        use equil_format::paths::RelPath;
+        use equil_format::platform::{Arch, Os, Platform};
+
+        let launch = Launch {
+            main_class: "Main".to_owned(),
+            classpath: Vec::new(),
+            module_path: Vec::new(),
+            jvm_args: Vec::new(),
+            game_args: Vec::new(),
+            natives_dir: None,
+            working_dir: None,
+            auth_jvm_arg: None,
+            java: Some(JavaRef {
+                dir: RelPath::new("jre").unwrap(),
+                executable: RelPath::new("bin/java").unwrap(),
+            }),
+            platforms: Vec::new(),
+        };
+        let ctx = LaunchContext {
+            platform: Platform {
+                os: Os::Linux,
+                arch: Arch::X86_64,
+            },
+            game_dir: PathBuf::from("/data/clients/p"),
+            java_root: PathBuf::from("/data/java"),
+            assets: None,
+            username: "Steve".to_owned(),
+            uuid: Uuid::nil(),
+            game_token: Secret::new("tok"),
+            max_memory_mib: 1024,
+            session_values: Default::default(),
+        };
+        build_command(&launch, &ctx).unwrap()
+    }
+
+    #[test]
+    fn the_launch_hooks_of_two_plugins_apply_in_order_to_one_command() {
+        use equil_format::manifest::Manifest;
+        use equil_format::paths::ProfileId;
+
+        let plugins: Vec<Arc<dyn Plugin>> = vec![Arc::new(Launcher("a")), Arc::new(Launcher("b"))];
+        let hooks = launch_hooks(&plugins);
+        assert_eq!(hooks.len(), 2);
+
+        let mut spec = command();
+        let before = spec.args.clone();
+        let manifest = Manifest::new(
+            ProfileId::new("main").unwrap(),
+            1,
+            equil_format::manifest::Launch {
+                main_class: "Main".to_owned(),
+                classpath: Vec::new(),
+                module_path: Vec::new(),
+                jvm_args: Vec::new(),
+                game_args: Vec::new(),
+                natives_dir: None,
+                working_dir: None,
+                auth_jvm_arg: None,
+                java: None,
+                platforms: Vec::new(),
+            },
+        );
+        let account = AccountInfo {
+            uuid: Uuid::nil(),
+            username: "Steve".to_owned(),
+            skin_url: None,
+        };
+        let info = LaunchInfo {
+            profile_id: "main",
+            account: &account,
+            manifest: &manifest,
+            game_dir: std::path::Path::new("/data/clients/main"),
+        };
+        for hook in &hooks {
+            hook.pre_launch(&info, &mut spec);
+        }
+        let mut expected = before;
+        expected.extend(["a:main".to_owned(), "b:main".to_owned()]);
+        assert_eq!(spec.args, expected);
+        let names: Vec<_> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
     }
 }

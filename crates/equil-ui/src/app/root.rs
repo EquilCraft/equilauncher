@@ -72,8 +72,10 @@ impl Root {
         let model = &self.model;
         // A clone: a plugin gets the model and may read the config through it.
         let config = Rc::clone(&model.read(cx).config);
+        model.read(cx).plugin_screen.set(false);
         for plugin in &config.plugins {
             if let Some(screen) = plugin.screen(route, model, window, cx) {
+                model.read(cx).plugin_screen.set(true);
                 return screen;
             }
         }
@@ -289,7 +291,86 @@ impl Render for Root {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use gpui::AppContext as _;
+
     use super::*;
+    use crate::app::test_support;
+    use crate::plugin::Plugin;
+
+    /// Draws the plugin route `draws`, when it has one, and counts its asks.
+    struct Screens {
+        draws: Option<&'static str>,
+        asked: AtomicUsize,
+    }
+
+    impl Screens {
+        fn new(draws: Option<&'static str>) -> Arc<Self> {
+            Arc::new(Self {
+                draws,
+                asked: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl Plugin for Screens {
+        fn screen(
+            &self,
+            route: &Route,
+            _model: &Entity<LauncherModel>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Option<AnyElement> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            match (route, self.draws) {
+                (Route::Plugin(name), Some(draws)) if name.as_ref() == draws => {
+                    Some(div().into_any_element())
+                }
+                _ => None,
+            }
+        }
+    }
+
+    /// Renders `window` now.
+    fn draw(cx: &mut gpui::TestAppContext, window: gpui::WindowHandle<Root>) {
+        cx.update_window(window.into(), |_, window, cx| {
+            let needed = window.draw(cx);
+            needed.clear(cx);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn ctrl_a_on_a_plugin_route_follows_who_draws_it(cx: &mut gpui::TestAppContext) {
+        let (first, second) = (Screens::new(None), Screens::new(Some("shop")));
+        let plugins: Vec<Arc<dyn Plugin>> = vec![first.clone(), second.clone()];
+        let (_dir, model) = test_support::model(cx, plugins);
+        let window = cx.add_window(|window, cx| Root::new(model.clone(), window, cx));
+        let area =
+            |cx: &mut gpui::TestAppContext| model.read_with(cx, |model, _| model.select_all_area());
+
+        // The second plugin draws "shop", after the first said None.
+        model.update(cx, |model, cx| {
+            model.set_route(Route::Plugin("shop".into()), cx)
+        });
+        draw(cx, window);
+        assert!(first.asked.load(Ordering::SeqCst) > 0, "asked first");
+        assert!(second.asked.load(Ordering::SeqCst) > 0);
+        assert!(model.read_with(cx, |model, _| model.plugin_screen.get()));
+        assert!(area(cx).is_none(), "a plugin's screen is left to the app");
+
+        // Nobody draws "other": the main screen shows, and Ctrl+A selects in it.
+        model.update(cx, |model, cx| {
+            model.set_route(Route::Plugin("other".into()), cx)
+        });
+        draw(cx, window);
+        assert!(!model.read_with(cx, |model, _| model.plugin_screen.get()));
+        let main = model.read_with(cx, |model, _| model.main.area());
+        assert!(main.is_some(), "the main screen drew");
+        assert_eq!(area(cx), main);
+    }
 
     #[test]
     fn the_title_is_the_branding_name_else_the_backends() {

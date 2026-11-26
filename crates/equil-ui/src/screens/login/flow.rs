@@ -375,3 +375,77 @@ fn open_in_browser(url: &url::Url) {
         tracing::warn!("cannot open the browser: {error}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use equil_api::client::ApiClient;
+    use equil_core::accounts::{Accounts, MemoryStore};
+    use equil_publisher::serve::{ServeOptions, spawn};
+
+    use super::*;
+    use crate::app::test_support::{self, Recorder, lines};
+
+    /// Signs "Steve" in through `serve --memory`'s form step, on a MemoryStore.
+    /// The runtime keeps the backend alive until it is dropped.
+    fn steve(runtime: &tokio::runtime::Runtime) -> ActiveAccount {
+        let storage = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        runtime.block_on(async {
+            let server = spawn(ServeOptions {
+                storage_dir: storage.path().to_owned(),
+                bind: "127.0.0.1:0".parse().unwrap(),
+                extra_step: None,
+                access_ttl: Duration::from_secs(900),
+                session_ttl: Duration::from_secs(300),
+                testers: BTreeSet::new(),
+                ref_key_ttl: Duration::from_secs(300),
+            })
+            .await
+            .unwrap();
+            let api = ApiClient::new(server.base_url.clone()).unwrap();
+            let accounts =
+                Accounts::new(api, data.path().to_owned(), Arc::new(MemoryStore::new()), 3);
+            let mut flow = accounts.begin_login();
+            let LoginProgress::Step(step) = flow.start().await.unwrap() else {
+                panic!("the first call must return a step");
+            };
+            assert_eq!(step.kind, StepKind::Form);
+            let values: BTreeMap<String, String> = [("username", "Steve"), ("password", "pw")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            match flow.submit(values).await.unwrap() {
+                LoginProgress::Done(account) => account,
+                LoginProgress::Step(step) => panic!("unexpected step {step:?}"),
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn login_done_runs_the_login_hooks_in_order_once_per_login(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let account = steve(&runtime);
+        let uuid = account.info().uuid;
+        let (plugins, log) = Recorder::plugins(&["first", "second"]);
+        let (_dir, model) = test_support::model(cx, plugins);
+
+        model.update(cx, |model, cx| model.login_done(account, cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            lines(&log),
+            [
+                format!("first login {uuid}"),
+                format!("second login {uuid}")
+            ]
+        );
+    }
+}

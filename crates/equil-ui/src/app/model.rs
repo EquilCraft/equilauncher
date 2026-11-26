@@ -1,6 +1,7 @@
 //! The launcher's state in one GPUI entity, and the parts of it every screen
 //! shares: routes, notices, dialogs, overlays, settings and the core.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -220,12 +221,17 @@ pub enum SelectTarget {
     Demo,
     Login,
     Main,
-    /// A plugin's screen has no selection area of ours.
+    /// No view of ours. [`select_target`] no longer returns it: a route no
+    /// plugin draws shows the main screen, which is [`SelectTarget::Main`].
+    /// A screen a plugin does draw is told apart by
+    /// [`LauncherModel::select_all_area`], which gives no area for it.
     Nothing,
 }
 
 /// Ctrl+A acts on the top dialog, else the overlay, else the logs, else the
-/// main content of the route.
+/// main content of the route. A [`Route::Plugin`] shows the main screen unless
+/// a plugin draws it, so it gives [`SelectTarget::Main`] here;
+/// [`LauncherModel::select_all_area`] knows whether a plugin does.
 pub fn select_target(has_dialog: bool, overlay: Option<Overlay>, route: &Route) -> SelectTarget {
     if has_dialog {
         return SelectTarget::Dialog;
@@ -241,8 +247,7 @@ pub fn select_target(has_dialog: bool, overlay: Option<Overlay>, route: &Route) 
         Route::Starting | Route::StartFailed(_) => SelectTarget::Start,
         Route::DemoSetup => SelectTarget::Demo,
         Route::Login(_) => SelectTarget::Login,
-        Route::Main => SelectTarget::Main,
-        Route::Plugin(_) => SelectTarget::Nothing,
+        Route::Main | Route::Plugin(_) => SelectTarget::Main,
     }
 }
 
@@ -301,6 +306,9 @@ pub struct LauncherModel {
     pub dialogs: Vec<Dialog>,
     pub overlay: Option<Overlay>,
     pub window: Option<WindowHandle<Root>>,
+    /// Whether a plugin drew the screen of the last frame. Set by `Root` at
+    /// every render; Ctrl+A on such a screen is left to the app-wide handler.
+    pub(crate) plugin_screen: Cell<bool>,
 
     pub start: StartState,
     pub demo: DemoState,
@@ -335,6 +343,15 @@ impl LauncherModel {
     /// when the directory cannot be used.
     pub fn create(config: Rc<AppConfig>, cx: &mut App) -> anyhow::Result<Entity<Self>> {
         let default_root = data_dir::default_root(&config.project_name)?;
+        Self::create_at(config, default_root, cx)
+    }
+
+    /// [`Self::create`] on a given default data directory.
+    pub(crate) fn create_at(
+        config: Rc<AppConfig>,
+        default_root: PathBuf,
+        cx: &mut App,
+    ) -> anyhow::Result<Entity<Self>> {
         let layout = data_dir::resolve(&default_root)?;
         let lock = InstanceLock::acquire(&default_root)?;
         Ok(cx.new(|cx| {
@@ -360,6 +377,7 @@ impl LauncherModel {
                 dialogs: Vec::new(),
                 overlay: None,
                 window: None,
+                plugin_screen: Cell::new(false),
                 start: Default::default(),
                 demo: Default::default(),
                 login: Default::default(),
@@ -711,8 +729,12 @@ impl LauncherModel {
             .collect()
     }
 
-    /// The selection area Ctrl+A acts on right now.
+    /// The selection area Ctrl+A acts on right now. None when a plugin draws
+    /// the screen and nothing is over it: the app-wide handler takes the key.
     pub fn select_all_area(&self) -> Option<Entity<SelectionArea>> {
+        if self.dialogs.is_empty() && self.overlay.is_none() && self.plugin_screen.get() {
+            return None;
+        }
         match select_target(!self.dialogs.is_empty(), self.overlay, &self.route) {
             SelectTarget::Dialog => self.dialogs.last().map(|dialog| dialog.area.clone()),
             SelectTarget::Accounts => self.accounts_ui.area(),
@@ -774,11 +796,22 @@ mod tests {
             (Route::DemoSetup, SelectTarget::Demo),
             (Route::Login(LoginReason::NoAccount), SelectTarget::Login),
             (Route::Main, SelectTarget::Main),
-            (Route::Plugin("shop".into()), SelectTarget::Nothing),
+            (Route::Plugin("shop".into()), SelectTarget::Main),
         ];
         for (route, target) in cases {
             assert_eq!(select_target(false, None, &route), target, "{route:?}");
         }
+    }
+
+    #[test]
+    fn ctrl_a_on_a_plugin_route_selects_in_the_main_screen_it_shows() {
+        let route = Route::Plugin("shop".into());
+        assert_eq!(select_target(false, None, &route), SelectTarget::Main);
+        assert_eq!(
+            select_target(false, Some(Overlay::Settings), &route),
+            SelectTarget::Settings
+        );
+        assert_eq!(select_target(true, None, &route), SelectTarget::Dialog);
     }
 
     #[test]
