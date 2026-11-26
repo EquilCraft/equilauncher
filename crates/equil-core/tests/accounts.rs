@@ -602,3 +602,54 @@ fn an_unusable_file_is_never_rewritten() {
         assert_eq!(backend, SecretBackend::Os, "{text}");
     }
 }
+
+/// An OS store double that refuses values over `limit` bytes, like Windows.
+struct LimitedStore {
+    limit: usize,
+    inner: MemoryStore,
+}
+
+impl SecretStore for LimitedStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        self.inner.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<(), SecretError> {
+        if secret.expose().len() > self.limit {
+            return Err(SecretError::Unavailable("value too long".to_owned()));
+        }
+        self.inner.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn a_value_the_os_store_refuses_lands_in_secrets_json() {
+    let env = Env::new(|_| {}).await;
+    // The 5-byte probe passes; a refresh token does not.
+    let os = Arc::new(LimitedStore {
+        limit: 16,
+        inner: MemoryStore::new(),
+    });
+    let (store, backend) = open_secret_store_with(os.clone(), env.data.path());
+    assert_eq!(backend, SecretBackend::Os);
+    let accounts = Accounts::new(env.api.clone(), env.data.path().to_owned(), store, 3);
+
+    let active = log_in(&accounts, "Steve").await.unwrap();
+    let uuid = active.info().uuid;
+    let key = format!("refresh:{uuid}");
+    accounts.activate(uuid).await.unwrap();
+
+    let file = FileStore::new(env.data.path().join("secrets.json"));
+    let kept = file.get(&key).unwrap().unwrap();
+    assert!(kept.expose().len() > 16);
+    assert!(os.get(&key).unwrap().is_none());
+    assert!(!env.data.path().join("launcher.toml").exists());
+
+    accounts.remove(uuid).await.unwrap();
+    assert!(file.get(&key).unwrap().is_none());
+    assert!(os.get(&key).unwrap().is_none());
+}

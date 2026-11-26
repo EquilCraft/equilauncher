@@ -152,9 +152,8 @@ impl FileStore {
 
     fn read(&self) -> Result<BTreeMap<String, Secret>> {
         match fs::read(&self.path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|e| SecretError::Corrupt(e.to_string()))
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| SecretError::Corrupt(format!("{}: {e}", self.path.display()))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(e) => Err(e.into()),
         }
@@ -235,6 +234,8 @@ impl SecretStore for MemoryStore {
     }
 }
 
+mod fallback;
+
 const PROBE_KEY: &str = "probe";
 
 /// Writes, reads and deletes a probe key; any failure means the store is not
@@ -253,7 +254,8 @@ fn probe(store: &dyn SecretStore) -> Result<()> {
 }
 
 /// The OS secret store when it works, else `<dir>/secrets.json` and a warning.
-/// A failed probe is remembered in `<dir>/launcher.toml`.
+/// A failed probe is remembered in `<dir>/launcher.toml`. A working OS store
+/// keeps `<dir>/secrets.json` behind it for the values it refuses.
 pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore>, SecretBackend) {
     let keyring = KeyringStore::new(&format!("equilauncher {project_name}"));
     open_secret_store_with(Arc::new(keyring), dir)
@@ -265,6 +267,10 @@ pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore
 /// - `"file"`: `os` is never called;
 /// - `"os"`: probe `os`; on failure use the file for this run only;
 /// - an unusable file: a warning, then as `"os"`; the file is never rewritten.
+///
+/// After a good probe the result is [`SecretBackend::Os`], and a value the OS
+/// store refuses (over the Windows limit, or any `set` error) lands in
+/// `<dir>/secrets.json` instead of failing. That never writes `launcher.toml`.
 pub fn open_secret_store_with(
     os: Arc<dyn SecretStore>,
     dir: &Path,
@@ -280,7 +286,13 @@ pub fn open_secret_store_with(
         return file();
     }
     match probe(os.as_ref()) {
-        Ok(()) => (os, SecretBackend::Os),
+        Ok(()) => (
+            Arc::new(fallback::FallbackStore::new(
+                os,
+                FileStore::new(dir.join("secrets.json")),
+            )),
+            SecretBackend::Os,
+        ),
         Err(error) => {
             tracing::warn!(
                 "the OS secret store is unavailable ({error}); \
