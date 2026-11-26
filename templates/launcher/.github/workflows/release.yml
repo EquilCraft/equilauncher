@@ -26,7 +26,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # FreeBSD comes with M9.
         include:
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
@@ -221,6 +220,16 @@ jobs:
             --password "$APPLE_APP_PASSWORD" --wait
           xcrun stapler staple "$app"
 
+      - name: Check the code signatures
+        if: >-
+          runner.os == 'macOS' && (matrix.arch == 'arm64'
+          || (env.MACOS_CERTIFICATE != '' && env.MACOS_SIGNING_IDENTITY != ''))
+        run: |
+          set -euo pipefail
+          for f in "dist/$LAUNCHER_BIN" "dist/$PRESTARTER_BIN"; do
+            codesign --verify --strict --verbose=2 "$f"
+          done
+
       - name: Zip the prestarter app
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent "stage/$PRESTARTER_BIN.app" "dist/$PRESTARTER_BIN.app.zip"
@@ -231,9 +240,45 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # FreeBSD has no hosted runner: the build runs in a FreeBSD VM on a Linux one.
+  build-freebsd:
+    name: build (bsd-x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Build in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          envs: "EQUIL_BUILD LAUNCHER_BIN PRESTARTER_BIN"
+          prepare: |
+            pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf vulkan-loader wayland zstd
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          run: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup show
+            cargo build --release
+            cargo build --release --manifest-path prestarter/Cargo.toml
+            mkdir -p dist
+            cp "target/release/$LAUNCHER_BIN" dist/
+            cp "prestarter/target/release/$PRESTARTER_BIN" dist/
+            # The VM syncs the workspace back; leave the build trees behind.
+            rm -rf target prestarter/target
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-bsd-x86_64
+          path: dist/
+          if-no-files-found: error
+
   publish:
     name: publish
-    needs: build
+    needs: [build, build-freebsd]
     runs-on: ubuntu-22.04
     env:
       EQUIL_STORAGE: ${{ vars.EQUIL_STORAGE }}
@@ -279,7 +324,9 @@ jobs:
             --artifact "launcher:linux:arm64=$a/release-linux-arm64/$l" \
             --artifact "launcher_appimage:linux:arm64=$a/release-linux-arm64/$l.AppImage" \
             --artifact "prestarter:linux:arm64=$a/release-linux-arm64/$p" \
-            --artifact "prestarter_appimage:linux:arm64=$a/release-linux-arm64/$p.AppImage"
+            --artifact "prestarter_appimage:linux:arm64=$a/release-linux-arm64/$p.AppImage" \
+            --artifact "launcher:bsd:x86_64=$a/release-bsd-x86_64/$l" \
+            --artifact "prestarter:bsd:x86_64=$a/release-bsd-x86_64/$p"
 
       # The files that players download to install the project.
       - name: Collect the prestarter downloads
@@ -289,6 +336,7 @@ jobs:
           p="$PRESTARTER_BIN"
           mkdir -p downloads
           cp "$a/release-windows-x86_64/$p.exe" "downloads/$p-windows-x86_64.exe"
+          cp "$a/release-bsd-x86_64/$p" "downloads/$p-bsd-x86_64"
           for arch in arm64 x86_64; do
             cp "$a/release-macos-$arch/$p.app.zip" "downloads/$p-macos-$arch.app.zip"
             cp "$a/release-macos-$arch/$p" "downloads/$p-macos-$arch"

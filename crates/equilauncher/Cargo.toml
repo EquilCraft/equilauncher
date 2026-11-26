@@ -27,6 +27,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 equil-format = { workspace = true, features = ["embed"] }
+serde_json.workspace = true
 tempfile.workspace = true
 url.workspace = true
 uuid.workspace = true

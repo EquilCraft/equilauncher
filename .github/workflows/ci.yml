@@ -54,6 +54,34 @@ jobs:
         working-directory: prestarter
         run: cargo test
 
+  freebsd:
+    name: checks (freebsd)
+    runs-on: ubuntu-latest
+    env:
+      EQUIL_TEST_OS_SECRET_STORE: file
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          copyback: false
+          envs: "EQUIL_TEST_OS_SECRET_STORE"
+          prepare: |
+            pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf ruby vulkan-loader wayland zstd
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          run: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup show
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+            cd prestarter
+            cargo clippy --all-targets -- -D warnings
+            cargo test
+
   templates:
     name: templates
     runs-on: ubuntu-latest

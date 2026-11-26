@@ -69,6 +69,7 @@ CI tools (GitHub Actions):
 ```
 actions/checkout v5
 Swatinem/rust-cache v2
+vmactions/freebsd-vm v1
 @redocly/cli 2.79.0 (npx, OpenAPI lint)
 ```
 
@@ -78,6 +79,7 @@ actions/checkout v5 (GitHub), v4 (Gitea)
 actions/upload-artifact v7 (GitHub), v4 (Gitea)
 actions/download-artifact v8 (GitHub), v4 (Gitea)
 Swatinem/rust-cache v2
+vmactions/freebsd-vm v1 (GitHub)
 linuxdeploy continuous (AppImage, from GitHub releases)
 linuxdeploy-plugin-appimage continuous (AppImage, from GitHub releases)
 ```

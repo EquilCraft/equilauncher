@@ -1,10 +1,10 @@
 # Выпуск лаунчера
 
-Каждый пуш в `main` (и каждый ручной запуск, `workflow_dispatch`) собирает лаунчер и престартер для всех целей, упаковывает их, подписывает, если заданы секреты подписи, и публикует релиз в ваше хранилище командой `equil-publisher publish-launcher`. Workflow: `.github/workflows/release.yml` для GitHub и `.gitea/workflows/release.yml` для Gitea. Задания и шаги у них одинаковые, различаются версии действий `actions/*` и один дополнительный шаг только для Gitea, «Install rustup», который устанавливает rustup, если его нет в образе раннера.
+Каждый пуш в `main` (и каждый ручной запуск, `workflow_dispatch`) собирает лаунчер и престартер для всех целей, упаковывает их, подписывает, если заданы секреты подписи, и публикует релиз в ваше хранилище командой `equil-publisher publish-launcher`. Workflow: `.github/workflows/release.yml` для GitHub и `.gitea/workflows/release.yml` для Gitea. Задания и шаги у них одинаковые, различаются версии действий `actions/*`, один дополнительный шаг только для Gitea, «Install rustup», который устанавливает rustup, если его нет в образе раннера, и способ сборки под FreeBSD (см. ниже).
 
 ## Workflow
 
-Задание `build` запускается для каждой цели на своём раннере:
+Задание `build` запускается для каждой цели на своём раннере, а задание `build-freebsd` собирает под FreeBSD:
 
 | Метка раннера | Цель | Платформа (`os`/`arch`) |
 | --- | --- | --- |
@@ -13,8 +13,9 @@
 | `macos-latest` | `x86_64-apple-darwin` | `macos`/`x86_64` |
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `linux`/`x86_64` |
 | `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
+| `ubuntu-latest` (GitHub), `freebsd` (Gitea) | хостовая цель FreeBSD, `x86_64-unknown-freebsd` | `bsd`/`x86_64` |
 
-FreeBSD появится в одном из следующих этапов (M9).
+На GitHub `build-freebsd` (отображается как `build (bsd-x86_64)`) работает на `ubuntu-latest` и собирает внутри виртуальной машины FreeBSD 14.3 через `vmactions/freebsd-vm`. Он ставит системные библиотеки и rustup через `pkg`, собирает обе программы командой `cargo build --release` для хостовой цели и загружает `release-bsd-x86_64`. Ничего не упаковывается: FreeBSD получает голые бинарники. В Gitea такого действия нет, поэтому то же задание выполняется на вашем раннере с меткой `freebsd`.
 
 Каждый запуск `build` делает следующее:
 
@@ -23,9 +24,10 @@ FreeBSD появится в одном из следующих этапов (M9)
 3. На Linux упаковывает обе программы в AppImage (`launcher.AppImage`, `prestarter.AppImage`) через `linuxdeploy`, который кладёт в них несистемные библиотеки. Иконка: `branding/tray.png`.
 4. На macOS кладёт престартер в `prestarter.app` (`Contents/MacOS` и `Info.plist`) и упаковывает его в `prestarter.app.zip`.
 5. Подписывает, как описано ниже, только те шаги, для которых заданы секреты.
-6. Загружает файлы как артефакт workflow `release-<os>-<arch>`.
+6. На macOS проверяет подписи: `codesign --verify --strict --verbose=2` для лаунчера и престартера в `dist/`. Сборка `arm64` проверяется всегда, потому что бинарник arm64 не запустится без подписи; сборка `x86_64` только если она подписана.
+7. Загружает файлы как артефакт workflow `release-<os>-<arch>`.
 
-Задание `publish` ждёт все задания `build`, работает на `ubuntu-22.04`, ставит `equil-publisher` из `equilauncher/crates/equil-publisher`, скачивает артефакты `release-*` и один раз вызывает `publish-launcher`: `--build` равен номеру запуска, на каждый файл по одному `--artifact KIND:OS:ARCH=PATH`. Затем загружает артефакт `prestarter-downloads`.
+Задание `publish` ждёт все задания `build` и `build-freebsd`, работает на `ubuntu-22.04`, ставит `equil-publisher` из `equilauncher/crates/equil-publisher`, скачивает артефакты `release-*` и один раз вызывает `publish-launcher`: `--build` равен номеру запуска, на каждый файл по одному `--artifact KIND:OS:ARCH=PATH`. Затем загружает артефакт `prestarter-downloads`.
 
 Имена программ и идентификатор bundle заданы в блоке `env` в начале workflow:
 
@@ -73,13 +75,27 @@ FreeBSD появится в одном из следующих этапов (M9)
 
 - Windows: при заданном `WINDOWS_CERTIFICATE` signtool подписывает `launcher.exe` и `prestarter.exe` до публикации.
 - macOS: при заданных `MACOS_CERTIFICATE` и `MACOS_SIGNING_IDENTITY` codesign подписывает лаунчер, престартер и `prestarter.app` с hardened runtime. Если заданы и все секреты `APPLE_*`, приложение нотаризуется через notarytool и получает staple до упаковки в zip. Нотаризация охватывает только приложение; голые бинарники подписаны, но staple к ним применить нельзя.
-- Linux: ничего не подписывается. Доверие к лаунчеру держится на подписанном манифесте релиза.
+- Linux и FreeBSD: ничего не подписывается. Доверие к лаунчеру держится на подписанном манифесте релиза.
+
+Что подпись даёт игроку:
+
+- Лаунчер, который престартер устанавливает и обновляет, скачивает не браузер, поэтому у него нет Mark-of-the-Web (Windows) и атрибута карантина (macOS). SmartScreen и Gatekeeper проверяют только престартер, который игрок скачал. Подпишите хотя бы престартер; подписывать и лаунчер всё равно желательно.
+- Windows 11 с Smart App Control проверяет каждую запускаемую программу, лаунчер тоже, и блокирует неподписанную или неизвестную. Подпишите обе.
+- Бинарники macOS arm64 не запускаются без подписи. Компоновщик добавляет ad-hoc подпись; её достаточно, чтобы запустить лаунчер, который устанавливает престартер, но не чтобы престартер прошёл Gatekeeper. Workflow при каждом запуске проверяет подписи бинарников arm64, так что отсутствующая подпись роняет сборку, а не запуск у игрока.
 
 Не коммитьте секреты. Workflow берёт каждый из них только из хранилища секретов.
 
 ## Метки раннеров
 
-GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` и `macos-latest`. Раннеры Windows и macOS должны работать на хосте (не в контейнере); для Windows нужны Git Bash и, если вы подписываете, Windows SDK (signtool). Задания Gitea устанавливают rustup, если его нет в образе раннера. Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
+GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` и `freebsd`. Раннеры Windows, macOS и FreeBSD должны работать на хосте (не в контейнере); для Windows нужны Git Bash и, если вы подписываете, Windows SDK (signtool). Задания Gitea устанавливают rustup, если его нет в образе раннера. Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
+
+Раннер `freebsd`: машина x86_64 с FreeBSD (проверенный релиз 14.3), на которой `act_runner` работает в режиме host. Всё нужное для сборки ставится через `pkg`:
+
+```sh
+pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf vulkan-loader wayland zstd
+```
+
+Для JavaScript-действий (`actions/checkout`, `actions/upload-artifact`) на раннере нужен `node`, поставьте и его (`pkg install -y node`). Rustup устанавливается workflow, если его нет.
 
 ## Что публикуется и куда
 
@@ -87,12 +103,12 @@ GitHub предоставляет все метки из таблицы. Для 
 
 | Вид | Платформы | Файл |
 | --- | --- | --- |
-| `launcher` | все пять | `launcher` (`launcher.exe` на Windows) |
+| `launcher` | все шесть | `launcher` (`launcher.exe` на Windows) |
 | `launcher_appimage` | linux `x86_64`, `arm64` | `launcher.AppImage` |
-| `prestarter` | все пять | `prestarter` (`prestarter.exe` на Windows) |
+| `prestarter` | все шесть | `prestarter` (`prestarter.exe` на Windows) |
 | `prestarter_appimage` | linux `x86_64`, `arm64` | `prestarter.AppImage` |
 
-Всего 14 артефактов. Престартер игрока читает этот релиз, чтобы обновить себя и лаунчер.
+Всего 16 артефактов. Престартер игрока читает этот релиз, чтобы обновить себя и лаунчер.
 
 ## Загрузки для игроков
 
@@ -103,7 +119,8 @@ GitHub предоставляет все метки из таблицы. Для 
 | `prestarter-windows-x86_64.exe` | Windows |
 | `prestarter-macos-arm64.app.zip`, `prestarter-macos-x86_64.app.zip` | macOS, как приложение (распаковать и открыть) |
 | `prestarter-macos-arm64`, `prestarter-macos-x86_64` | macOS, голый бинарник |
+| `prestarter-bsd-x86_64` | FreeBSD, голый бинарник |
 | `prestarter-linux-x86_64.AppImage`, `prestarter-linux-arm64.AppImage` | Linux, как AppImage |
 | `prestarter-linux-x86_64`, `prestarter-linux-arm64` | Linux, голый бинарник |
 
-Имена следуют за `PRESTARTER_BIN`. Артефакты workflow не сохраняют бит исполнения, поэтому скажите игрокам на Linux и macOS выполнить `chmod +x` для AppImage или голого бинарника. В `.app.zip` бит сохраняется.
+Имена следуют за `PRESTARTER_BIN`. Артефакты workflow не сохраняют бит исполнения, поэтому скажите игрокам на Linux, macOS и FreeBSD выполнить `chmod +x` для AppImage или голого бинарника. В `.app.zip` бит сохраняется.

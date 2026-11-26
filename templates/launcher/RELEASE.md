@@ -1,10 +1,10 @@
 # Releasing the launcher
 
-Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ in the versions of the `actions/*` actions and in one extra Gitea-only step, "Install rustup", which installs rustup when the runner image lacks it.
+Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ in the versions of the `actions/*` actions, in one extra Gitea-only step, "Install rustup", which installs rustup when the runner image lacks it, and in how FreeBSD is built (see below).
 
 ## The workflow
 
-The `build` job runs once per target, on its own runner:
+The `build` job runs once per target, on its own runner, and the `build-freebsd` job builds FreeBSD:
 
 | Runner label | Target | Platform (`os`/`arch`) |
 | --- | --- | --- |
@@ -13,8 +13,9 @@ The `build` job runs once per target, on its own runner:
 | `macos-latest` | `x86_64-apple-darwin` | `macos`/`x86_64` |
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `linux`/`x86_64` |
 | `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
+| `ubuntu-latest` (GitHub), `freebsd` (Gitea) | the host target of FreeBSD, `x86_64-unknown-freebsd` | `bsd`/`x86_64` |
 
-FreeBSD comes with a later milestone (M9).
+On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-latest` and builds inside a FreeBSD 14.3 virtual machine with `vmactions/freebsd-vm`. It installs the system libraries and rustup with `pkg`, builds both programs with `cargo build --release` for the host target, and uploads `release-bsd-x86_64`. It does not package anything: FreeBSD gets the plain binaries. On Gitea there is no such action, so the same job runs on your own runner with the label `freebsd`.
 
 Each run of `build` does this:
 
@@ -23,9 +24,10 @@ Each run of `build` does this:
 3. On Linux, packages both programs as AppImages (`launcher.AppImage`, `prestarter.AppImage`) with `linuxdeploy`, which bundles their non-system libraries. The icon is `branding/tray.png`.
 4. On macOS, wraps the prestarter in `prestarter.app` (`Contents/MacOS` and an `Info.plist`) and zips it as `prestarter.app.zip`.
 5. Signs, as described below, only the steps whose secrets are set.
-6. Uploads the files as the workflow artifact `release-<os>-<arch>`.
+6. On macOS, checks the signatures: `codesign --verify --strict --verbose=2` on the launcher and the prestarter in `dist/`. The `arm64` build is always checked, because an arm64 binary will not run without a signature; the `x86_64` build only when it was signed.
+7. Uploads the files as the workflow artifact `release-<os>-<arch>`.
 
-The `publish` job waits for all `build` jobs, runs on `ubuntu-22.04`, installs `equil-publisher` from `equilauncher/crates/equil-publisher`, downloads the `release-*` artifacts and calls `publish-launcher` once, with `--build` set to the run number and one `--artifact KIND:OS:ARCH=PATH` for each file. Then it uploads the artifact `prestarter-downloads`.
+The `publish` job waits for all `build` jobs and for `build-freebsd`, runs on `ubuntu-22.04`, installs `equil-publisher` from `equilauncher/crates/equil-publisher`, downloads the `release-*` artifacts and calls `publish-launcher` once, with `--build` set to the run number and one `--artifact KIND:OS:ARCH=PATH` for each file. Then it uploads the artifact `prestarter-downloads`.
 
 The names of the programs and the bundle identifier are set in the `env` block at the top of the workflow:
 
@@ -73,13 +75,27 @@ Signing, all optional. A step runs only when its secrets are set; a build withou
 
 - Windows: with `WINDOWS_CERTIFICATE`, signtool signs `launcher.exe` and `prestarter.exe` before they are published.
 - macOS: with `MACOS_CERTIFICATE` and `MACOS_SIGNING_IDENTITY`, codesign signs the launcher, the prestarter and `prestarter.app` with the hardened runtime. With all of the `APPLE_*` secrets too, the app is notarized with notarytool and stapled before it is zipped. Notarization covers the app only; the bare binaries are signed but cannot be stapled.
-- Linux: nothing is signed. The trust of the launcher rests on the signed release manifest.
+- Linux and FreeBSD: nothing is signed. The trust of the launcher rests on the signed release manifest.
+
+What signing buys the player:
+
+- The launcher that the prestarter installs and updates is not downloaded by a browser, so it carries no Mark-of-the-Web (Windows) and no quarantine attribute (macOS). SmartScreen and Gatekeeper therefore check only the prestarter that the player downloads. Sign at least the prestarter; signing the launcher too is still advisable.
+- Windows 11 with Smart App Control checks every program it starts, the launcher included, and blocks an unsigned or unknown one. Sign both.
+- macOS arm64 binaries do not run without a signature. The linker adds an ad-hoc signature, which is enough to run the launcher the prestarter installs, but not to pass Gatekeeper for the prestarter. The workflow checks the signatures of the arm64 binaries on every run, so a missing one fails the build instead of the player's start.
 
 Never commit a secret. The workflow reads each of them from the secrets store only.
 
 ## Runner labels
 
-GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` and `macos-latest`. The Windows and macOS runners must run on the host (not in a container), and Windows needs Git Bash and the Windows SDK (signtool) when you sign. The Gitea jobs install rustup when the runner image lacks it. Gitea must support the version 4 artifact actions that its workflow uses.
+GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` and `freebsd`. The Windows, macOS and FreeBSD runners must run on the host (not in a container), and Windows needs Git Bash and the Windows SDK (signtool) when you sign. The Gitea jobs install rustup when the runner image lacks it. Gitea must support the version 4 artifact actions that its workflow uses.
+
+The `freebsd` runner is an x86_64 FreeBSD machine (14.3 is the tested release) that runs `act_runner` in host mode. Install what the build needs with `pkg`:
+
+```sh
+pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf vulkan-loader wayland zstd
+```
+
+The JavaScript actions (`actions/checkout`, `actions/upload-artifact`) need `node` on the runner, so install it too (`pkg install -y node`). Rustup is installed by the workflow when it is missing.
 
 ## What is published and where
 
@@ -87,12 +103,12 @@ GitHub provides all the labels of the table. For Gitea, register runners (`act_r
 
 | Kind | Platforms | File |
 | --- | --- | --- |
-| `launcher` | all five | `launcher` (`launcher.exe` on Windows) |
+| `launcher` | all six | `launcher` (`launcher.exe` on Windows) |
 | `launcher_appimage` | linux `x86_64`, `arm64` | `launcher.AppImage` |
-| `prestarter` | all five | `prestarter` (`prestarter.exe` on Windows) |
+| `prestarter` | all six | `prestarter` (`prestarter.exe` on Windows) |
 | `prestarter_appimage` | linux `x86_64`, `arm64` | `prestarter.AppImage` |
 
-That makes 14 artifacts. The prestarter of a player reads this release to update itself and the launcher.
+That makes 16 artifacts. The prestarter of a player reads this release to update itself and the launcher.
 
 ## Player downloads
 
@@ -103,7 +119,8 @@ A new player installs the project with the prestarter. The workflow artifact `pr
 | `prestarter-windows-x86_64.exe` | Windows |
 | `prestarter-macos-arm64.app.zip`, `prestarter-macos-x86_64.app.zip` | macOS, as an app (unzip and open) |
 | `prestarter-macos-arm64`, `prestarter-macos-x86_64` | macOS, the plain binary |
+| `prestarter-bsd-x86_64` | FreeBSD, the plain binary |
 | `prestarter-linux-x86_64.AppImage`, `prestarter-linux-arm64.AppImage` | Linux, as an AppImage |
 | `prestarter-linux-x86_64`, `prestarter-linux-arm64` | Linux, the plain binary |
 
-The names follow `PRESTARTER_BIN`. Workflow artifacts do not keep the executable bit, so tell Linux and macOS players to run `chmod +x` on the AppImage or the plain binary. The `.app.zip` keeps it.
+The names follow `PRESTARTER_BIN`. Workflow artifacts do not keep the executable bit, so tell Linux, macOS and FreeBSD players to run `chmod +x` on the AppImage or the plain binary. The `.app.zip` keeps it.
