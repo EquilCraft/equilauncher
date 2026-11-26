@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to equilauncher are in this file. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the policy is in [RELEASING.md](RELEASING.md).
+
+## [1.0.0] - 2026-11-26
+
+The first release. The launcher library, the publisher and the prestarter share this version. The spec version and the format version are both 1 and frozen: every 1.x release speaks spec version 1.
+
+### Added
+
+- Spec and formats:
+  - the profile format (`profile.toml`), the signed profile manifest, the asset list, the release manifest and the signed ref, with BLAKE3 hashing, Ed25519 signatures, placeholders and the storage layout, including the `test/` prefix for test servers;
+  - the launcher API as an OpenAPI 3.1 document (`docs/openapi.yaml`): meta, login with the `form` and `external` steps, refresh, logout, account, profiles, game sessions, one error format and the `Equil-Spec-Version` handshake;
+  - the optional Yggdrasil section for authlib-injector or a patched authlib.
+- Publisher (`equil-publisher`):
+  - `keygen` makes Ed25519 key pairs;
+  - `publish` re-hashes every file, uploads only the missing objects to a local directory or an S3-compatible storage, fetches the Mojang assets of the profile's Minecraft version, signs the manifests, uploads them last and calls an optional webhook; test profiles go under `test/`;
+  - `publish-launcher` uploads the launcher and prestarter artifacts and signs the release manifest.
+- `serve --memory`, the in-memory demo backend: the launcher API over a published storage directory, any login accepted, the optional extra login steps, test servers for `--tester` logins behind short-lived keyed URLs, game sessions with TTL, extend and revoke, the Yggdrasil section, and the announcement of a launcher release.
+- Core (`equil-core`), headless:
+  - accounts with server-driven login, refresh tokens in the OS secret store with a file fallback, and switching that never affects running games;
+  - the data directory and its move, and inter-process locks, so that one launcher runs every game of a data directory;
+  - the parallel downloader with streaming hashes, retries and resume, and the sync of a profile with the `strict` and `once` rules, the always strict Java directory, optional mod groups and shared Mojang assets;
+  - verification on Play for the selected profile, with file watchers that kill a game whose files change;
+  - the command line built purely from the profile, several games at once, game sessions, the in-memory debug console of each game, and alt copies with directory links and copy-on-write clones.
+- UI and demo (`equil-ui`, the demo binary `equilauncher`): the GPUI screens in English and Russian (login steps, accounts, server list with mod groups and the test servers tab, Play with phases, progress and Cancel, settings, errors with details and copying, selectable text), one launcher process per data directory, the tray, and the demo binary that pins the backend's key on first use.
+- Prestarter and self-update: the prestarter installs the launcher, checks the signed release manifest at every start in the background and replaces the launcher at the same path when the build is outdated, never while a game runs; on Linux it switches to the AppImage when the system cannot run the plain binary; the launcher replaces an outdated prestarter after it has exited; `--debug` writes `prestarter.log` and `launcher.log`.
+- Plugin API: `Launcher::new().plugin(..).run()` and the plugin trait with hooks for start, login, profile list, pre-launch, game exit and crash, and for adding or replacing screens, with an example plugin.
+- Templates: the launcher template (`launcher.toml`, branding, `build.rs` embedding, the prestarter, release workflows for GitHub and Gitea that build every target and run `publish-launcher`) and the client repository template (example profiles for 1.7.10 and the latest version, a workflow that runs `publish`).
+- Platforms and matrix: Windows, Linux, macOS (Intel and Apple Silicon) and FreeBSD builds in CI; the tray through StatusNotifierItem on Linux and FreeBSD; copies and data moves on FAT and exFAT; the secret-store fallbacks; per-filesystem and secret-store checks in CI; the compatibility matrix of Minecraft versions with the Java each needs, and the dev harness to run it; the startup log lines and the `sync_bench` example.
+- Documentation in English and Russian: the spec, the guides for a backend, for publishing, for the launcher template and branding, and for plugins, the compatibility page and the index of each language; a harness checks that the two languages mirror each other.
+- Release workflow: a version tag builds the publisher and the demo binary for six platforms, packages them with the two template archives and creates a draft GitHub release with the notes of this file; [RELEASING.md](RELEASING.md) is the author's checklist.
+
+### Known limitations
+
+- Several runs wait for the author, see the status table of [ROADMAP.md](ROADMAP.md): the full demo flow and the idle measurement in tray mode on Windows, Linux and macOS (M6), the update from build N to N+1 on Windows, Linux (plain binary and AppImage), macOS and FreeBSD (M7), the walkthrough of the templates (M8), the compatibility matrix on each OS and the real FreeBSD and Apple Silicon runs (M9), and the full CI runs.
+- The performance budget of M9 (startup, idle use in tray mode, sync throughput) is a proposal that the author has not agreed, so it is measured but not enforced.
+- The Windows Credential Manager keeps at most 1280 characters per secret, so a longer refresh token cannot be stored in the OS store there.
+- Alt copies make no Windows junctions; where the file system refuses directory links, they copy the folders and warn.
+- On Linux the launcher window has only a minimum size (the pinned GPUI sets no maximum on X11 and Wayland), so a tiling window manager may resize it.
+- Whether the storage's ETag can be relied on for conditional requests is an open question.
+- The binaries of the release are not signed: there are no certificates for Windows or macOS (macOS needs `xattr -d com.apple.quarantine`, see the README). The templates sign the builds of a project.

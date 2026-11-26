@@ -222,10 +222,12 @@ Only one launcher runs for a data directory. A second start does not open a seco
 
 The repository of the launcher is the submodule `equilauncher/`. Pin it to a release, not to a branch, and update it in this order:
 
-1. Move the submodule to the new release and record it in your repository.
+1. Move the submodule to the new release and record it in your repository. A release is the tag `vX.Y.Z`: `git -C equilauncher checkout v1.0.0`, then `git add equilauncher`.
 2. Copy the `[patch.crates-io]` entries from the `Cargo.toml` of the root of that release into the `Cargo.toml` of your project. GPUI needs Zed's forks of those crates, and Cargo ignores a patch that comes from a dependency.
 3. Copy `rust-toolchain.toml` from the root of that release, so that your repository builds with the same Rust.
 4. Check `launcher.toml` against this guide: a new version may know new keys, and the build warns about the keys it does not know.
 5. Raise `EQUIL_BUILD` and publish a new release.
+
+`CHANGELOG.md` in the root of the launcher's repository lists what each release changes. A release also carries the template archive of the launcher, `equilauncher-launcher-template-<version>.zip`, which can replace copying the template folder. Every 1.x release speaks spec version 1.
 
 The launcher and the backend must speak exactly the same spec version, and there is no compatibility mode: the launcher sends the version in the header `Equil-Spec-Version` and stops when the backend answers with another one (see [the versions](../spec/conventions.md#versions)). Before you move the submodule to a release with a new spec version, update the backend of the project.

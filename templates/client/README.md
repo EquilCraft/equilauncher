@@ -30,7 +30,7 @@ git submodule add <url of the equilauncher repository> equilauncher
 git commit -m "Add the equilauncher submodule"
 ```
 
-Pin the submodule to the release that your launcher is built from, so that the publisher and the launcher agree on the spec version.
+Pin the submodule to the release that your launcher is built from, so that the publisher and the launcher agree on the spec version. A release is the tag `vX.Y.Z`: `git -C equilauncher checkout v1.0.0`, then `git add equilauncher`. `CHANGELOG.md` of the launcher's repository lists the changes of each release, and every 1.x release speaks spec version 1. The release also has this template as `equilauncher-client-template-<version>.zip`, which can replace copying the folder.
 
 ## Secrets and variables
 
