@@ -625,6 +625,27 @@ fn os_in_the_file_with_a_working_probe_leaves_the_file_byte_identical() {
 }
 
 #[test]
+fn a_hand_written_file_value_leaves_launcher_toml_byte_identical() {
+    let dir = TempDir::new().unwrap();
+    let text = "# written by hand\nsecret_store = \"file\"\nother = 7\n";
+    std::fs::write(launcher_toml(&dir), text).unwrap();
+
+    // A working store would show a probe that was not skipped, a failing one a
+    // rewrite, which drops the comment.
+    for works in [true, false] {
+        let os = CountingStore::new(works);
+        let (_, backend) = open_secret_store_with(os.clone(), dir.path());
+        assert_eq!(backend, SecretBackend::File, "{works}");
+        assert_eq!(os.calls(), 0, "{works}");
+        assert_eq!(
+            std::fs::read_to_string(launcher_toml(&dir)).unwrap(),
+            text,
+            "{works}"
+        );
+    }
+}
+
+#[test]
 fn another_key_in_the_file_survives_the_write() {
     let dir = TempDir::new().unwrap();
     std::fs::write(launcher_toml(&dir), "other = 7\n").unwrap();
