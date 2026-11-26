@@ -533,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_ends_a_press_that_never_moved() {
+    fn reset_drops_an_empty_press_and_ends_its_drag() {
         let mut area = pressed();
         assert!(!area.has_selection());
         assert!(area.holds_selection());
@@ -541,5 +541,32 @@ mod tests {
         assert!(!area.holds_selection());
         // Later moves are ignored, so no selection appears.
         assert!(!area.dragging);
+    }
+
+    /// Esc is bound by `bind_keys` and handled by a global action, so the
+    /// tests go through the key binding, not through `clear_live` directly.
+    #[gpui::test]
+    fn escape_after_a_press_clears_it(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_keys);
+        let area = cx.update(SelectionArea::new);
+        let window = cx.add_empty_window();
+        area.update(window, |area, cx| area.begin(0, 1, cx));
+        assert!(area.read_with(window, |area, _| area.holds_selection()));
+
+        window.simulate_keystrokes("escape");
+
+        assert!(!area.read_with(window, |area, _| area.holds_selection()));
+        assert!(!area.read_with(window, |area, _| area.dragging));
+    }
+
+    #[gpui::test]
+    fn escape_without_a_selection_changes_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_keys);
+        let area = cx.update(SelectionArea::new);
+        let window = cx.add_empty_window();
+
+        window.simulate_keystrokes("escape");
+
+        assert!(!area.read_with(window, |area, _| area.holds_selection()));
     }
 }

@@ -17,6 +17,8 @@ Rust 1.99.1 (Zed needs ≥1.98.1)
 
 Zed `github.com/zed-industries/zed`, rev `e8bc16acee5ae1937600d571d441c4b5d7b0d288` (v1.28.1): gpui, gpui_platform, gpui_tokio
 
+gpui's `test-support` feature is an equil-ui dev-dependency only (`#[gpui::test]`, `TestAppContext`); normal and release builds do not enable it. It adds: atomic, chacha20, convert_case, crossbeam-queue, fixedbitset, futures-concurrency, pin-project, pollster, postage, proptest (with proptest-macro, quick-error, rand, rand_core, rand_xorshift, rusty-fork, unarray, wait-timeout) and thiserror 1.0.69.
+
 Patches, `github.com/zed-industries/<name>`:
 - async-process 0b6d6713570af61806e1e5cb40e0f757cb93fd9d
 - async-task 015845a19fc31752c02367567d3b8900a406f9da
