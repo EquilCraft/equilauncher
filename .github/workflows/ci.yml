@@ -82,6 +82,108 @@ jobs:
             cargo clippy --all-targets -- -D warnings
             cargo test
 
+  filesystems:
+    name: filesystems (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            prestarter -> target
+
+      - name: Install GPUI system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
+            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev
+
+      - name: Filesystem matrix (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y btrfs-progs xfsprogs dosfstools exfatprogs
+          bash .github/scripts/filesystems-linux.sh
+      - name: Filesystem matrix (macOS)
+        if: runner.os == 'macOS'
+        run: sh .github/scripts/filesystems-macos.sh
+      - name: Filesystem matrix (Windows)
+        if: runner.os == 'Windows'
+        run: pwsh .github/scripts/filesystems-windows.ps1
+
+  secret-store:
+    name: secret store (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux file
+            os: ubuntu-latest
+            expect: file
+          - name: linux keyring
+            os: ubuntu-latest
+            expect: os
+            keyring: true
+          - name: macos
+            os: macos-latest
+            expect: os
+          - name: windows
+            os: windows-latest
+            expect: os
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            prestarter -> target
+
+      - name: Install GPUI system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
+            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev
+
+      - name: Install gnome-keyring and dbus
+        if: matrix.keyring
+        run: sudo apt-get install -y gnome-keyring dbus dbus-user-session
+
+      - name: Secret store test (no Secret Service)
+        if: runner.os == 'Linux' && !matrix.keyring
+        run: |
+          # No session bus and an empty runtime dir: no Secret Service can be
+          # reached, so the launcher must fall back to the private file.
+          unset DBUS_SESSION_BUS_ADDRESS
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          EQUIL_TEST_OS_SECRET_STORE=${{ matrix.expect }} \
+            cargo test -p equil-core --test os_secret_store -- --nocapture
+      - name: Secret store test (gnome-keyring)
+        if: matrix.keyring
+        run: sh .github/scripts/secret-store-keyring.sh
+      - name: Secret store test (OS store)
+        if: runner.os != 'Linux'
+        env:
+          EQUIL_TEST_OS_SECRET_STORE: ${{ matrix.expect }}
+        run: cargo test -p equil-core --test os_secret_store -- --nocapture
+
   templates:
     name: templates
     runs-on: ubuntu-latest

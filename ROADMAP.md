@@ -22,10 +22,10 @@ Ordered steps from an empty repository to the first complete release.
 | M3 Demo backend: `serve --memory` | implemented; CI pending |
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | done (author approved the mockups) |
-| M6 GUI implementation and demo binary | implemented; the full flow on Windows, Linux and macOS and the idle measurement pending (author), see "Try the demo" and "Measure idle use" in the README; open: storage ETag, Linux min = max window size; the `launcher.toml` RAM keys are read since M8 |
+| M6 GUI implementation and demo binary | implemented; the full flow on Windows, Linux and macOS and the idle measurement pending (author), see "Try the demo" and "Measure the performance budget" in the README; open: storage ETag, Linux min = max window size; the `launcher.toml` RAM keys are read since M8 |
 | M7 Prestarter, self-update, release pipeline | implemented; the N→N+1 run on Windows, Linux (plain and AppImage), macOS and FreeBSD pending (author), see "Try the release pipeline" in the README |
 | M8 Plugin API and templates | implemented; the walkthrough in "Try the release pipeline" on Windows, Linux and macOS pending (author) |
-| M9 Platform hardening and compatibility matrix | not started |
+| M9 Platform hardening and compatibility matrix | implemented; pending (author): the matrix on each OS, the real FreeBSD and Apple Silicon runs, agreeing the budget, CI |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
 
@@ -284,7 +284,7 @@ logo with a backlight PNG.
 - Demo binary: asks for the backend URL, pins the key on first use, shows a
   permanent demo badge, no prestarter, no self-update.
 - Measure idle CPU/RAM in tray mode with a game running (the steps are in
-  the README, "Measure idle use").
+  the README, "Measure the performance budget").
 
 **Done when:** the demo binary plus `serve --memory` give the full flow
 (login → choose server → Play → game → exit) on Windows, Linux and macOS;
@@ -362,7 +362,15 @@ templates to its own working, branded launcher against `serve --memory`.
   replacement), 1.12.2 Forge, 1.16.5, 1.20.1 Forge and Fabric, latest
   NeoForge and Fabric; each with the Java version it needs.
 - Performance budget (numbers agreed with the author): startup time, idle
-  RAM in tray, sync throughput.
+  RAM in tray, sync throughput. Proposed, author approval pending (release
+  build, warm start):
+  - first frame <= 1000 ms and prestarter hand-over <= 300 ms;
+  - in tray with one game running, over 60 s: CPU <= 0.5 % of one core, RSS
+    <= 150 MiB and changing by <= 10 MiB;
+  - `sync_bench` defaults (2000 x 512 KiB): cold >= 150 MiB/s, warm verify
+    >= 500 MiB/s.
+  How to measure: the README, "Measure the performance budget". The matrix
+  entries and how to run them: `docs/en/compatibility.md`.
 
 **Done when:** the matrix passes and the budget is met.
 
@@ -426,8 +434,13 @@ behaviour.
   - prestarter ↔ launcher signalling uses M6's one-process channel as request
     lines (`show`, `check-finished`, `close-for-update`); only
     `close-for-update` gets a reply, `closing` or `busy`.
-- **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
-  runners).
+- **M9** (settled in the M9 design): FreeBSD binaries are built and checked
+  inside a FreeBSD 14.3 VM (`vmactions/freebsd-vm`) on a GitHub runner, and on
+  a FreeBSD host runner for Gitea; cross-compiling is rejected because GPUI
+  needs a FreeBSD sysroot with its X11 and Wayland libraries. The matrix runs
+  through the dev harness (`--ready`), not a separate runner. When the OS
+  secret store fails, the launcher falls back to the file as a whole; it does
+  not move secrets per key.
 
 ## Known risks
 
@@ -442,9 +455,16 @@ behaviour.
 - Self-update relies on its part of the spec never changing: the required
   build, the release manifest and the signature format. If it ever changes,
   old launchers cannot update themselves and players reinstall by hand.
-- Expected but unverified until M9: files the prestarter downloads itself
-  carry no Mark-of-the-Web or quarantine flag, so only the prestarter needs
-  code signing.
+- Files the prestarter downloads itself carry no Mark-of-the-Web or
+  quarantine flag (tested in M9, `download_marks`), so only the prestarter
+  needs code signing. Caveat: the test shows that the launcher sets no mark;
+  it does not show how Windows Smart App Control treats an unsigned or
+  unknown binary, which the author checks by hand.
+- The Windows Credential Manager keeps at most 1280 characters per secret, so
+  a longer refresh token does not fit there. It is out of scope for M9 and
+  waits for the author's decision.
+- Windows junctions for `linked` files are not implemented; they wait for a
+  dependency decision by the author.
 
 ## Later (not part of 1.0)
 

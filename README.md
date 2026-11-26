@@ -136,7 +136,8 @@ relative to it. Keep one shell for `serve` and another for the launcher.
 
    On Linux the tray needs a StatusNotifierItem host (KDE, or GNOME with the
    AppIndicator extension). Without one the window never hides and the close
-   button quits.
+   button quits. If the host restarts while the launcher runs, the window is
+   shown again so it cannot be lost; hiding resumes when the host is back.
 
 ### Where the demo keeps its data
 
@@ -146,8 +147,11 @@ The demo's data directory is `~/.equilauncher-demo` on Linux and macOS and
 the accounts, the game files and the Java runtime. If you moved the data in the
 launcher settings, `demo.json` is in the new place.
 
-Refresh tokens go to the OS secret store, else to a file readable only by you.
-`secret_store = "file"` in the `launcher.toml` of the data directory remembers
+Refresh tokens go to the OS secret store: the Windows Credential Manager, the
+macOS keychain, or the Secret Service on Linux and FreeBSD. When the OS store
+is not available (no Secret Service on the session bus, for example) they go to
+a file readable only by you. The Windows Credential Manager keeps at most 1280
+characters per secret. `secret_store = "file"` in the `launcher.toml` of the data directory remembers
 that, and `"os"` makes the launcher try the OS store again.
 
 The demo trusts only the key it saw on the first connection. After `keygen`
@@ -208,10 +212,31 @@ the launcher or the prestarter into an AppImage yourself and publish it under
 the `_appimage` kind. A prestarter run from
 an AppImage records `$APPIMAGE` as its location.
 
-## Measure idle use
+## Measure the performance budget
+
+M9 proposes a budget (it is in [ROADMAP.md](ROADMAP.md), M9, and waits for
+your approval). Measure it by hand on each OS, with a release build
+(`cargo build --release -p equilauncher`, the binary is in `target/release`).
+There are four measurements: the two startup lines, the idle steps and
+`sync_bench`.
+
+### Startup
+
+Both programs log one line at info level, which is the default:
+
+- the launcher: `startup: first frame after <ms> ms`, once per process, to
+  stderr (and to `launcher.log` with `--debug`);
+- the prestarter: `startup: launcher started after <ms> ms`, to stderr (and to
+  `prestarter.log` with `--debug`).
+
+Start the launcher (or the prestarter of a project build) from a shell, warm
+(run it once first so the files are in the page cache) and read the line.
+Repeat a few times and record the median.
+
+### Idle use in tray mode
 
 M6 asks for the launcher's idle cost in tray mode with a game running: no
-window, near idle, no polling. Measure it by hand on each OS:
+window, near idle, no polling. Measure it on each OS:
 
 1. Start the demo backend and the launcher as in the demo above, log in and press Play.
 2. When the game runs, the launcher hides to the tray by default (Hide to tray
@@ -232,13 +257,39 @@ window, near idle, no polling. Measure it by hand on each OS:
    Read `%CPU` and `RES` (Linux), `%CPU` and `MEM` (macOS), or the counter and
    `WorkingSet` (Windows). On Windows the counter is the sum over all cores:
    divide it by the number of logical processors. Measure the launcher, not
-   the game: the game has its own process. Use a release build
-   (`cargo build --release -p equilauncher`, the binary is in `target/release`) for a fair
-   figure.
+   the game: the game has its own process.
 4. Record the numbers (OS, build, average and peak CPU, RSS at the start and
    at the end) in the M6 entry of [ROADMAP.md](ROADMAP.md). Idle should be about 0 %
    CPU with a steady RSS; a constant CPU load means something wakes the
    launcher.
+
+### Sync throughput
+
+`sync_bench` publishes a synthetic client, serves it on 127.0.0.1 and syncs it
+into an empty data directory (cold), then verifies it in full (warm):
+
+```sh
+cargo run --release -p equil-core --example sync_bench
+```
+
+Options: `--files` (2000), `--file-kib` (512), `--parallel` (10). It prints
+exactly three lines:
+
+```
+files: <n>, bytes: <b>
+cold sync: <s> s, <x> MiB/s
+warm verify: <s> s, <x> MiB/s
+```
+
+Record the two rates next to the OS and the disk type.
+
+## Compatibility matrix
+
+The Minecraft versions, the Java each needs and how to run each entry with the
+dev harness (`--ready`, `--ready-timeout-secs`) are in
+[docs/en/compatibility.md](docs/en/compatibility.md) (in Russian:
+[docs/ru/compatibility.md](docs/ru/compatibility.md)). Run every entry on each
+OS by hand and record the result there.
 
 ## Checks
 
@@ -257,6 +308,27 @@ no submodule):
 ```sh
 sh templates/check.sh
 ```
+
+M9 adds checks that need a real operating system. CI runs them (jobs
+`filesystems` and `secret-store`), and each script also runs by hand:
+
+- `bash .github/scripts/filesystems-linux.sh`: the `filesystems` test on loop
+  images of ext4, btrfs, xfs, vfat and exfat and on a tmpfs (needs `sudo`,
+  `btrfs-progs xfsprogs dosfstools exfatprogs`);
+- `sh .github/scripts/filesystems-macos.sh`: disk images of HFS+, FAT32 and
+  ExFAT;
+- `pwsh .github/scripts/filesystems-windows.ps1`: VHDs formatted FAT32 and ReFS
+  (an elevated shell);
+- `sh .github/scripts/secret-store-keyring.sh`: the `os_secret_store` test
+  against a throwaway gnome-keyring on a private D-Bus session (needs
+  `dbus-run-session` and `gnome-keyring`).
+
+A file system a script cannot make is reported as skipped, by name. The
+secret-store test is opt-in: `EQUIL_TEST_OS_SECRET_STORE=os` or `file` names
+the backend it expects, and unset it prints `skipped`. In `os` mode it writes
+to the real store of the session, so run it only through the script or in CI,
+never on a desktop. `EQUIL_FS_DIRS` (a path list) points the `filesystems` test
+at your own directories.
 
 ## License
 
