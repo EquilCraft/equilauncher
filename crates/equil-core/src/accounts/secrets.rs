@@ -46,16 +46,33 @@ pub enum SecretBackend {
     File,
 }
 
+mod windows_value;
+
 /// The OS secret store through `keyring`; one entry per key under `service`.
 #[derive(Debug, Clone)]
 pub struct KeyringStore {
     service: String,
+    encoding: ValueEncoding,
+}
+
+/// How a value is handed to keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueEncoding {
+    /// `get_password`/`set_password`: macOS and the Secret Service store UTF-8.
+    Text,
+    /// Marked UTF-8 through the byte API; see `windows_value`.
+    MarkedUtf8,
 }
 
 impl KeyringStore {
     pub fn new(service: &str) -> Self {
         Self {
             service: service.to_owned(),
+            encoding: if cfg!(windows) {
+                ValueEncoding::MarkedUtf8
+            } else {
+                ValueEncoding::Text
+            },
         }
     }
 
@@ -83,7 +100,15 @@ fn start_failure(status: &keyring::Result<()>) -> Option<SecretError> {
 
 impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<Secret>> {
-        match self.entry(key)?.get_password() {
+        let entry = self.entry(key)?;
+        let value = match self.encoding {
+            ValueEncoding::Text => entry.get_password(),
+            ValueEncoding::MarkedUtf8 => match entry.get_secret() {
+                Ok(bytes) => windows_value::decode(&bytes).map(Ok)?,
+                Err(e) => Err(e),
+            },
+        };
+        match value {
             Ok(value) => Ok(Some(Secret::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.into()),
@@ -91,7 +116,14 @@ impl SecretStore for KeyringStore {
     }
 
     fn set(&self, key: &str, secret: &Secret) -> Result<()> {
-        Ok(self.entry(key)?.set_password(secret.expose())?)
+        let entry = self.entry(key)?;
+        match self.encoding {
+            ValueEncoding::Text => entry.set_password(secret.expose())?,
+            ValueEncoding::MarkedUtf8 => {
+                entry.set_secret(&windows_value::encode(secret.expose()))?
+            }
+        }
+        Ok(())
     }
 
     fn delete(&self, key: &str) -> Result<()> {
@@ -265,6 +297,14 @@ pub fn open_secret_store_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyring_store_encodes_marked_utf8_only_on_windows() {
+        assert_eq!(
+            KeyringStore::new("x").encoding == ValueEncoding::MarkedUtf8,
+            cfg!(windows)
+        );
+    }
 
     fn exercise(store: &dyn SecretStore) {
         assert!(store.get("refresh:a").unwrap().is_none());
