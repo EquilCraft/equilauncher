@@ -19,6 +19,7 @@ use equil_format::paths::{ProfileId, RelPath};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+use crate::copy::clone_or_copy_file;
 use crate::data_dir::Layout;
 use crate::locks::{FileLock, LockError, try_lock_path};
 
@@ -190,10 +191,7 @@ fn copy_tree(source: &Path, target: &Path, skip: &[PathBuf]) -> Result<(), AltEr
             let is_dir = fs::metadata(from).map(|m| m.is_dir()).unwrap_or(false);
             make_link(&link_target, &to, is_dir).map_err(io_at(&to))?;
         } else if kind.is_file() {
-            reflink_copy::reflink_or_copy(from, &to).map_err(io_at(from))?;
-            // A clone may not keep the mode, e.g. the executable bit.
-            let permissions = fs::metadata(from).map_err(io_at(from))?.permissions();
-            fs::set_permissions(&to, permissions).map_err(io_at(&to))?;
+            clone_or_copy_file(from, &to).map_err(io_at(from))?;
         }
         // Sockets, pipes and devices are not part of a client.
     }

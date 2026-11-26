@@ -19,6 +19,7 @@ use equil_format::paths::ProfileId;
 use equil_format::platform::Os;
 
 use crate::atomic::write_atomic;
+use crate::copy::{copy_file, set_permissions_lenient};
 
 const INSTANCE_LOCK: &str = "instance.lock";
 const POINTER_FILE: &str = "relocated.txt";
@@ -319,9 +320,9 @@ fn copy_entry(source: &Path, target: &Path) -> Result<(), DataDirError> {
             let entry = entry.map_err(io_err(source))?;
             copy_entry(&entry.path(), &target.join(entry.file_name()))?;
         }
-        fs::set_permissions(target, meta.permissions()).map_err(io_err(target))
+        set_permissions_lenient(target, &meta.permissions()).map_err(io_err(target))
     } else if kind.is_file() {
-        fs::copy(source, target).map(drop).map_err(io_err(target))
+        copy_file(source, target).map_err(io_err(target))
     } else {
         Err(io_err(source)(io::Error::other("unsupported file type")))
     }

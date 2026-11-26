@@ -5,9 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use equil_core::alt::{
-    AltWarning, cleanup_leftovers, create, create_with, links_supported, remove_tree_no_follow,
-};
+#[cfg(unix)]
+use equil_core::alt::remove_tree_no_follow;
+use equil_core::alt::{AltWarning, cleanup_leftovers, create, create_with, links_supported};
 use equil_core::data_dir::Layout;
 use equil_format::manifest::Linked;
 use equil_format::paths::{ProfileId, RelPath};

@@ -7,6 +7,7 @@ mod atomic;
 pub mod cancel;
 pub mod clock;
 pub mod config;
+mod copy;
 pub mod data_dir;
 pub mod download;
 pub mod game;
