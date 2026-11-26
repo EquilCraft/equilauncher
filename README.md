@@ -183,16 +183,17 @@ macOS keychain, or the Secret Service on Linux and FreeBSD. When the OS store
 is not available (no Secret Service on the session bus, for example) they go to
 a file readable only by you. The `launcher.toml` of the data directory
 remembers the probe: a first working probe writes `secret_store = "os"`, and
-any failed probe writes `"file"`, also over `"os"`, after which later starts
-use the file without trying the OS store. Write `"os"` by hand to try the OS
-store again. Refresh tokens that were only in the OS store then ask for a new
-login. A `launcher.toml` that cannot be read or is not TOML gives a warning and
-is never rewritten, so the probe repeats at every start. The Windows Credential
-Manager keeps at most 2560 bytes per secret; the launcher stores a token there
-as a 2-byte marker plus UTF-8, so up to 2558 bytes of UTF-8 (2558 ASCII
-characters) fit. A token the OS store refuses, a longer one for example, is
-kept in `secrets.json` in the data directory, readable only by you, and read
-first. macOS and the Secret Service have no such limit.
+any failed probe writes `"file"`, also over `"os"` or an invalid value, after
+which later starts use the file without trying the OS store. Write `"os"` by
+hand to try the OS store again. Accounts whose refresh token was only in the OS
+store then ask for a new login. A `launcher.toml` that cannot be read or is not
+TOML gives a warning and is never rewritten, so the probe repeats at every
+start. The Windows Credential Manager keeps at most 2560 bytes per secret; the
+launcher stores a token there as a 2-byte marker plus UTF-8, so up to 2558
+bytes of UTF-8 (2558 ASCII characters) fit. A token the OS store refuses, a
+longer one for example, is kept in `secrets.json` in the data directory,
+readable only by you, and read first. macOS and the Secret Service have no such
+limit.
 
 The demo trusts only the key it saw on the first connection. After `keygen`
 makes another key (or you publish into a new storage with a new key) the
