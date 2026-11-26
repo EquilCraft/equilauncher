@@ -2,6 +2,16 @@
 
 All notable changes to equilauncher are in this file. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the policy is in [RELEASING.md](RELEASING.md).
 
+## [Unreleased]
+
+### Changed
+
+- On Windows the refresh token is stored in the Credential Manager as a 2-byte marker plus UTF-8 instead of UTF-16, so up to 2558 bytes of UTF-8 fit, twice as many characters as before; values written by 1.0.0 still read and are rewritten at the next refresh.
+
+### Fixed
+
+- A refresh token that the OS secret store refuses, such as one over the Windows limit of 2560 bytes, no longer fails the login or the refresh: it is kept in `secrets.json` in the data directory and read first.
+
 ## [1.0.0] - 2026-11-26
 
 The first release. The launcher library, the publisher and the prestarter share this version. The spec version and the format version are both 1 and frozen: every 1.x release speaks spec version 1.

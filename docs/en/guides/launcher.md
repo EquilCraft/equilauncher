@@ -214,6 +214,8 @@ The player's machine may also have a `launcher.toml` in the data directory. It i
 
 Without the key the launcher tries the secret store of the operating system, and when it does not work it writes `secret_store = "file"` and uses the file. A player edits it to force one of the two ways. A file that cannot be read is a warning, and the launcher then acts as for `"os"` and does not rewrite the file.
 
+A single refresh token that the secret store of the operating system refuses is kept in `secrets.json` in the data directory instead, readable only by the player, and the launcher reads that file first; `launcher.toml` does not change. This matters on Windows: the Credential Manager holds at most 2560 bytes per secret, and the launcher stores a token there as a 2-byte marker plus UTF-8, so up to 2558 bytes of UTF-8 (2558 ASCII characters) fit. That is twice what the first release held, which wrote UTF-16; the values it wrote still read and are rewritten at the next refresh. macOS and the Secret Service have no such limit. A backend that wants its tokens in the OS store on Windows keeps them under 2558 bytes.
+
 ### One launcher process
 
 Only one launcher runs for a data directory. A second start does not open a second launcher: it asks the running one to show its window and exits. Switching accounts never affects the games that run. The launcher in the tray stays idle and does not poll.

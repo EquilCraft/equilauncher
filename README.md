@@ -183,8 +183,12 @@ macOS keychain, or the Secret Service on Linux and FreeBSD. When the OS store
 is not available (no Secret Service on the session bus, for example) they go to
 a file readable only by you. `secret_store = "file"` in the `launcher.toml` of
 the data directory remembers that, and `"os"` makes the launcher try the OS
-store again. The Windows Credential Manager keeps at most 1280 characters per
-secret, so a longer token cannot be stored there.
+store again. The Windows Credential Manager keeps at most 2560 bytes per
+secret; the launcher stores a token there as a 2-byte marker plus UTF-8, so up
+to 2558 bytes of UTF-8 (2558 ASCII characters) fit. A token the OS store
+refuses, a longer one for example, is kept in `secrets.json` in the data
+directory, readable only by you, and read first. macOS and the Secret Service
+have no such limit.
 
 The demo trusts only the key it saw on the first connection. After `keygen`
 makes another key (or you publish into a new storage with a new key) the
@@ -361,7 +365,10 @@ M9 adds checks that need a real operating system. CI runs them (jobs
 
 A file system a script cannot make is reported as skipped, by name. The
 secret-store test is opt-in: `EQUIL_TEST_OS_SECRET_STORE=os` or `file` names
-the backend it expects, and unset it prints `skipped`. In `os` mode it writes
+the backend it expects, and unset it prints `skipped`. It round-trips tokens
+of 2000 and 3000 characters and checks where `secrets.json` holds them: the
+3000-character one goes there in `os` mode only on Windows. In `os` mode it
+also reads a value written the way 1.0.0 wrote it, and it writes
 to the real store of the session, so run it only through the script or in CI,
 never on a desktop. `EQUIL_FS_DIRS` (a path list) points the `filesystems` test
 at your own directories.

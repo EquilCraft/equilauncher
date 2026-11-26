@@ -439,8 +439,9 @@ behaviour.
   a FreeBSD host runner for Gitea; cross-compiling is rejected because GPUI
   needs a FreeBSD sysroot with its X11 and Wayland libraries. The matrix runs
   through the dev harness (`--ready`), not a separate runner. When the OS
-  secret store fails, the launcher falls back to the file as a whole; it does
-  not move secrets per key.
+  secret store fails its probe, the launcher still falls back to the file as a
+  whole; a value the working OS store refuses goes to `secrets.json` on its
+  own, without a change of `launcher.toml`.
 - **M11** (settled in the M11 design): SemVer, one version for the library, the
   publisher and the prestarter; the release is a draft GitHub release made
   from a `v*` tag, and a manual run of the workflow is a dry run; the CHANGELOG
@@ -465,9 +466,12 @@ behaviour.
   needs code signing. Caveat: the test shows that the launcher sets no mark;
   it does not show how Windows Smart App Control treats an unsigned or
   unknown binary, which the author checks by hand.
-- The Windows Credential Manager keeps at most 1280 characters per secret, so
-  a longer refresh token does not fit there. It is out of scope for M9 and
-  waits for the author's decision.
+- The Windows Credential Manager keeps at most 2560 bytes per secret. The
+  launcher stores a refresh token there as a 2-byte marker plus UTF-8, so up
+  to 2558 bytes of UTF-8 fit; a longer token (or any value the OS store
+  refuses) is kept in `secrets.json` in the data directory. Known limit: a
+  backend that wants its tokens in the Windows OS store keeps them under 2558
+  bytes.
 - Windows junctions for `linked` files are not implemented; they wait for a
   dependency decision by the author.
 
