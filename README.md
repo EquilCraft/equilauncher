@@ -157,6 +157,154 @@ of `demo.json`. To trust the new key, quit the launcher, delete that
 `demo.json` and start it again: it asks for the address once more. Deleting
 the whole data directory also works and removes the downloaded game.
 
+## Try the release pipeline
+
+M7 adds the project build of the launcher, the prestarter that installs and
+updates it, and `publish-launcher`. This walk-through runs the whole update
+from build 1 to build 2 on one machine. It needs the programs of the demo
+(`equil-publisher` on the `PATH`) and no client: only the launcher release is
+published. The launcher and the prestarter are separate programs, so the
+prestarter is a build of its own workspace, `prestarter/`.
+
+Work in a scratch directory outside the repository, and keep one shell for
+`serve`.
+
+1. Make a signing key; the public key it prints goes into both builds:
+
+   ```sh
+   equil-publisher keygen release.key
+   ```
+
+2. Build the project launcher and the prestarter with the same compiled-in
+   values. They are read from the environment of `cargo build` (interim: M8
+   replaces them with `launcher.toml`); a bad value stops the program at start:
+
+   | Variable | Meaning | Default |
+   |---|---|---|
+   | `EQUIL_PROJECT_NAME` | names the data directory | `equilauncher` |
+   | `EQUIL_BACKEND_URL` | the one URL the programs know | `http://127.0.0.1:8080/` |
+   | `EQUIL_PUBLIC_KEYS` | comma-separated base64 Ed25519 public keys | none |
+   | `EQUIL_LANGUAGE` | `en` or `ru` | `en` |
+   | `EQUIL_BUILD` | the build number, launcher only | `0` |
+
+   Without a key in `EQUIL_PUBLIC_KEYS` nothing verifies, so the prestarter
+   installs nothing. Use a project name of your own: the demo above keeps its
+   data in `~/.equilauncher-demo`, and a project build in
+   `~/.<EQUIL_PROJECT_NAME>` (on Windows `%APPDATA%\<EQUIL_PROJECT_NAME>`).
+   In the repository root (the commands are for a Unix shell; in PowerShell
+   set `$env:EQUIL_BUILD = "1"` and so on):
+
+   ```sh
+   export EQUIL_PROJECT_NAME=equil-try
+   export EQUIL_PUBLIC_KEYS=<the public key of step 1>
+   export EQUIL_BUILD=1
+   cargo build --release -p equilauncher --example project
+   (cd prestarter && cargo build --release)
+   ```
+
+   The launcher is `target/release/examples/project` and the prestarter is
+   `prestarter/target/release/equil-prestarter` (with `.exe` on Windows). The
+   release build with LTO takes a few minutes. Copy the prestarter to a
+   place of its own that stays: the launcher finds it again from the location
+   it records.
+
+3. Publish the build. `--build` is the number the launcher was built with;
+   each `--artifact` is `<kind>:<os>:<arch>=<path>`. The kinds are `launcher`,
+   `launcher_appimage`, `prestarter` and `prestarter_appimage`, the systems
+   `windows`, `linux`, `macos` and `bsd`, the architectures `x86_64` and
+   `arm64`. Give the artifacts of this system, for example on Linux:
+
+   ```sh
+   equil-publisher publish-launcher --storage storage --key-file release.key \
+     --build 1 \
+     --artifact launcher:linux:x86_64=<repo>/target/release/examples/project \
+     --artifact prestarter:linux:x86_64=<the copied prestarter>
+   ```
+
+   The key may come from `EQUIL_SIGNING_KEY` instead of `--key-file`. An
+   artifact is installed under the name of its file, here `project`. The
+   prestarter artifact is optional: with it, the launcher can replace an
+   outdated prestarter after the next update. The command writes the files,
+   then the signed manifest, and the ref `launcher/current.json` last.
+
+4. Start the demo backend over the storage:
+
+   ```sh
+   equil-publisher serve --memory --storage storage
+   ```
+
+   It reads `launcher/current.json` on every request. Check that it announces
+   the build (the header is part of the spec, a request without it is
+   refused):
+
+   ```sh
+   curl -H 'Equil-Spec-Version: 1' http://127.0.0.1:8080/meta
+   ```
+
+   The answer holds `"launcher":{"required_build":1,"release_url":...}`.
+
+5. First run. Start the prestarter from its copy, with `--debug` to get the
+   log files:
+
+   ```sh
+   ./equil-prestarter --debug
+   ```
+
+   It checks the release against the compiled-in keys, shows a small window
+   with a progress bar while it downloads the launcher, starts the launcher
+   and exits. The launcher window opens. A failed download or check shows a
+   window with Retry and Close.
+
+6. The update. Leave the launcher open (or close it), raise the build, rebuild
+   the launcher only (the prestarter does not read `EQUIL_BUILD`), and publish
+   again with the new number:
+
+   ```sh
+   export EQUIL_BUILD=2
+   cargo build --release -p equilauncher --example project
+   equil-publisher publish-launcher --storage storage --key-file release.key \
+     --build 2 \
+     --artifact launcher:linux:x86_64=<repo>/target/release/examples/project \
+     --artifact prestarter:linux:x86_64=<the copied prestarter>
+   ./equil-prestarter --debug
+   ```
+
+   The prestarter starts the installed launcher at once and checks in the
+   background. It sees build 2, asks the running launcher to close, shows the
+   progress window, replaces the file, starts build 2 and exits. If a game
+   runs, a Play is under way or a data move runs, the launcher answers that it
+   is busy and the update waits for the next start. Starting the launcher
+   itself (`<install dir>/project`) starts the recorded prestarter and exits,
+   so it ends in the same flow; with no recorded prestarter it prints an
+   error and exits with 1.
+
+### Where the install directory and the logs are
+
+The install directory is `launcher/` inside the data directory of the
+project: `~/.<EQUIL_PROJECT_NAME>/launcher` on Linux, macOS and FreeBSD and
+`%APPDATA%\<EQUIL_PROJECT_NAME>\launcher` on Windows. A data move in the
+launcher settings never moves it. It holds the launcher file, `install.json`
+(which launcher and where the prestarter is), the last verified release
+(`release-ref.json`, `release.json`), `prestarter.lock`, a staged
+`prestarter.new` and leftovers `*.part` and `*.old`.
+
+With `--debug` the prestarter writes `prestarter.log` and passes the flag to
+the launcher, which writes `launcher.log`, both in that directory (the
+launcher also accepts `--debug` when started by hand). Without the flag
+nothing is written to files. Look for `launcher build <N>` in `launcher.log`
+to see which build runs.
+
+### AppImage
+
+On Linux the prestarter installs the plain launcher binary. When the system
+cannot run it (exit status 127 right at the start, or a missing loader), it
+records that and installs the `launcher_appimage` artifact instead; give it
+with `--artifact launcher_appimage:linux:x86_64=<path>`. The packaging comes
+with the CI of M8. To try the switch or the AppImage prestarter before that,
+wrap the launcher or the prestarter into an AppImage yourself with
+appimagetool and publish it under the `_appimage` kind. A prestarter run from
+an AppImage records `$APPIMAGE` as its location.
+
 ## Measure idle use
 
 M6 asks for the launcher's idle cost in tray mode with a game running: no

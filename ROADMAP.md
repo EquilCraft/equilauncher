@@ -23,7 +23,8 @@ Ordered steps from an empty repository to the first complete release.
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | done (author approved the mockups) |
 | M6 GUI implementation and demo binary | implemented; the full flow on Windows, Linux and macOS and the idle measurement pending (author), see "Try the demo" and "Measure idle use" in the README; open: storage ETag, the `launcher.toml` RAM keys, Linux min = max window size |
-| M7 – M9 | not started |
+| M7 Prestarter, self-update, release pipeline | implemented; the N→N+1 run on Windows, Linux (plain and AppImage), macOS and FreeBSD pending (author), see "Try the release pipeline" in the README |
+| M8 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
 
@@ -419,8 +420,11 @@ behaviour.
     sends one, with no spec requirement, until the author's final answer;
   - still open: Linux min = max window size: the pinned GPUI sets only the
     minimum on X11 and Wayland.
-- **M7:** prestarter UI toolkit (small, instant start), prestarter ↔
-  launcher signalling over M6's one-process channel.
+- **M7** (settled):
+  - the prestarter's UI toolkit is egui/eframe (small, instant start);
+  - prestarter ↔ launcher signalling uses M6's one-process channel as request
+    lines (`show`, `check-finished`, `close-for-update`); only
+    `close-for-update` gets a reply, `closing` or `busy`.
 - **M9:** how FreeBSD binaries are built in CI (GitHub has no FreeBSD
   runners).
 
