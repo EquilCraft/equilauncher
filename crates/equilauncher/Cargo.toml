@@ -13,6 +13,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 equil-core.workspace = true
+equil-format.workspace = true
 equil-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -25,3 +26,4 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+url.workspace = true

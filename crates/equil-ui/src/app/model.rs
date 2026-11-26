@@ -16,6 +16,7 @@ use equil_core::config::CoreConfig;
 use equil_core::data_dir::{self, InstanceLock, Layout};
 use equil_core::games::{GameKey, GameView, Games};
 use equil_core::instance::Instance;
+use equil_core::prestarter::PrestarterUpdate;
 use equil_core::settings::{self, RamBounds, Settings};
 use equil_core::skins::Skins;
 use equil_core::sync::last_contacts;
@@ -31,6 +32,7 @@ use super::lifecycle::TrayState;
 use super::{AppConfig, Mode, Root};
 use crate::components::{DialogContent, NoteKind};
 use crate::console::log_text;
+use crate::i18n::t;
 use crate::screens::accounts::AccountsState;
 use crate::screens::demo::DemoState;
 use crate::screens::login::LoginState;
@@ -248,6 +250,12 @@ pub(super) fn push_into(
     id
 }
 
+/// Play may start once the prestarter's check is over, which is when it says
+/// so or when it is gone. Without a prestarter there is nothing to wait for.
+pub(super) fn update_ready(has_prestarter: bool, check_finished: bool, exited: bool) -> bool {
+    !has_prestarter || check_finished || exited
+}
+
 /// All the state of the launcher.
 pub struct LauncherModel {
     pub config: Rc<AppConfig>,
@@ -269,6 +277,10 @@ pub struct LauncherModel {
     pub ram: RamBounds,
     /// The prestarter's check has finished (or there is no prestarter).
     pub update_ready: bool,
+    /// The prestarter said `check-finished`.
+    pub(super) check_finished: bool,
+    /// The prestarter has let go of its lock.
+    pub(super) prestarter_exited: bool,
     pub notices: Vec<Notice>,
     pub dialogs: Vec<Dialog>,
     pub overlay: Option<Overlay>,
@@ -326,6 +338,8 @@ impl LauncherModel {
                 // Replaced by the machine's real bounds once connected.
                 ram: settings::ram_bounds(0, config.ram_cap_mib, config.ram_share_percent),
                 update_ready: true,
+                check_finished: false,
+                prestarter_exited: false,
                 notices: Vec::new(),
                 dialogs: Vec::new(),
                 overlay: None,
@@ -357,25 +371,59 @@ impl LauncherModel {
         }))
     }
 
-    /// Follows the prestarter's check; without a prestarter Play is never held.
+    /// Follows the prestarter: Play is held until its check is over or it is
+    /// gone, and a prestarter that cannot be replaced is told to the player.
+    /// Without a prestarter Play is never held.
     fn watch_update_check(&mut self, cx: &mut Context<Self>) {
-        let Some(mut check) = self.config.update_check.clone() else {
+        let Some(watch) = self.config.prestarter.clone() else {
             self.update_ready = true;
             return;
         };
-        self.update_ready = *check.borrow_and_update();
+        self.update_ready = false;
+        let (mut exited, mut update) = (watch.exited, watch.update);
         self.update_task = Some(cx.spawn(async move |this, cx| {
-            while check.changed().await.is_ok() {
-                let ready = *check.borrow_and_update();
-                let alive = this.update(cx, |model, cx| {
-                    model.update_ready = ready;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
+            // A sender that is gone without a word counts as an exit: Play must
+            // not hang on it.
+            let _ = exited.wait_for(|exited| *exited).await;
+            let alive = this.update(cx, |model, cx| model.on_prestarter_exited(cx));
+            if alive.is_err() {
+                return;
+            }
+            // The sender is gone without a value when the update failed.
+            let Ok(outcome) = update.wait_for(Option::is_some).await.map(|v| *v) else {
+                return;
+            };
+            if outcome == Some(PrestarterUpdate::NotWritable) {
+                this.update(cx, |model, cx| {
+                    let text = t(cx, "main-prestarter-not-writable");
+                    model.push_notice(NoteKind::Warning, text, None, cx);
+                })
+                .ok();
             }
         }));
+    }
+
+    fn on_prestarter_exited(&mut self, cx: &mut Context<Self>) {
+        self.prestarter_exited = true;
+        self.refresh_update_ready(cx);
+    }
+
+    /// The prestarter's `check-finished` arrived.
+    pub(super) fn on_check_finished(&mut self, cx: &mut Context<Self>) {
+        self.check_finished = true;
+        self.refresh_update_ready(cx);
+    }
+
+    fn refresh_update_ready(&mut self, cx: &mut Context<Self>) {
+        let ready = update_ready(
+            self.config.prestarter.is_some(),
+            self.check_finished,
+            self.prestarter_exited,
+        );
+        if ready != self.update_ready {
+            self.update_ready = ready;
+            cx.notify();
+        }
     }
 
     /// Opens the secret store off the UI thread (the OS store may talk to the
@@ -711,6 +759,27 @@ mod tests {
         ];
         for (route, target) in cases {
             assert_eq!(select_target(false, None, &route), target, "{route:?}");
+        }
+    }
+
+    #[test]
+    fn play_waits_for_the_check_or_the_exit_of_the_prestarter() {
+        // (has prestarter, check finished, exited) -> ready
+        assert!(update_ready(false, false, false), "no prestarter");
+        assert!(!update_ready(true, false, false));
+        assert!(update_ready(true, true, false), "the signal");
+        assert!(update_ready(true, false, true), "the exit");
+        assert!(update_ready(true, true, true));
+    }
+
+    #[test]
+    fn the_not_writable_notice_is_translated() {
+        use crate::i18n::{Lang, Localizer};
+        for lang in [Lang::En, Lang::Ru] {
+            assert!(
+                Localizer::new(lang).has("main-prestarter-not-writable"),
+                "{lang:?}"
+            );
         }
     }
 

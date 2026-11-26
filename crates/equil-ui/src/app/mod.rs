@@ -18,9 +18,9 @@ use std::rc::Rc;
 use anyhow::Context as _;
 use equil_core::config::CoreConfig;
 use equil_core::game_log::GameLog;
+use equil_core::prestarter::PrestarterWatch;
 use equil_core::single_instance;
 use gpui::{App, AppContext as _, QuitMode, WindowHandle};
-use tokio::sync::watch;
 
 use crate::assets::{Assets, load_fonts};
 use crate::components::Branding;
@@ -56,9 +56,9 @@ pub struct AppConfig {
     pub run_log: GameLog,
     /// The local UTC offset, read before any thread started.
     pub utc_offset_secs: i32,
-    /// The prestarter's check: `true` once it has finished. `None` means there
-    /// is no prestarter, so Play is never held back.
-    pub update_check: Option<watch::Receiver<bool>>,
+    /// What follows the prestarter: Play waits for its check. `None` means
+    /// there is no prestarter, so Play is never held back.
+    pub prestarter: Option<PrestarterWatch>,
     /// The claim of this data directory; held for the life of the launcher.
     pub single: Option<single_instance::Primary>,
 }

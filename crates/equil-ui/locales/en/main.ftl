@@ -13,3 +13,4 @@ main-empty-body =
     The account { $name } has no servers.
     Switch to another account.
 main-empty-switch = Switch account
+main-prestarter-not-writable = Could not update the launcher. Reinstall it from the project's website.

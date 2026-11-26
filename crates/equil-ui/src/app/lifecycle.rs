@@ -7,11 +7,12 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 use equil_core::data_dir::Layout;
 use equil_core::games::{GameKey, GameView};
 use equil_core::instance::PlayPhase;
-use equil_core::single_instance::Signal;
+use equil_core::single_instance::{CloseReply, Signal};
 use futures::StreamExt as _;
 use gpui::{App, Context, Entity, SharedString, Window};
 use gpui_tokio::Tokio;
@@ -23,6 +24,7 @@ use crate::frame::CloseHandler;
 use crate::i18n::{Arg, Localizer, t};
 use crate::icon::IconName;
 use crate::screens::play::join_names;
+use crate::screens::settings::MoveFlow;
 use crate::tray::{
     self, AccountLine, AccountState, GameLine, MenuInput, MenuText, Setup, Tray, TrayEvent,
     TrayItem,
@@ -48,6 +50,16 @@ pub(super) fn keep_alive(model: &Entity<LauncherModel>, cx: &mut App) {
         std::future::pending::<()>().await;
     })
     .detach();
+}
+
+/// How long the launcher lets the answer to `close-for-update` out before it
+/// quits.
+const REPLY_GRACE: Duration = Duration::from_millis(200);
+
+/// The launcher cannot close for an update while a game is not over (which
+/// includes a Play under way) or a data move runs.
+fn busy(game_unfinished: bool, moving: bool) -> bool {
+    game_unfinished || moving
 }
 
 /// A game whose process runs.
@@ -173,12 +185,23 @@ pub(super) fn listen_single(model: &Entity<LauncherModel>, cx: &mut App) {
                         break;
                     }
                 }
-                // Task 8 follows the prestarter's check; until then Play does
-                // not wait for it.
-                Signal::CheckFinished => {}
-                // Task 8 closes the launcher when it is idle; until then it
-                // is always busy.
-                Signal::CloseForUpdate(reply) => reply.answer(false),
+                Signal::CheckFinished => {
+                    if model
+                        .update(cx, |model, cx| model.on_check_finished(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Signal::CloseForUpdate(reply) => {
+                    // A dropped reply reads as busy.
+                    if model
+                        .update(cx, |model, cx| model.close_for_update(reply, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
             }
         }
     })
@@ -306,6 +329,24 @@ impl LauncherModel {
         {
             self.show_dialog(spec, cx);
         }
+    }
+
+    /// The prestarter wants the launcher gone so it can update it: only when
+    /// nothing would be lost. A game that is not over (a Play under way
+    /// included) or a data move makes the launcher busy.
+    pub(super) fn close_for_update(&mut self, reply: CloseReply, cx: &mut Context<Self>) {
+        let moving = self.settings_ui.move_flow != MoveFlow::Idle;
+        if busy(self.game_running(), moving) || self.quit_task.is_some() {
+            reply.answer(false);
+            return;
+        }
+        reply.answer(true);
+        // The answer is written by the listener on the runtime, which the
+        // quit takes down: give it a moment to leave.
+        self.quit_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REPLY_GRACE).await;
+            this.update(cx, |_, cx| cx.quit()).ok();
+        }));
     }
 
     /// G9.
@@ -521,6 +562,14 @@ mod tests {
 
     use super::*;
     use crate::i18n::Lang;
+
+    #[test]
+    fn the_launcher_is_busy_with_an_unfinished_game_or_a_move() {
+        assert!(!busy(false, false));
+        assert!(busy(true, false), "a game or a Play under way");
+        assert!(busy(false, true), "a data move");
+        assert!(busy(true, true));
+    }
 
     fn game(profile: &str, name: &str, user: &str, phase: PlayPhase, ended: bool) -> GameView {
         GameView {
