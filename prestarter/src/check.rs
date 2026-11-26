@@ -89,7 +89,7 @@ impl Release {
 
 /// One normal path component, on every OS: no separators, no `:` (a drive
 /// prefix on Windows), no `.`/`..`.
-fn is_plain_file_name(name: &str) -> bool {
+pub(crate) fn is_plain_file_name(name: &str) -> bool {
     if name.is_empty() || name.contains(['/', '\\', ':']) {
         return false;
     }

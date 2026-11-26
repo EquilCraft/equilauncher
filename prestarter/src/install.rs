@@ -7,16 +7,19 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use equil_format::FormatError;
+use equil_format::channel::LOCK_FILE;
 use equil_format::hash::hash_file;
 use equil_format::install::{
     InstallRecord, LAUNCHER_LOG, PRESTARTER_LOCK, PRESTARTER_LOG, PrestarterLocation, RECORD_FILE,
     RELEASE_FILE, RELEASE_REF_FILE, STAGED_PRESTARTER,
 };
 use equil_format::release::{Artifact, ArtifactKind, ReleaseManifest};
+
+use crate::check::is_plain_file_name;
 
 const PART_SUFFIX: &str = ".part";
 const OLD_SUFFIX: &str = ".old";
@@ -30,7 +33,7 @@ const RESERVED: [&str; 8] = [
     STAGED_PRESTARTER,
     PRESTARTER_LOG,
     LAUNCHER_LOG,
-    "launcher.lock",
+    LOCK_FILE,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -240,15 +243,10 @@ pub fn is_current(path: &Path, artifact: &Artifact) -> bool {
     hash_file(path).is_ok_and(|(hash, size)| hash == artifact.hash && size == artifact.size)
 }
 
-/// A file name that is exactly one normal path component and none of the
+/// A plain file name (see [`is_plain_file_name`]) and none of the
 /// install directory's own files.
 fn check_name(name: &str) -> Result<(), InstallError> {
-    let mut parts = Path::new(name).components();
-    let plain = matches!(
-        (parts.next(), parts.next()),
-        (Some(Component::Normal(part)), None) if part == name
-    );
-    if !plain || RESERVED.contains(&name) {
+    if !is_plain_file_name(name) || RESERVED.contains(&name) {
         return Err(InstallError::InvalidFileName(name.to_owned()));
     }
     Ok(())
@@ -312,19 +310,17 @@ fn own_location_from(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use equil_format::hash::hash_bytes;
-    use equil_format::platform::{Arch, Os};
+    use crate::test_support as ts;
+    use equil_format::platform::{Arch, Os, Platform};
     use equil_format::release::ReleaseManifest;
 
     fn artifact(name: &str, bytes: &[u8]) -> Artifact {
-        Artifact {
-            kind: ArtifactKind::Launcher,
-            os: Os::Linux,
-            arch: Arch::X86_64,
-            file_name: name.to_owned(),
-            hash: hash_bytes(bytes),
-            size: bytes.len() as u64,
-        }
+        ts::artifact(
+            ArtifactKind::Launcher,
+            Platform::new(Os::Linux, Arch::X86_64),
+            name,
+            bytes,
+        )
     }
 
     fn setup() -> (tempfile::TempDir, Install) {
