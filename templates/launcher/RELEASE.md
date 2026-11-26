@@ -87,7 +87,7 @@ Never commit a secret. The workflow reads each of them from the secrets store on
 
 ## Runner labels
 
-GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` and `freebsd`. The Windows, macOS and FreeBSD runners must run on the host (not in a container), and Windows needs Git Bash and the Windows SDK (signtool) when you sign. The Gitea jobs install rustup when the runner image lacks it. Gitea must support the version 4 artifact actions that its workflow uses.
+GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` and `freebsd`. The Windows, macOS and FreeBSD runners must run on the host (not in a container). The Windows runner always needs Git Bash and the MSVC Build Tools with the Windows SDK: they link `x86_64-pc-windows-msvc`, not only provide signtool when you sign. The macOS runner needs Xcode or its command line tools (`xcode-select --install`). The Gitea jobs install rustup when the runner image lacks it. Gitea must support the version 4 artifact actions that its workflow uses.
 
 The `freebsd` runner is an x86_64 FreeBSD machine (14.3 is the tested release) that runs `act_runner` in host mode. Install what the build needs with `pkg`:
 

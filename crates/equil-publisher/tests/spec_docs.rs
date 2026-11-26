@@ -18,6 +18,7 @@ use equil_api::yggdrasil::{GameProfile, JoinRequest, Metadata, ProfileRef, Yggdr
 use equil_format::assets::AssetList;
 use equil_format::manifest::Manifest;
 use equil_format::profile::ProfileFile;
+use equil_format::project::{ProjectToml, unknown_keys};
 use equil_format::release::ReleaseManifest;
 use equil_format::signed_ref::SignedRef;
 use equil_publisher::publish::publish;
@@ -245,6 +246,18 @@ fn json_into<T: DeserializeOwned>(body: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// A `launcher.toml` example: it parses and names no key this version does
+/// not know.
+fn launcher_example(body: &str) -> Result<(), String> {
+    ProjectToml::parse(body).map_err(|e| e.to_string())?;
+    let unknown = unknown_keys(body);
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("unknown keys: {}", unknown.join(", ")))
+    }
+}
+
 /// Parses `body` with the type the tag names.
 async fn check_example(language: &str, tag: &str, body: &str) -> Result<(), String> {
     let bytes = body.as_bytes();
@@ -252,6 +265,7 @@ async fn check_example(language: &str, tag: &str, body: &str) -> Result<(), Stri
         ("toml", "profile") => ProfileFile::from_toml(body)
             .map(drop)
             .map_err(|e| e.to_string()),
+        ("toml", "launcher") => launcher_example(body),
         ("toml", "publisher") => {
             let fx = Fixture::new();
             fx.write("publisher.toml", bytes);
@@ -626,6 +640,56 @@ mod tests {
     async fn a_good_tagged_example_passes() {
         let text = "```toml profile\nmain_class = \"a.B\"\nclasspath = [\"x.jar\"]\n\n[java]\ndir = \"rt\"\nexecutable = \"bin/java\"\n```\n";
         assert_eq!(example_problems("f.md", text).await, Vec::<String>::new());
+    }
+
+    const LAUNCHER_FULL: &str = r##"backend_url = "https://play.example.org/"
+project_name = "my-project"
+public_keys = ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+max_accounts = 3
+parallel_downloads = 10
+ram_cap_gb = 16
+ram_share_percent = 60
+hide_to_tray = true
+language = "ru"
+default_language = "en"
+
+[branding]
+name = "My Project"
+gold = "#2fb7a5"
+logo = "branding/logo.svg"
+backlight = "branding/backlight.png"
+tray_icon = "branding/tray.png"
+
+[fonts]
+ui = ["fonts/Main-Regular.ttf", "fonts/Main-Bold.ttf"]
+mono = "fonts/Mono-Regular.ttf"
+"##;
+
+    #[tokio::test]
+    async fn a_full_launcher_example_passes() {
+        let text = format!("```toml launcher\n{LAUNCHER_FULL}```\n");
+        assert_eq!(example_problems("f.md", &text).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_launcher_key_is_reported() {
+        let body = format!("colour = 1\n{LAUNCHER_FULL}\n[fonts.extra]\nx = 1\n");
+        let text = format!("```toml launcher\n{body}```\n");
+        let problems = example_problems("f.md", &text).await;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("unknown keys: colour, fonts.extra"),
+            "{problems:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_launcher_value_is_reported() {
+        let body = LAUNCHER_FULL.replace("ram_share_percent = 60", "ram_share_percent = 0");
+        let text = format!("```toml launcher\n{body}```\n");
+        let problems = example_problems("f.md", &text).await;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("ram_share_percent"), "{problems:?}");
     }
 
     #[test]

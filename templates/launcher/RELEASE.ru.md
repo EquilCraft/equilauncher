@@ -87,7 +87,7 @@
 
 ## Метки раннеров
 
-GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` и `freebsd`. Раннеры Windows, macOS и FreeBSD должны работать на хосте (не в контейнере); для Windows нужны Git Bash и, если вы подписываете, Windows SDK (signtool). Задания Gitea устанавливают rustup, если его нет в образе раннера. Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
+GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` и `freebsd`. Раннеры Windows, macOS и FreeBSD должны работать на хосте (не в контейнере). Раннеру Windows всегда нужны Git Bash и MSVC Build Tools с Windows SDK: они нужны, чтобы собрать `x86_64-pc-windows-msvc`, а не только для signtool при подписи. Раннеру macOS нужны Xcode или его инструменты командной строки (`xcode-select --install`). Задания Gitea устанавливают rustup, если его нет в образе раннера. Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
 
 Раннер `freebsd`: машина x86_64 с FreeBSD (проверенный релиз 14.3), на которой `act_runner` работает в режиме host. Всё нужное для сборки ставится через `pkg`:
 
