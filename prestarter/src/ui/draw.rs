@@ -8,7 +8,10 @@ use eframe::egui::{
     Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
+use equil_format::project::{EmbeddedFont, EmbeddedFontFile};
+
 use super::text;
+use crate::config::Branding;
 use crate::model::{Choice, Failure, Lang, Progress, Screen};
 
 /// The window's inner size, logical pixels.
@@ -21,10 +24,12 @@ const LINE_STRONG: Color32 = Color32::from_rgb(0x3a, 0x33, 0x2a);
 const TEXT: Color32 = Color32::from_rgb(0xec, 0xe8, 0xe1);
 const IVORY: Color32 = Color32::from_rgb(0xe6, 0xdf, 0xd1);
 const MUTED: Color32 = Color32::from_rgb(0x8f, 0x8b, 0x84);
-const GOLD: Color32 = Color32::from_rgb(0xf0, 0xbb, 0x3b);
-/// The gold mixed 47 % towards white (the design's `gold_text`).
-const GOLD_TEXT: Color32 = Color32::from_rgb(0xf7, 0xdb, 0x97);
-const GOLD_FILL: Color32 = Color32::from_rgba_premultiplied(108, 84, 27, 115);
+/// The accent of a project that sets no `branding.gold`.
+const DEFAULT_GOLD: [u8; 3] = [0xf0, 0xbb, 0x3b];
+/// Share of white in the design's `gold_text`, percent.
+const GOLD_TEXT_WHITE: u32 = 47;
+/// Alpha of the progress fill, of 255.
+const GOLD_FILL_ALPHA: u8 = 115;
 const RED: Color32 = Color32::from_rgb(0xff, 0x64, 0x67);
 
 const MARGIN: f32 = 24.0;
@@ -36,9 +41,43 @@ const BAR_TOP: f32 = 126.0;
 const BAR_HEIGHT: f32 = 36.0;
 const BUTTON_HEIGHT: f32 = 32.0;
 
+const REGULAR: &str = "inter-regular";
 const LIGHT: &str = "inter-light";
 const MEDIUM: &str = "inter-medium";
 const SEMIBOLD: &str = "inter-semibold";
+
+/// What the window shows besides the screens: the name and the accent.
+#[derive(Debug, Clone)]
+pub struct Look {
+    pub name: String,
+    pub ui_font: Option<EmbeddedFont>,
+    gold: Color32,
+    gold_text: Color32,
+    gold_fill: Color32,
+}
+
+impl Look {
+    /// The name is `branding.name`, else `project_name`; the accent is
+    /// `branding.gold`, else the default gold.
+    pub fn new(project_name: &str, branding: &Branding) -> Self {
+        let [r, g, b] = branding.gold.unwrap_or(DEFAULT_GOLD);
+        let towards_white = |c: u8| {
+            let mixed = (u32::from(c) * (100 - GOLD_TEXT_WHITE) + 255 * GOLD_TEXT_WHITE + 50) / 100;
+            // At most 255 by construction.
+            u8::try_from(mixed).unwrap_or(u8::MAX)
+        };
+        Self {
+            name: branding
+                .name
+                .clone()
+                .unwrap_or_else(|| project_name.to_owned()),
+            ui_font: branding.ui_font,
+            gold: Color32::from_rgb(r, g, b),
+            gold_text: Color32::from_rgb(towards_white(r), towards_white(g), towards_white(b)),
+            gold_fill: Color32::from_rgba_unmultiplied(r, g, b, GOLD_FILL_ALPHA),
+        }
+    }
+}
 
 /// Window background, for eframe's clear colour.
 pub const fn background() -> Color32 {
@@ -49,45 +88,80 @@ fn family(name: &str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-/// Installs Inter (Regular as the default, Light, Medium and SemiBold by
-/// name). The built-in fonts stay behind them as a fallback.
-pub fn install_fonts(ctx: &Context) {
-    let faces: [(&str, &'static [u8]); 4] = [
+/// The index of the file whose weight is closest to `weight`; of two equally
+/// close, the lighter. `None` if there are no files.
+fn closest_face(files: &[EmbeddedFontFile], weight: u16) -> Option<usize> {
+    files
+        .iter()
+        .enumerate()
+        .min_by_key(|(i, f)| (f.weight.abs_diff(weight), f.weight, *i))
+        .map(|(i, _)| i)
+}
+
+/// Installs the faces: Regular as the default, Light, Medium and SemiBold by
+/// name. Each face is the project font's file of the closest weight, if the
+/// project has a font, with the built-in Inter behind it; the built-in
+/// fonts stay behind those as a last fallback.
+pub fn install_fonts(ctx: &Context, ui_font: Option<&EmbeddedFont>) {
+    ctx.set_fonts(font_definitions(ui_font));
+}
+
+fn font_definitions(ui_font: Option<&EmbeddedFont>) -> FontDefinitions {
+    let faces: [(&str, u16, &'static [u8]); 4] = [
         (
-            "inter-regular",
+            REGULAR,
+            400,
             include_bytes!("../../../crates/equil-ui/assets/fonts/Inter-Regular.ttf"),
         ),
         (
             LIGHT,
+            300,
             include_bytes!("../../../crates/equil-ui/assets/fonts/Inter-Light.ttf"),
         ),
         (
             MEDIUM,
+            500,
             include_bytes!("../../../crates/equil-ui/assets/fonts/Inter-Medium.ttf"),
         ),
         (
             SEMIBOLD,
+            600,
             include_bytes!("../../../crates/equil-ui/assets/fonts/Inter-SemiBold.ttf"),
         ),
     ];
     let mut fonts = FontDefinitions::default();
-    for (name, bytes) in faces {
+    for (name, weight, bytes) in faces {
         fonts
             .font_data
             .insert(name.to_owned(), FontData::from_static(bytes).into());
+        let mut chain = Vec::new();
+        if let Some(font) = ui_font
+            && let Some(i) = closest_face(font.files, weight)
+            && let Some(file) = font.files.get(i)
+        {
+            let key = project_key(i);
+            fonts
+                .font_data
+                .insert(key.clone(), FontData::from_static(file.bytes).into());
+            chain.push(key);
+        }
+        chain.push(name.to_owned());
+        if name == REGULAR {
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .splice(0..0, chain);
+        } else {
+            chain.push(REGULAR.to_owned());
+            fonts.families.insert(family(name), chain);
+        }
     }
     fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "inter-regular".to_owned());
-    for name in [LIGHT, MEDIUM, SEMIBOLD] {
-        fonts.families.insert(
-            family(name),
-            vec![name.to_owned(), "inter-regular".to_owned()],
-        );
-    }
-    ctx.set_fonts(fonts);
+}
+
+fn project_key(file: usize) -> String {
+    format!("project-{file}")
 }
 
 fn font(size: f32, face: &str) -> FontId {
@@ -104,21 +178,21 @@ pub struct Drawn {
 }
 
 /// Draws `screen` over the whole of `ui`'s rectangle.
-pub fn draw(ui: &mut Ui, project_name: &str, lang: Lang, screen: Screen) -> Drawn {
+pub fn draw(ui: &mut Ui, look: &Look, lang: Lang, screen: Screen) -> Drawn {
     let area = ui.max_rect();
     ui.painter().rect_filled(area, 0, BG);
-    draw_brand(ui, area, project_name);
+    draw_brand(ui, area, &look.name);
     match screen {
         Screen::Progress(p) => {
-            draw_progress(ui, area, lang, &p);
+            draw_progress(ui, area, look, lang, &p);
             Drawn::default()
         }
-        Screen::Failed(failure) => draw_failure(ui, area, lang, failure),
+        Screen::Failed(failure) => draw_failure(ui, area, look, lang, failure),
     }
 }
 
-/// The neutral "eq" mark and the project name. The branded logo comes with M8.
-fn draw_brand(ui: &Ui, area: Rect, project_name: &str) {
+/// The neutral "eq" mark and the window's name.
+fn draw_brand(ui: &Ui, area: Rect, name: &str) {
     let painter = ui.painter();
     let mark = Rect::from_center_size(
         pos2(area.center().x, area.top() + MARK_TOP + MARK_SIZE / 2.0),
@@ -135,13 +209,13 @@ fn draw_brand(ui: &Ui, area: Rect, project_name: &str) {
     painter.text(
         pos2(area.center().x, mark.bottom() + NAME_GAP + NAME_LINE / 2.0),
         Align2::CENTER_CENTER,
-        project_name,
+        name,
         font(17.0, LIGHT),
         TEXT,
     );
 }
 
-fn draw_progress(ui: &Ui, area: Rect, lang: Lang, p: &Progress) {
+fn draw_progress(ui: &Ui, area: Rect, look: &Look, lang: Lang, p: &Progress) {
     let painter = ui.painter();
     let track = Rect::from_min_size(
         pos2(area.left() + MARGIN, area.top() + BAR_TOP),
@@ -154,7 +228,7 @@ fn draw_progress(ui: &Ui, area: Rect, lang: Lang, p: &Progress) {
         vec2(track.width() * text::fraction(p), track.height()),
     );
     if filled.width() > 0.0 {
-        painter.rect_filled(filled, radius, GOLD_FILL);
+        painter.rect_filled(filled, radius, look.gold_fill);
     }
     painter.rect_stroke(
         track,
@@ -167,7 +241,7 @@ fn draw_progress(ui: &Ui, area: Rect, lang: Lang, p: &Progress) {
         Align2::RIGHT_CENTER,
         text::percent_text(p, lang),
         font(14.0, SEMIBOLD),
-        GOLD_TEXT,
+        look.gold_text,
     );
     let left = track.left();
     painter.text(
@@ -186,7 +260,7 @@ fn draw_progress(ui: &Ui, area: Rect, lang: Lang, p: &Progress) {
     );
 }
 
-fn draw_failure(ui: &mut Ui, area: Rect, lang: Lang, failure: Failure) -> Drawn {
+fn draw_failure(ui: &mut Ui, area: Rect, look: &Look, lang: Lang, failure: Failure) -> Drawn {
     let cx = area.center().x;
     let title_y = area.top() + 142.0;
     let painter = ui.painter().clone();
@@ -234,7 +308,7 @@ fn draw_failure(ui: &mut Ui, area: Rect, lang: Lang, failure: Failure) -> Drawn 
     ];
     for (choice, rect, label, primary) in buttons {
         drawn.buttons.push((choice, rect));
-        if button(ui, rect, label, primary).clicked() {
+        if button(ui, look, rect, label, primary).clicked() {
             drawn.choice = Some(choice);
         }
     }
@@ -243,13 +317,17 @@ fn draw_failure(ui: &mut Ui, area: Rect, lang: Lang, failure: Failure) -> Drawn 
 
 /// A 8 px-radius button: solid gold when primary, a ghost with a strong
 /// outline otherwise.
-fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> Response {
+fn button(ui: &mut Ui, look: &Look, rect: Rect, label: &str, primary: bool) -> Response {
     let response = ui.allocate_rect(rect, Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter();
     let radius = CornerRadius::same(8);
     let label_color = if primary {
-        painter.rect_filled(rect, radius, if hovered { GOLD_TEXT } else { GOLD });
+        painter.rect_filled(
+            rect,
+            radius,
+            if hovered { look.gold_text } else { look.gold },
+        );
         BG
     } else {
         if hovered {
@@ -293,10 +371,15 @@ mod tests {
         }
     }
 
+    fn look() -> Look {
+        Look::new("EquilCraft", &Branding::default())
+    }
+
     fn run_frame(ctx: &Context, lang: Lang, screen: Screen, events: Vec<Event>) -> Drawn {
         let mut drawn = Drawn::default();
+        let look = look();
         let output = ctx.run_ui(input(events), |ui| {
-            drawn = draw(ui, "EquilCraft", lang, screen);
+            drawn = draw(ui, &look, lang, screen);
         });
         output.drop_without_applying_deltas();
         drawn
@@ -335,7 +418,7 @@ mod tests {
         for lang in [Lang::En, Lang::Ru] {
             for screen in all_screens() {
                 let ctx = Context::default();
-                install_fonts(&ctx);
+                install_fonts(&ctx, None);
                 // Two passes: the first one only builds the fonts.
                 for _ in 0..2 {
                     let drawn = run_frame(&ctx, lang, screen, Vec::new());
@@ -350,7 +433,7 @@ mod tests {
     #[test]
     fn buttons_stay_inside_the_window() {
         let ctx = Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, None);
         let drawn = run_frame(&ctx, Lang::Ru, Screen::Failed(Failure::Damaged), Vec::new());
         let window = Rect::from_min_size(Pos2::ZERO, vec2(WINDOW_SIZE[0], WINDOW_SIZE[1]));
         for (_, rect) in drawn.buttons {
@@ -365,7 +448,7 @@ mod tests {
             (Choice::Close, Choice::Close),
         ] {
             let ctx = Context::default();
-            install_fonts(&ctx);
+            install_fonts(&ctx, None);
             let screen = Screen::Failed(Failure::Unavailable);
             let first = run_frame(&ctx, Lang::En, screen, Vec::new());
             let rect = first
@@ -382,7 +465,7 @@ mod tests {
     #[test]
     fn clicking_outside_the_buttons_chooses_nothing() {
         let ctx = Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, None);
         let screen = Screen::Failed(Failure::Damaged);
         run_frame(&ctx, Lang::En, screen, Vec::new());
         let drawn = run_frame(&ctx, Lang::En, screen, click(pos2(190.0, 100.0)));
@@ -392,11 +475,117 @@ mod tests {
     #[test]
     fn the_progress_screen_has_no_buttons_to_click() {
         let ctx = Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, None);
         let screen = Screen::Progress(Progress::default());
         run_frame(&ctx, Lang::En, screen, Vec::new());
         let drawn = run_frame(&ctx, Lang::En, screen, click(pos2(190.0, 200.0)));
         assert_eq!(drawn.choice, None);
         assert!(drawn.buttons.is_empty());
+    }
+
+    fn file(weight: u16) -> EmbeddedFontFile {
+        EmbeddedFontFile { weight, bytes: b"" }
+    }
+
+    #[test]
+    fn the_face_is_the_closest_weight() {
+        let files = [file(300), file(700), file(400)];
+        assert_eq!(closest_face(&files, 400), Some(2));
+        assert_eq!(closest_face(&files, 300), Some(0));
+        assert_eq!(closest_face(&files, 600), Some(1));
+        assert_eq!(closest_face(&files, 100), Some(0));
+        assert_eq!(closest_face(&files, 900), Some(1));
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_lighter_file() {
+        for files in [[file(300), file(500)], [file(500), file(300)]] {
+            assert_eq!(
+                closest_face(&files, 400).map(|i| files[i].weight),
+                Some(300)
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_file_serves_every_weight_and_no_file_none() {
+        let one = [file(700)];
+        for weight in [300, 400, 500, 600] {
+            assert_eq!(closest_face(&one, weight), Some(0));
+        }
+        assert_eq!(closest_face(&[], 400), None);
+    }
+
+    #[test]
+    fn project_faces_come_before_inter() {
+        static FILES: [EmbeddedFontFile; 2] = [
+            EmbeddedFontFile {
+                weight: 300,
+                bytes: b"light",
+            },
+            EmbeddedFontFile {
+                weight: 700,
+                bytes: b"bold",
+            },
+        ];
+        let font = EmbeddedFont {
+            family: "Demo",
+            files: &FILES,
+        };
+        let defs = font_definitions(Some(&font));
+        let chain = |name: &str| defs.families[&family(name)].clone();
+        assert_eq!(chain(LIGHT), ["project-0", LIGHT, REGULAR]);
+        // 500 is as close to 300 as to 700: the lighter file.
+        assert_eq!(chain(MEDIUM), ["project-0", MEDIUM, REGULAR]);
+        assert_eq!(chain(SEMIBOLD), ["project-1", SEMIBOLD, REGULAR]);
+        let proportional = &defs.families[&FontFamily::Proportional];
+        assert_eq!(proportional[..2], ["project-0", REGULAR]);
+        assert!(defs.font_data.contains_key("project-1"));
+    }
+
+    #[test]
+    fn without_a_project_font_only_inter_is_used() {
+        let defs = font_definitions(None);
+        assert_eq!(defs.families[&family(LIGHT)], [LIGHT, REGULAR]);
+        assert_eq!(defs.families[&FontFamily::Proportional][0], REGULAR);
+        assert!(!defs.font_data.contains_key("project-0"));
+    }
+
+    #[test]
+    fn a_project_font_runs_headless() {
+        // egui reads the bytes at the first frame; bad ones must not panic the
+        // window, but real ones are the Inter files themselves.
+        static FILES: [EmbeddedFontFile; 1] = [EmbeddedFontFile {
+            weight: 400,
+            bytes: include_bytes!("../../../crates/equil-ui/assets/fonts/Inter-Regular.ttf"),
+        }];
+        let font = EmbeddedFont {
+            family: "Demo",
+            files: &FILES,
+        };
+        let ctx = Context::default();
+        install_fonts(&ctx, Some(&font));
+        for _ in 0..2 {
+            run_frame(&ctx, Lang::En, Screen::Failed(Failure::Damaged), Vec::new());
+        }
+    }
+
+    #[test]
+    fn the_look_takes_the_name_and_the_gold() {
+        let plain = look();
+        assert_eq!(plain.name, "EquilCraft");
+        assert_eq!(plain.gold, Color32::from_rgb(0xf0, 0xbb, 0x3b));
+        assert_eq!(plain.gold_text, Color32::from_rgb(0xf7, 0xdb, 0x97));
+        let branded = Look::new(
+            "EquilCraft",
+            &Branding {
+                name: Some("Demo".to_owned()),
+                gold: Some([0x10, 0x20, 0x30]),
+                ui_font: None,
+            },
+        );
+        assert_eq!(branded.name, "Demo");
+        assert_eq!(branded.gold, Color32::from_rgb(0x10, 0x20, 0x30));
+        assert_ne!(branded.gold_text, plain.gold_text);
     }
 }

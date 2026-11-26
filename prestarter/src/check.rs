@@ -152,13 +152,7 @@ mod tests {
     const PLATFORM: Platform = Platform::new(Os::Linux, Arch::X86_64);
 
     fn config(server: &TestServer) -> Config {
-        Config::parse(
-            None,
-            Some(server.url().as_str()),
-            Some(&ts::key().public_key().to_string()),
-            None,
-        )
-        .unwrap()
+        ts::config(server.url())
     }
 
     fn manifest(build: i64, sequence: u64, file_name: &str) -> ReleaseManifest {

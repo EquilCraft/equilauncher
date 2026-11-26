@@ -1,6 +1,5 @@
-//! The prestarter binary: installs and updates the launcher, then starts it.
-
-#![cfg_attr(windows, windows_subsystem = "windows")]
+//! The whole prestarter program: installs and updates the launcher, then
+//! starts it. A project's prestarter crate calls [`run`] from its `main`.
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -11,14 +10,16 @@ use std::thread;
 use equil_format::install::ARG_DEBUG;
 use equil_format::install::default_root_for;
 use equil_format::platform::{Os, Platform};
-use equil_prestarter::config::Config;
-use equil_prestarter::flow::{self, Env, WindowUi};
-use equil_prestarter::install::{Install, own_location};
-use equil_prestarter::ui;
+use equil_format::project::Embedded;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
+
+use crate::config::Config;
+use crate::flow::{self, Env, WindowUi};
+use crate::install::{Install, own_location};
+use crate::ui;
 
 /// What the flow's thread tells the main thread, which owns the window.
 enum Event {
@@ -26,10 +27,11 @@ enum Event {
     Done,
 }
 
-fn main() -> ExitCode {
-    // Only `--debug` means anything; every other argument is ignored.
+/// Runs the prestarter for the project `project` describes. Only `--debug`
+/// means anything among the arguments; the rest are ignored.
+pub fn run(project: Embedded) -> ExitCode {
     let debug = std::env::args_os().skip(1).any(|a| a == ARG_DEBUG);
-    match run(debug) {
+    match run_inner(&project, debug) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             tracing::error!("{message}");
@@ -39,8 +41,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(debug: bool) -> Result<(), String> {
-    let config = Config::compiled().map_err(|e| e.to_string())?;
+fn run_inner(project: &Embedded, debug: bool) -> Result<(), String> {
+    let config = Config::from_embedded(project).map_err(|e| e.to_string())?;
     let platform = Platform::current().ok_or("this platform is not supported")?;
     let root = default_root(&config.project_name, platform.os)?;
     let install = Install::new(&root);
@@ -57,7 +59,7 @@ fn run(debug: bool) -> Result<(), String> {
     }
 
     let lang = config.lang;
-    let project_name = config.project_name.clone();
+    let look = ui::Look::new(&config.project_name, &config.branding);
     let env = Env::new(config, root, platform, debug, own);
     let (handle, link) = ui::channel();
     let (events, inbox) = mpsc::channel();
@@ -84,10 +86,10 @@ fn run(debug: bool) -> Result<(), String> {
 
     // eframe needs this thread. The flow asks for the window at its first
     // download; it closes when the flow is done or the player closes it.
-    let mut link = Some(link);
+    let mut window = Some((link, look));
     while let Ok(Event::OpenWindow) = inbox.recv() {
-        if let Some(link) = link.take()
-            && let Err(e) = ui::run_window(&project_name, lang, link)
+        if let Some((link, look)) = window.take()
+            && let Err(e) = ui::run_window(look, lang, link)
         {
             tracing::error!("{e}");
         }

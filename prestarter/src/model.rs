@@ -1,5 +1,7 @@
 //! Plain types shared by the flow and the window.
 
+use equil_format::project::Language;
+
 /// The language of the prestarter's own texts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -7,13 +9,11 @@ pub enum Lang {
     Ru,
 }
 
-impl Lang {
-    /// `en` or `ru`; anything else is `None`.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "en" => Some(Self::En),
-            "ru" => Some(Self::Ru),
-            _ => None,
+impl From<Language> for Lang {
+    fn from(language: Language) -> Self {
+        match language {
+            Language::En => Self::En,
+            Language::Ru => Self::Ru,
         }
     }
 }
@@ -54,11 +54,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lang_parses_the_two_codes_only() {
-        assert_eq!(Lang::parse("en"), Some(Lang::En));
-        assert_eq!(Lang::parse("ru"), Some(Lang::Ru));
-        for bad in ["", "EN", "de", "en "] {
-            assert_eq!(Lang::parse(bad), None, "{bad:?}");
-        }
+    fn lang_follows_the_project_language() {
+        assert_eq!(Lang::from(Language::En), Lang::En);
+        assert_eq!(Lang::from(Language::Ru), Lang::Ru);
     }
 }

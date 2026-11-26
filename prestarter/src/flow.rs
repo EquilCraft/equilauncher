@@ -634,13 +634,7 @@ mod tests {
         async fn new() -> Self {
             let server = TestServer::start().await;
             let root = tempfile::tempdir().unwrap();
-            let config = Config::parse(
-                None,
-                Some(server.url().as_str()),
-                Some(&ts::key().public_key().to_string()),
-                None,
-            )
-            .unwrap();
+            let config = ts::config(server.url());
             let mut env = Env::new(config, root.path().to_owned(), PLATFORM, false, None);
             env.timeouts = Timeouts {
                 connect: Duration::from_millis(500),

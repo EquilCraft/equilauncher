@@ -18,6 +18,9 @@ use reqwest::Url;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::config::{Branding, Config};
+use crate::model::Lang;
+
 /// A fixed key, the project's signing key in the tests.
 pub fn key() -> SecretKey {
     // 32 zero bytes.
@@ -25,6 +28,17 @@ pub fn key() -> SecretKey {
 }
 
 /// A second fixed key, trusted by nobody.
+/// A config that trusts `key()` and talks to `backend_url`.
+pub fn config(backend_url: Url) -> Config {
+    Config {
+        project_name: "equilauncher".to_owned(),
+        backend_url,
+        public_keys: vec![key().public_key()],
+        lang: Lang::En,
+        branding: Branding::default(),
+    }
+}
+
 pub fn other_key() -> SecretKey {
     // 32 bytes of 0xff.
     SecretKey::from_base64("//////////////////////////////////////////8=").unwrap()

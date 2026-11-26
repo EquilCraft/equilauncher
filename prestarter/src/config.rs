@@ -1,140 +1,155 @@
 //! The compiled-in project configuration.
 
-use equil_format::sign::{PublicKey, SignError};
+use equil_format::project::{Embedded, EmbeddedFont, ProjectToml, ProjectTomlError};
+use equil_format::sign::PublicKey;
 use reqwest::Url;
 
 use crate::model::Lang;
 
-const DEFAULT_PROJECT_NAME: &str = "equilauncher";
-const DEFAULT_BACKEND_URL: &str = "http://127.0.0.1:8080/";
-
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("EQUIL_BACKEND_URL is not a valid URL: {0}")]
-    BackendUrl(String),
-    #[error("EQUIL_PUBLIC_KEYS holds an invalid key: {0}")]
-    PublicKey(#[from] SignError),
-    #[error("EQUIL_LANGUAGE must be `en` or `ru`, got {0:?}")]
-    Language(String),
+    #[error("the compiled-in launcher.toml is invalid: {0}")]
+    Project(#[from] ProjectTomlError),
+}
+
+/// The project's look, as far as the prestarter's window uses it.
+#[derive(Debug, Clone, Default)]
+pub struct Branding {
+    /// The name the window shows; `project_name` when unset.
+    pub name: Option<String>,
+    pub gold: Option<[u8; 3]>,
+    pub ui_font: Option<EmbeddedFont>,
 }
 
 /// What the build of this project fixed at compile time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub project_name: String,
     /// The one URL the prestarter knows; every other URL comes from the backend.
     pub backend_url: Url,
     pub public_keys: Vec<PublicKey>,
     pub lang: Lang,
+    pub branding: Branding,
 }
 
 impl Config {
-    /// Reads the values the build was given through the environment.
-    pub fn compiled() -> Result<Self, ConfigError> {
-        Self::parse(
-            option_env!("EQUIL_PROJECT_NAME"),
-            option_env!("EQUIL_BACKEND_URL"),
-            option_env!("EQUIL_PUBLIC_KEYS"),
-            option_env!("EQUIL_LANGUAGE"),
-        )
-    }
-
-    /// `public_keys` is a comma-separated list of base64 keys. A missing
-    /// value takes its default: no keys, `en`.
-    pub fn parse(
-        project_name: Option<&str>,
-        backend_url: Option<&str>,
-        public_keys: Option<&str>,
-        lang: Option<&str>,
-    ) -> Result<Self, ConfigError> {
-        let backend_url = backend_url.unwrap_or(DEFAULT_BACKEND_URL);
-        let backend_url =
-            Url::parse(backend_url).map_err(|e| ConfigError::BackendUrl(e.to_string()))?;
-        let public_keys = public_keys
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::parse)
-            .collect::<Result<Vec<PublicKey>, _>>()?;
-        let lang = match lang {
-            None => Lang::En,
-            Some(s) => Lang::parse(s).ok_or_else(|| ConfigError::Language(s.to_owned()))?,
-        };
+    /// Parses the `launcher.toml` the build embedded. The file was checked at
+    /// build time; a failure here means a broken build.
+    pub fn from_embedded(project: &Embedded) -> Result<Self, ConfigError> {
+        let toml = ProjectToml::parse(project.toml)?;
         Ok(Self {
-            project_name: project_name.unwrap_or(DEFAULT_PROJECT_NAME).to_owned(),
-            backend_url,
-            public_keys,
-            lang,
+            lang: toml.ui_language().into(),
+            branding: Branding {
+                name: toml.branding.name,
+                gold: toml.branding.gold,
+                ui_font: project.ui_font,
+            },
+            project_name: toml.project_name,
+            backend_url: toml.backend_url,
+            public_keys: toml.public_keys,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use equil_format::project::EmbeddedFontFile;
+
     use super::*;
     use crate::test_support;
 
-    #[test]
-    fn defaults() {
-        let c = Config::parse(None, None, None, None).unwrap();
-        assert_eq!(c.project_name, "equilauncher");
-        assert_eq!(c.backend_url.as_str(), "http://127.0.0.1:8080/");
-        assert!(c.public_keys.is_empty());
-        assert_eq!(c.lang, Lang::En);
+    const MINIMAL: &str = "backend_url = \"https://api.example.org/base\"\n";
+
+    fn embedded(toml: &'static str) -> Embedded {
+        Embedded {
+            toml,
+            build: 0,
+            logo: None,
+            backlights: &[],
+            tray_icon_png: None,
+            ui_font: None,
+            mono_font: None,
+        }
+    }
+
+    fn leak(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
     }
 
     #[test]
-    fn explicit_values() {
+    fn defaults() {
+        let c = Config::from_embedded(&embedded(MINIMAL)).unwrap();
+        assert_eq!(c.project_name, "equilauncher");
+        assert_eq!(c.backend_url.as_str(), "https://api.example.org/base");
+        assert!(c.public_keys.is_empty());
+        assert_eq!(c.lang, Lang::En);
+        assert_eq!(c.branding.name, None);
+        assert_eq!(c.branding.gold, None);
+        assert!(c.branding.ui_font.is_none());
+    }
+
+    #[test]
+    fn every_value() {
         let a = test_support::key().public_key();
         let b = test_support::other_key().public_key();
-        let keys = format!("{a}, {b},");
-        let c = Config::parse(
-            Some("demo"),
-            Some("https://api.example.org/base"),
-            Some(&keys),
-            Some("ru"),
-        )
-        .unwrap();
+        let toml = leak(format!(
+            "backend_url = \"https://api.example.org/base\"\n\
+             project_name = \"demo\"\n\
+             public_keys = [\"{a}\", \"{b}\"]\n\
+             language = \"ru\"\n\
+             [branding]\n\
+             name = \"Demo Craft\"\n\
+             gold = \"#102030\"\n"
+        ));
+        static FILES: [EmbeddedFontFile; 1] = [EmbeddedFontFile {
+            weight: 400,
+            bytes: b"font",
+        }];
+        let mut project = embedded(toml);
+        project.ui_font = Some(EmbeddedFont {
+            family: "Demo Sans",
+            files: &FILES,
+        });
+        let c = Config::from_embedded(&project).unwrap();
         assert_eq!(c.project_name, "demo");
         assert_eq!(c.backend_url.as_str(), "https://api.example.org/base");
         assert_eq!(c.public_keys, vec![a, b]);
         assert_eq!(c.lang, Lang::Ru);
+        assert_eq!(c.branding.name.as_deref(), Some("Demo Craft"));
+        assert_eq!(c.branding.gold, Some([0x10, 0x20, 0x30]));
+        let font = c.branding.ui_font.unwrap();
+        assert_eq!(font.family, "Demo Sans");
+        assert_eq!(font.files.len(), 1);
     }
 
     #[test]
-    fn empty_key_list_is_no_keys() {
-        let c = Config::parse(None, None, Some(""), None).unwrap();
-        assert!(c.public_keys.is_empty());
+    fn the_language_falls_back_to_default_language() {
+        let ru = leak(format!("{MINIMAL}default_language = \"ru\"\n"));
+        assert_eq!(Config::from_embedded(&embedded(ru)).unwrap().lang, Lang::Ru);
+        // `language` wins over `default_language`.
+        let both = leak(format!("{ru}language = \"en\"\n"));
+        assert_eq!(
+            Config::from_embedded(&embedded(both)).unwrap().lang,
+            Lang::En
+        );
     }
 
     #[test]
-    fn bad_values_are_errors() {
-        assert!(matches!(
-            Config::parse(None, Some("not a url"), None, None),
-            Err(ConfigError::BackendUrl(_))
-        ));
-        assert!(matches!(
-            Config::parse(None, None, Some("AAAA"), None),
-            Err(ConfigError::PublicKey(_))
-        ));
-        let good = test_support::key().public_key().to_string();
-        let mixed = format!("{good},nope");
-        assert!(matches!(
-            Config::parse(None, None, Some(&mixed), None),
-            Err(ConfigError::PublicKey(_))
-        ));
-        assert!(matches!(
-            Config::parse(None, None, None, Some("de")),
-            Err(ConfigError::Language(_))
-        ));
-    }
-
-    #[test]
-    fn compiled_defaults_build_in_tests() {
-        // The test build sets none of the variables.
-        if option_env!("EQUIL_BACKEND_URL").is_none() {
-            assert!(Config::compiled().is_ok());
+    fn a_bad_toml_is_an_error() {
+        for bad in [
+            "backend_url = ",
+            "project_name = \"demo\"\n",
+            "backend_url = \"not a url\"\n",
+            "backend_url = \"https://a.example\"\npublic_keys = [\"AAAA\"]\n",
+            "backend_url = \"https://a.example\"\nlanguage = \"de\"\n",
+        ] {
+            assert!(
+                matches!(
+                    Config::from_embedded(&embedded(bad)),
+                    Err(ConfigError::Project(_))
+                ),
+                "{bad:?}"
+            );
         }
     }
 }

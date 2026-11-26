@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 use crate::model::{Choice, Lang, Progress, Screen};
 
+pub use draw::Look;
 pub use text::{format_size, format_speed, percent, percent_text, progress_numbers};
 
 /// The window could not be created or run.
@@ -142,27 +143,27 @@ impl UiLink {
 /// Runs the window on the calling (main) thread until it closes.
 ///
 /// Returns at once if the flow has already dropped its handle.
-pub fn run_window(project_name: &str, lang: Lang, link: UiLink) -> Result<(), UiError> {
+pub fn run_window(look: Look, lang: Lang, link: UiLink) -> Result<(), UiError> {
     if link.closed() {
         return Ok(());
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(project_name)
+            .with_title(&look.name)
             .with_inner_size(draw::WINDOW_SIZE)
             .with_resizable(false)
             .with_maximize_button(false),
         ..eframe::NativeOptions::default()
     };
-    let name = project_name.to_owned();
+    let title = look.name.clone();
     eframe::run_native(
-        project_name,
+        &title,
         options,
         Box::new(move |cc| {
-            draw::install_fonts(&cc.egui_ctx);
+            draw::install_fonts(&cc.egui_ctx, look.ui_font.as_ref());
             link.attach(cc.egui_ctx.clone());
             Ok(Box::new(App {
-                project_name: name,
+                look,
                 lang,
                 link,
                 sent_close: false,
@@ -173,7 +174,7 @@ pub fn run_window(project_name: &str, lang: Lang, link: UiLink) -> Result<(), Ui
 }
 
 struct App {
-    project_name: String,
+    look: Look,
     lang: Lang,
     link: UiLink,
     /// `Choice::Close` went out already.
@@ -204,7 +205,7 @@ impl eframe::App for App {
             self.close(&ctx);
             return;
         }
-        let drawn = draw::draw(ui, &self.project_name, self.lang, self.link.screen());
+        let drawn = draw::draw(ui, &self.look, self.lang, self.link.screen());
         match drawn.choice {
             Some(Choice::Close) => self.close(&ctx),
             Some(choice) => self.link.send(choice),
@@ -220,6 +221,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Branding;
     use crate::model::Failure;
 
     #[test]
@@ -263,7 +265,14 @@ mod tests {
     fn a_dropped_handle_before_the_window_starts_ends_the_run() {
         let (handle, link) = channel();
         drop(handle);
-        assert!(run_window("EquilCraft", Lang::En, link).is_ok());
+        assert!(
+            run_window(
+                Look::new("EquilCraft", &Branding::default()),
+                Lang::En,
+                link
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]
