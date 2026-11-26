@@ -105,7 +105,7 @@ jobs:
             libxkbcommon-x11-dev libzstd-dev
 
       - name: Build the publisher and the demo
-        run: cargo build --release --target "$TARGET" -p equil-publisher -p equilauncher
+        run: cargo build --release --locked --target "$TARGET" -p equil-publisher -p equilauncher
 
       # The macOS x86_64 binaries are cross-built on an arm64 runner and
       # cannot run there, so they are not smoke-tested.
@@ -153,7 +153,7 @@ jobs:
             set -eu
             export PATH="$HOME/.cargo/bin:$PATH"
             rustup show
-            cargo build --release -p equil-publisher -p equilauncher
+            cargo build --release --locked -p equil-publisher -p equilauncher
             sh .github/scripts/release-smoke.sh target/release/equil-publisher
             sh .github/scripts/release-package.sh "$VERSION" bsd x86_64 target/release dist
             # The VM syncs the workspace back; leave the build tree behind.
@@ -169,7 +169,7 @@ jobs:
   release:
     name: release
     needs: [version, build, build-freebsd]
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-22.04
     permissions:
       contents: write

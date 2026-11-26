@@ -2,7 +2,7 @@
 
 Rules:
 - Use the latest stable version of every library.
-- On an update, change every occurrence in one commit: root `[workspace.dependencies]`, `prestarter/Cargo.toml` and this file.
+- On an update, change every occurrence in one commit: root `[workspace.dependencies]`, `prestarter/Cargo.toml`, both `Cargo.lock` files (the root one and `prestarter/Cargo.lock`, both tracked) and this file.
 - Libraries marked P are also used in prestarter/. They must have the same version and features in both workspaces.
 - After an update, run the checks in both workspaces.
 - Only well-established crates: high download counts, or a major official maintainer.
@@ -17,7 +17,7 @@ Rust 1.99.1 (Zed needs ≥1.98.1)
 
 Zed `github.com/zed-industries/zed`, rev `e8bc16acee5ae1937600d571d441c4b5d7b0d288` (v1.28.1): gpui, gpui_platform, gpui_tokio
 
-gpui's `test-support` feature is an equil-ui dev-dependency only (`#[gpui::test]`, `TestAppContext`); normal and release builds do not enable it. It adds: atomic, chacha20, convert_case, crossbeam-queue, fixedbitset, futures-concurrency, pin-project, pollster, postage, proptest (with proptest-macro, quick-error, rand, rand_core, rand_xorshift, rusty-fork, unarray, wait-timeout) and thiserror 1.0.69.
+gpui's `test-support` feature is an equil-ui dev-dependency only (`#[gpui::test]`, `TestAppContext`); normal and release builds do not enable it. It adds: atomic, chacha20, convert_case 0.11.0 (a second version, next to 0.10.0), crossbeam-queue (new only off Linux), fixedbitset, futures-concurrency, pollster 0.2.5 (a second version, next to 0.4.0), postage, proptest (with proptest-macro, quick-error, rand 0.10 and rand_core 0.10 (second versions, next to 0.9), rand_xorshift, rusty-fork, unarray, wait-timeout) and thiserror 1.0.69 (new only off Linux).
 
 Patches, `github.com/zed-industries/<name>`:
 - async-process 0b6d6713570af61806e1e5cb40e0f757cb93fd9d

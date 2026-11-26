@@ -1,6 +1,6 @@
 //! Checks that the product has one version: every crate inherits the
 //! workspace version, the prestarter (a workspace of its own) states the same
-//! one, and CHANGELOG.md has a dated section for it.
+//! one, CHANGELOG.md has a dated section for it, and README.md states it.
 
 // Tests unwrap on purpose: a failure is the assertion.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -27,6 +27,17 @@ fn has_dated_section(text: &str, version: &str) -> bool {
     text.lines().any(|line| {
         line.strip_prefix(&heading)
             .is_some_and(|date| is_iso_date(date.trim_end()))
+    })
+}
+
+/// True when `text` has a line that starts with `Version <version>.` (the
+/// status line of README.md) and goes on with a space or ends there. Another
+/// version or a prefix of it does not match.
+fn has_version_line(text: &str, version: &str) -> bool {
+    let start = format!("Version {version}.");
+    text.lines().any(|line| {
+        line.strip_prefix(&start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     })
 }
 
@@ -80,6 +91,26 @@ fn the_changelog_has_a_dated_section_for_this_version() {
         has_dated_section(&text, version),
         "CHANGELOG.md needs a line `## [{version}] - YYYY-MM-DD`"
     );
+}
+
+#[test]
+fn the_readme_states_this_version() {
+    let text = fs::read_to_string(root().join("README.md")).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        has_version_line(&text, version),
+        "README.md needs a line `Version {version}.`"
+    );
+}
+
+#[test]
+fn a_wrong_readme_version_fails() {
+    assert!(has_version_line("## Status\n\nVersion 1.0.0.\n", "1.0.0"));
+    assert!(!has_version_line("Version 1.0.1.\n", "1.0.0"));
+    assert!(!has_version_line("Version 1.0.\n", "1.0.0"));
+    assert!(!has_version_line("Version 1.0.0.\n", "1.0"));
+    assert!(!has_version_line("Version 1.0.0, see below.\n", "1.0.0"));
+    assert!(has_version_line("Version 1.0.0. More text.\n", "1.0.0"));
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! The release workflows of the launcher template must build and publish
-//! FreeBSD and verify the macOS signatures. They cannot run here, so the
-//! tests read their structure.
+//! FreeBSD and verify the macOS signatures, and this repository's own
+//! `.github/workflows/release.yml` must pin its builds to the lock files and
+//! make a release only on a tag push. None of them can run here, so the tests
+//! read their structure.
 
 // Tests unwrap on purpose: a failure is the assertion.
 #![allow(clippy::unwrap_used)]
@@ -218,6 +220,15 @@ fn release_builds_the_five_targets_and_freebsd() {
         );
         assert!(script.contains("release-smoke.sh"), "{job}");
         assert!(script.contains("release-package.sh"), "{job}");
+        // The lock files are tracked: a build must not change them.
+        let builds: Vec<&str> = script
+            .lines()
+            .filter(|line| line.contains("cargo build"))
+            .collect();
+        assert!(!builds.is_empty(), "{job}");
+        for line in builds {
+            assert!(line.contains(" --locked "), "{job}: {line}");
+        }
     }
     let freebsd = wf["jobs"]["build-freebsd"]["steps"]
         .as_array()
@@ -250,7 +261,11 @@ fn release_job_makes_a_draft_with_the_templates() {
     let mut needs = strings(&job["needs"]);
     needs.sort_unstable();
     assert_eq!(needs, ["build", "build-freebsd", "version"]);
-    assert_eq!(job["if"], "github.ref_type == 'tag'");
+    // A manual run is a dry run, also when it is started on a tag.
+    assert_eq!(
+        job["if"],
+        "github.event_name == 'push' && github.ref_type == 'tag'"
+    );
     let script = scripts(job);
     for text in [
         "gh release create",

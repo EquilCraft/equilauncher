@@ -4,7 +4,7 @@ How the author cuts a release. The repository prepares everything; the tag, the 
 
 ## Versions
 
-One version covers the launcher library, the publisher and the prestarter. It is `version` in `[workspace.package]` of `Cargo.toml`, which every crate of the workspace inherits, and `version` in `[package]` of `prestarter/Cargo.toml`. The crates of the templates keep their own version (0.1.0). The test `crates/equil-publisher/tests/one_version.rs` fails when they disagree or when `CHANGELOG.md` has no section for the version.
+One version covers the launcher library, the publisher and the prestarter. It is `version` in `[workspace.package]` of `Cargo.toml`, which every crate of the workspace inherits, and `version` in `[package]` of `prestarter/Cargo.toml`. The crates of the templates keep their own version (0.1.0). The test `crates/equil-publisher/tests/one_version.rs` fails when they disagree, when `CHANGELOG.md` has no section for the version or when `README.md` states another version.
 
 The policy is Semantic Versioning:
 
@@ -16,15 +16,18 @@ The spec version (`SPEC_VERSION` in `equil-api`) and the format version (`FORMAT
 
 ## Prepare
 
-1. Set the version in `Cargo.toml` (`[workspace.package]`) and in `prestarter/Cargo.toml`. Do not commit the `Cargo.lock` files: they are git-ignored.
+1. Set the version in `Cargo.toml` (`[workspace.package]`) and in `prestarter/Cargo.toml`. Then run `cargo check --offline` in the root and in `prestarter/` so that both `Cargo.lock` files take the new version, and commit both: they are tracked, and the release builds use `--locked`.
 2. In `CHANGELOG.md` turn `## [Unreleased]` into `## [<version>] - YYYY-MM-DD` with the date of the cut (or write the section if there is none), and under it keep or write `### Added`, `### Changed`, `### Fixed` or `### Removed` as needed. The workflow takes the text of this section as the notes of the release, so write it for the people who read the release page.
 3. Update `### Known limitations` of the section: drop what is fixed, add what is new.
-4. Update the status table and the M11 entry of `ROADMAP.md`.
-5. Commit all of it on `master`.
+4. Update the status table and the entry of the release's milestone in `ROADMAP.md`.
+5. Set the line `Version <version>.` in the Status section of `README.md` (the test `one_version.rs` checks it).
+6. Commit all of it on `master`.
 
 ## Verify locally
 
 Run the checks in the root and in `prestarter/` (the prestarter has no `--workspace`):
+
+In the root:
 
 ```sh
 cargo fmt --all --check
@@ -34,10 +37,18 @@ cargo test --workspace
 sh templates/check.sh
 ```
 
+In `prestarter/`:
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
 Then build the release binaries, run the smoke test on the publisher and look at the notes the workflow will publish:
 
 ```sh
-cargo build --release -p equil-publisher -p equilauncher
+cargo build --release --locked -p equil-publisher -p equilauncher
 sh .github/scripts/release-smoke.sh target/release/equil-publisher
 sh .github/scripts/release-notes.sh "$(sh .github/scripts/release-version.sh)"
 ```
@@ -46,7 +57,7 @@ The smoke test needs `curl`. It checks `equil-publisher --version`, then makes a
 
 ## Dry run
 
-Push `master`, then open Actions, choose Release and press Run workflow on `master`. A run that is not a tag builds and packages the five runner targets and FreeBSD and checks the notes, but does not create a release. Download the artifacts of the run if you want to try a binary. Fix what fails on `master` and run it again.
+Push `master`, then open Actions, choose Release and press Run workflow on `master`. A manual run builds and packages the five runner targets and FreeBSD and checks the notes, but never creates a release: the release job runs only on a push of a tag, so a manual run started on a tag makes no release either. Download the artifacts of the run if you want to try a binary. Fix what fails on `master` and run it again.
 
 ## Cut
 

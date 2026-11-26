@@ -23,7 +23,7 @@ Every release `vX.Y.Z` of this repository is a page of GitHub releases with 14 f
 `<os>-<arch>` is one of `windows-x86_64` (a `.zip`), `macos-arm64`, `macos-x86_64`, `linux-x86_64`, `linux-arm64` and `bsd-x86_64` (a `.tar.gz`). That makes 12 program archives and 2 template archives.
 
 - The demo launcher needs a backend, and the one for a try is the publisher's `equil-publisher serve --memory`, as in "Try the demo" below; the demo steps work with the released programs as well as with the ones you build.
-- The binaries are not signed. On macOS remove the quarantine mark of the unpacked folder before the first start, for each program: `xattr -d com.apple.quarantine <file>`.
+- The binaries are not signed. On macOS remove the quarantine mark of each program before its first start, with `xattr -d com.apple.quarantine <file>` run on every program file of the unpacked folder.
 - On Linux the demo needs these libraries at run time: `libxcb.so.1`, `libxkbcommon.so.0` and `libxkbcommon-x11.so.0` (`ldd equilauncher` lists them, with `libxcb-xkb`, `libXau` and `libXdmcp` behind them), and it loads the Vulkan loader `libvulkan.so.1` and the Wayland client library when it starts, so a Vulkan driver and a Wayland or X11 session are needed. Packages of Debian and Ubuntu: `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libvulkan1`.
 - A project does not use these archives to build its launcher: it builds its own from this repository, see [the launcher guide](docs/en/guides/launcher.md#updating-the-submodule).
 

@@ -1,7 +1,6 @@
 /target
 /docs/superpowers/
 /prestarter/target
-Cargo.lock
 
 # Beads / Dolt files (added by bd init)
 .dolt/
