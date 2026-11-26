@@ -24,7 +24,7 @@ use crate::text::selection::SelectionArea;
 
 pub use render::{others_line, size_pair};
 pub use result::{DialogShape, ResultKind, dialog_shape, end_details, result_kind};
-pub use view::{Busy, PlayButton, PlayView, Player, Side, Status, play_view};
+pub use view::{Busy, PlayButton, PlayView, Player, Side, Status, join_names, play_view};
 
 /// What Play needs between frames.
 #[derive(Default)]

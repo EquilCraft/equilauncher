@@ -19,7 +19,7 @@ use anyhow::Context as _;
 use equil_core::config::CoreConfig;
 use equil_core::game_log::GameLog;
 use equil_core::single_instance;
-use gpui::{App, AppContext as _, WindowHandle};
+use gpui::{App, AppContext as _, QuitMode, WindowHandle};
 use tokio::sync::watch;
 
 use crate::assets::{Assets, load_fonts};
@@ -86,7 +86,10 @@ pub fn run(config: AppConfig) -> anyhow::Result<()> {
     let config = Rc::new(config);
     let failure = Rc::new(RefCell::new(None));
 
-    let app = gpui_platform::application().with_assets(Assets);
+    // The launcher quits only when told to: with no window it lives in the tray.
+    let app = gpui_platform::application()
+        .with_assets(Assets)
+        .with_quit_mode(QuitMode::Explicit);
     app.run({
         let failure = Rc::clone(&failure);
         move |cx| {
@@ -118,7 +121,9 @@ fn start_app(config: &Rc<AppConfig>, cx: &mut App) -> anyhow::Result<()> {
 
     let model = LauncherModel::create(Rc::clone(config), cx)?;
     open_main_window(&model, cx)?;
+    lifecycle::keep_alive(&model, cx);
     lifecycle::listen_single(&model, cx);
+    lifecycle::start_tray(&model, cx);
     model.update(cx, |model, cx| model.start(cx));
     Ok(())
 }

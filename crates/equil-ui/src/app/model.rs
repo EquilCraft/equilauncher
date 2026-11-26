@@ -1,6 +1,7 @@
 //! The launcher's state in one GPUI entity, and the parts of it every screen
 //! shares: routes, notices, dialogs, overlays, settings and the core.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use gpui::{
 use uuid::Uuid;
 
 use super::heads::HeadCache;
+use super::lifecycle::TrayState;
 use super::{AppConfig, Mode, Root};
 use crate::components::{DialogContent, NoteKind};
 use crate::console::log_text;
@@ -290,6 +292,14 @@ pub struct LauncherModel {
     pub(super) account_task: Option<Task<()>>,
     pub(super) profiles_task: Option<Task<()>>,
     pub(super) save_task: Option<Task<()>>,
+    /// The tray icon, once it is up; none means hiding is off.
+    pub(super) tray: Option<TrayState>,
+    /// The window is hidden because a game started; it returns with the last.
+    pub(super) hidden_for_game: bool,
+    /// The games whose process runs, as the window last saw them.
+    pub(super) running: HashSet<GameKey>,
+    /// The quit that waits for the games to stop.
+    pub(super) quit_task: Option<Task<()>>,
 }
 
 impl LauncherModel {
@@ -336,6 +346,10 @@ impl LauncherModel {
                 account_task: None,
                 profiles_task: None,
                 save_task: None,
+                tray: None,
+                hidden_for_game: false,
+                running: HashSet::new(),
+                quit_task: None,
                 config,
             };
             model.watch_update_check(cx);
@@ -470,6 +484,7 @@ impl LauncherModel {
         for notice in games.take_notices() {
             self.on_game_notice(notice, cx);
         }
+        self.follow_games_in_window(cx);
         cx.notify();
     }
 

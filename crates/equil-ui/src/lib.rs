@@ -12,3 +12,4 @@ pub mod images;
 pub mod screens;
 pub mod text;
 pub mod theme;
+pub mod tray;
