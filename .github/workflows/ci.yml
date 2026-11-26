@@ -54,6 +54,30 @@ jobs:
         working-directory: prestarter
         run: cargo test
 
+  templates:
+    name: templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Install GPUI system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
+            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev
+
+      - name: Check the launcher template
+        run: sh templates/check.sh
+
   openapi:
     name: openapi
     runs-on: ubuntu-latest

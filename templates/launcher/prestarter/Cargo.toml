@@ -1,0 +1,31 @@
+# The prestarter is a workspace of its own: GPUI and the toolkit of the
+# prestarter pin versions of the same crates that conflict.
+[workspace]
+resolver = "3"
+
+[package]
+name = "prestarter"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.99"
+publish = false
+
+[[bin]]
+name = "prestarter"
+path = "src/main.rs"
+
+[dependencies]
+equil-prestarter = { path = "../equilauncher/prestarter" }
+
+[build-dependencies]
+equil-format = { path = "../equilauncher/crates/equil-format", features = ["embed"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+incremental = false

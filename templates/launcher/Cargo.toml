@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["plugins/*"]
+# The launcher's repository is a submodule, and the prestarter is a workspace
+# of its own.
+exclude = ["equilauncher", "prestarter"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+equilauncher = { path = "equilauncher/crates/equilauncher" }
+
+[package]
+name = "launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "launcher"
+path = "src/main.rs"
+
+[dependencies]
+equilauncher.workspace = true
+example-plugin = { path = "plugins/example" }
+
+[build-dependencies]
+equil-format = { path = "equilauncher/crates/equil-format", features = ["embed"] }
+
+# Copied from the root of equilauncher: GPUI needs Zed's forks of these crates.
+# After a bump of the submodule, copy the entries again.
+[patch.crates-io]
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+async-task ={ git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+incremental = false

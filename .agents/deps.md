@@ -7,8 +7,10 @@ Rules:
 - After an update, run the checks in both workspaces.
 - Only well-established crates: high download counts, or a major official maintainer.
 - The Zed crates share one rev. On a bump:
-  - re-copy Zed's `[patch.crates-io]` entries for crates that are in our graph;
-  - keep the toolchain at or above Zed's.
+  - re-copy Zed's `[patch.crates-io]` entries for crates that are in our graph, into the root `Cargo.toml` and into `templates/launcher/Cargo.toml`;
+  - keep the toolchain at or above Zed's, in the root `rust-toolchain.toml` and in `templates/launcher/rust-toolchain.toml`.
+- `url` reaches the prestarter through equil-format, so it is not a direct dependency there.
+- The launcher template (`templates/launcher`) takes this repository's crates only by path (`equilauncher/crates/...`); it pins no crate version of its own.
 - The prestarter stays a separate workspace, because GPUI's pins (e.g. `unicode-properties =0.1.3`) conflict with egui.
 
 Rust 1.99.1 (Zed needs ≥1.98.1)

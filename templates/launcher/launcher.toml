@@ -1,0 +1,73 @@
+# The settings of your launcher, compiled into the launcher and the prestarter
+# at build time (build.rs checks this file and the files it names). Paths are
+# relative to this file. Edit it, rebuild, and publish a new release.
+#
+# This is the build-time file of the project. The `launcher.toml` that the
+# launcher may keep in a player's data directory is another file, with other
+# keys.
+
+# The one URL the launcher and the prestarter know. Every other URL comes from
+# the backend. Required; http or https.
+backend_url = "https://play.example.org/"
+
+# Names the data directory of the project (`~/.<project_name>` on Linux, macOS
+# and FreeBSD, `%APPDATA%\<project_name>` on Windows). 1-64 characters of
+# A-Z a-z 0-9 . _ -, not starting with a dot. Default: "equilauncher".
+project_name = "my-project"
+
+# The public Ed25519 keys (base64) that sign your releases and manifests. Make
+# one with `equil-publisher keygen <file>`, which prints the public key; put it
+# here. With no key nothing verifies and the prestarter installs nothing.
+# Default: none.
+public_keys = []
+
+# How many accounts a player may add. At least 1. Default: 3.
+max_accounts = 3
+
+# How many files download at the same time. At least 1. Default: 10.
+parallel_downloads = 10
+
+# The upper bound of the memory slider in the settings, in GB: the player
+# cannot give the game more. At least 1. Default: 16.
+ram_cap_gb = 16
+
+# The slider's bound is also at most this share (1-100) of the computer's
+# physical memory. The smaller of the two bounds applies. Default: 60.
+ram_share_percent = 60
+
+# Whether the launcher hides to the tray while a game runs and when its window
+# is closed. The player can change it in the settings; this is the value for a
+# new installation. Default: true.
+hide_to_tray = true
+
+# The language of the interface: "en" or "ru". It wins over `default_language`.
+# The launcher never follows the language of the OS and the player cannot
+# change it. Unset by default.
+# language = "ru"
+
+# The language when `language` is unset: "en" or "ru". Default: "en".
+default_language = "en"
+
+[branding]
+# The name of your project, shown in the launcher. Default: none.
+name = "My Project"
+
+# The accent colour, "#rrggbb". Default: "#f0bb3b" (gold).
+gold = "#2fb7a5"
+
+# The logo, an SVG file with a viewBox (or a numeric width and height).
+# Default: the launcher shows the name only.
+logo = "branding/logo.svg"
+
+# The glow behind the logo: a PNG, square, at least 400 px, better 800 px. The
+# launcher scales it to each logo size. It needs a logo. Default: none.
+backlight = "branding/backlight.png"
+
+# The icon of the tray, a PNG; 64 px is enough. Default: the launcher's own.
+tray_icon = "branding/tray.png"
+
+# The fonts of the interface. Each key is one TTF or OTF file, or a list of
+# files of one family (one file for each weight). Default: the launcher's own.
+# [fonts]
+# ui = ["fonts/Main-Regular.ttf", "fonts/Main-Bold.ttf"]
+# mono = "fonts/Mono-Regular.ttf"
