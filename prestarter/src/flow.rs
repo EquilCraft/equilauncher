@@ -282,6 +282,12 @@ impl<U: FlowUi> Flow<'_, U> {
                     tracing::warn!("the launcher does not answer; the update waits");
                     return Outcome::Finished;
                 }
+                // A launcher that failed to start holds no lock; one that
+                // still runs (or is starting) does, and must not be replaced.
+                if !wait_launcher_exit(&env.root, Duration::ZERO).await {
+                    tracing::warn!("the launcher still holds its lock; the update waits");
+                    return Outcome::Finished;
+                }
                 let conflict = match launched.as_mut() {
                     Some(l) => self.can_switch() && l.conflict(env.conflict_window).await,
                     None => false,
@@ -791,6 +797,32 @@ mod tests {
             lines(&mut primary, 2).await,
             ["close-for-update", "check-finished"]
         );
+    }
+
+    #[tokio::test]
+    async fn an_update_waits_when_the_launcher_lock_is_held() {
+        let f = Fixture::new().await;
+        let v1 = launcher_script(&f.marker(), 1);
+        f.publish(1, &[(ArtifactKind::Launcher, "launcher", &v1)]);
+        f.run().await;
+        f.marker_text().await;
+
+        // The launcher has exited, but another process holds its lock.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(f.root.path().join(equil_format::channel::LOCK_FILE))
+            .unwrap();
+        lock.lock().unwrap();
+        let v2 = launcher_script(&f.marker(), 2);
+        f.publish(2, &[(ArtifactKind::Launcher, "launcher", &v2)]);
+        let (outcome, window) = f.run().await;
+
+        assert_eq!(outcome, Outcome::Finished);
+        assert_eq!(f.installed("launcher").unwrap(), v1);
+        assert!(window.screens().is_empty());
     }
 
     #[tokio::test]

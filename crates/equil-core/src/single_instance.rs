@@ -22,8 +22,10 @@ use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+#[cfg(unix)]
+pub use equil_format::channel::default_socket_path;
 use equil_format::channel::{LOCK_FILE, MAX_LINE_BYTES};
-pub use equil_format::channel::{Reply, Request, default_socket_path};
+pub use equil_format::channel::{Reply, Request};
 
 /// How long [`Secondary::send`] keeps trying to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
