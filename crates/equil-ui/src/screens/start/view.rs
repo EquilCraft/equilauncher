@@ -56,7 +56,7 @@ pub struct ErrorCard {
     pub action: CardAction,
 }
 
-/// The icon, title id and body of the cards that are not the demo's own.
+/// The icon, title id and body of every start error card.
 pub fn parts(kind: &StartErrorKind) -> (IconName, &'static str, Body) {
     match kind {
         StartErrorKind::NoConnection => (

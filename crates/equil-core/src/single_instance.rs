@@ -2,8 +2,9 @@
 //! to reach the running one.
 //!
 //! The primary holds an exclusive lock on `<default_root>/launcher.lock` while
-//! it lives and listens on a local endpoint: a Unix socket
-//! `<default_root>/launcher.sock`, or a named pipe on Windows. A secondary
+//! it lives and listens on a local endpoint: a named pipe on Windows, or a Unix
+//! socket `<default_root>/launcher.sock` when that path fits `sun_path`, else
+//! `equilauncher-<tag>.sock` in `$XDG_RUNTIME_DIR` or the temp dir. A secondary
 //! sends one line per connection, `show\n`; unknown lines are ignored.
 
 use std::fs::{self, File, TryLockError};
@@ -20,8 +21,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// The lock file in the default root. It stays there when the data moves.
 pub(crate) const LOCK_FILE: &str = "launcher.lock";
-/// The Unix socket in the default root. It stays there when the data moves.
-#[cfg(unix)]
+/// The name of the Unix socket in the default root. It stays there when the
+/// data moves. Not gated: the data dir reserves the name on every OS.
 pub(crate) const SOCKET_FILE: &str = "launcher.sock";
 
 /// The longest socket path, in bytes: `sun_path` holds 104 bytes with the NUL

@@ -66,10 +66,16 @@ pub(super) fn remember_file_store(dir: &Path) {
         Ok(text) => match text.parse::<toml::Table>() {
             Ok(table) => table,
             // Not ours to overwrite.
-            Err(_) => return,
+            Err(e) => {
+                tracing::warn!("cannot parse {}: {e}", path.display());
+                return;
+            }
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => toml::Table::new(),
-        Err(_) => return,
+        Err(e) => {
+            tracing::warn!("cannot read {}: {e}", path.display());
+            return;
+        }
     };
     table.insert(KEY.to_owned(), toml::Value::String("file".to_owned()));
     let text = match toml::to_string(&table) {
