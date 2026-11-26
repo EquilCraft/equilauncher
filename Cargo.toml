@@ -71,6 +71,13 @@ expect_used = "warn"
 panic = "warn"
 unwrap_used = "warn"
 
+[profile.dev]
+# Line tables keep backtraces readable; full DWARF of GPUI made one binary ~780 MB.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"
