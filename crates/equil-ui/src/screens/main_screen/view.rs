@@ -18,9 +18,9 @@ pub enum ModsView {
     Loading,
     /// The verified manifest, fresh or the last copy.
     Loaded(Box<ManifestView>),
-    /// Nothing could be read, and there is no copy. The text is for the
-    /// technical record only; the player sees a fixed message.
-    Failed(String),
+    /// Nothing could be read, and there is no copy. The player sees a fixed
+    /// message; the cause goes to the run log.
+    Failed,
 }
 
 /// A tab of the server list.
@@ -92,6 +92,21 @@ pub fn players_of(games: &[GameView], profile_id: &str) -> Vec<Uuid> {
     players
 }
 
+/// Whether the server list is drawn dimmed (E2-E6): the current account's
+/// game of the selected server is still being prepared, so it is not Running
+/// yet. The cards stay clickable.
+pub fn servers_dimmed(games: &[GameView], selected: Option<&str>, current: Option<Uuid>) -> bool {
+    let (Some(selected), Some(current)) = (selected, current) else {
+        return false;
+    };
+    games.iter().any(|game| {
+        game.key.profile_id == selected
+            && game.key.account == current
+            && game.end.is_none()
+            && game.phase != PlayPhase::Running
+    })
+}
+
 /// Whether the files of `profile_id` are in use: a game of it is syncing or
 /// running, for any account. The mod list is dimmed then and its switches do
 /// nothing.
@@ -144,7 +159,7 @@ pub enum ModsBody {
 pub fn mods_body(view: Option<&ModsView>, choices: Option<&BTreeMap<String, bool>>) -> ModsBody {
     match view {
         None | Some(ModsView::Loading) => ModsBody::Loading,
-        Some(ModsView::Failed(_)) => ModsBody::Failed,
+        Some(ModsView::Failed) => ModsBody::Failed,
         Some(ModsView::Loaded(loaded)) => {
             let rows = mod_rows(&loaded.manifest, choices);
             if rows.is_empty() {
@@ -269,6 +284,34 @@ mod tests {
     }
 
     #[test]
+    fn the_list_dims_while_the_selected_server_syncs_for_the_current_account() {
+        let (steve, alex) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        for (phase, dimmed) in [
+            (PlayPhase::Preparing, true),
+            (PlayPhase::WaitingForLock, true),
+            (PlayPhase::Checking, true),
+            (PlayPhase::Downloading, true),
+            (PlayPhase::Starting, true),
+            (PlayPhase::Running, false),
+        ] {
+            let games = [game("survival", steve, phase, false)];
+            assert_eq!(
+                servers_dimmed(&games, Some("survival"), Some(steve)),
+                dimmed,
+                "{phase:?}"
+            );
+            // Another account's game or another server does not dim it.
+            assert!(!servers_dimmed(&games, Some("survival"), Some(alex)));
+            assert!(!servers_dimmed(&games, Some("industrial"), Some(steve)));
+        }
+        let ended = [game("survival", steve, PlayPhase::Checking, true)];
+        assert!(!servers_dimmed(&ended, Some("survival"), Some(steve)));
+        let games = [game("survival", steve, PlayPhase::Checking, false)];
+        assert!(!servers_dimmed(&games, None, Some(steve)));
+        assert!(!servers_dimmed(&games, Some("survival"), None));
+    }
+
+    #[test]
     fn heads_keep_the_order_the_games_started_in() {
         let (steve, alex) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let games = [
@@ -372,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_failure_without_a_copy_shows_the_error() {
-        let view = ModsView::Failed("boom".to_owned());
+        let view = ModsView::Failed;
         assert_eq!(mods_body(Some(&view), None), ModsBody::Failed);
     }
 

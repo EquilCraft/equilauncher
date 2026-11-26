@@ -21,8 +21,8 @@ settings-move-title = Move the data?
 settings-move-body =
     The launcher's files move to the new folder.
     This takes a few minutes.
-settings-move-from = From: { $path }
-settings-move-to = To: { $path }
+settings-move-from-label = From
+settings-move-to-label = To
 settings-moving-title = Moving the data
 settings-moving-body = Keep the launcher open until the move ends.
 settings-busy-title = The move did not start

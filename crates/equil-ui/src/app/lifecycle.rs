@@ -311,6 +311,7 @@ impl LauncherModel {
                 icon: Some((IconName::AlertTriangle, NoteKind::Warning)),
                 title: t(cx, "tray-quit-title"),
                 body: vec![body],
+                pairs: Vec::new(),
                 contacts: None,
                 details: None,
                 buttons: vec![

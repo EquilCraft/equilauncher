@@ -3,15 +3,15 @@
 //! card on the right. The splash is a centred composition on the same ground.
 
 use gpui::{
-    AnyElement, App, Entity, FontWeight, Hsla, IntoElement, ParentElement, Rgba, SharedString,
-    Styled, Window, div, linear_color_stop, linear_gradient, px,
+    AnyElement, App, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, linear_color_stop, linear_gradient, px,
 };
 
 use super::lifecycle::close_handler;
 use super::model::LauncherModel;
 use crate::components::{brand_mark, demo_badge};
 use crate::frame::floating_controls;
-use crate::theme::{TypeStyle, theme};
+use crate::theme::{TypeStyle, mix, theme};
 
 /// The stage is laid out as in the 960 px mockup, and centred in wider and
 /// narrower windows.
@@ -36,18 +36,6 @@ const GROUND_STOP: f32 = 0.6;
 /// The height of the brand mark on the login: the logo, or the tile.
 pub fn mark_height(has_logo: bool) -> f32 {
     if has_logo { LOGO_H } else { TILE_H }
-}
-
-/// `base` with `share` of `tint` mixed in.
-pub fn mix(base: Hsla, tint: Hsla, share: f32) -> Hsla {
-    let (base, tint) = (Rgba::from(base), Rgba::from(tint));
-    Rgba {
-        r: base.r + (tint.r - base.r) * share,
-        g: base.g + (tint.g - base.g) * share,
-        b: base.b + (tint.b - base.b) * share,
-        a: 1.0,
-    }
-    .into()
 }
 
 /// The name shown with the mark: the branding's, else the backend's, else the
@@ -172,7 +160,7 @@ pub fn splash_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::rgb;
+    use gpui::{Rgba, rgb};
 
     #[test]
     fn a_logo_is_100_px_and_the_tile_88() {
@@ -195,12 +183,5 @@ mod tests {
         for (got, want) in [(top.r, want.r), (top.g, want.g), (top.b, want.b)] {
             assert!((got - want).abs() < 0.02, "{top:?} vs {want:?}");
         }
-    }
-
-    #[test]
-    fn mixing_nothing_and_everything_gives_the_ends() {
-        let (a, b): (Hsla, Hsla) = (rgb(0x0000_0000).into(), rgb(0x00ff_ffff).into());
-        assert_eq!(Rgba::from(mix(a, b, 0.0)).r, 0.0);
-        assert!((Rgba::from(mix(a, b, 1.0)).r - 1.0).abs() < 1e-4);
     }
 }

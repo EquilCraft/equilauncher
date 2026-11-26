@@ -90,7 +90,8 @@ pub fn percent(done: u64, total: u64) -> u8 {
 
 /// The zone for `current` and the games of the selected server that have not
 /// ended. The current account's own game decides first, then the prestarter's
-/// check, then the other players.
+/// check, then the other players: only their Running games, as `players_of`
+/// counts them.
 ///
 /// `cancelling`: the player cancelled the current account's game and it has
 /// not ended yet, so the zone is already back to Play. It counts only while
@@ -118,7 +119,11 @@ pub fn play_view(
     }
     let others: Vec<Player> = games
         .iter()
-        .filter(|game| Some(game.key.account) != current && game.end.is_none())
+        .filter(|game| {
+            Some(game.key.account) != current
+                && game.end.is_none()
+                && game.phase == PlayPhase::Running
+        })
         .map(|game| player(game))
         .collect();
     PlayView {
@@ -371,7 +376,7 @@ mod tests {
     fn several_others_are_listed_in_start_order() {
         let games = [
             game(STEVE, "Steve", PlayPhase::Running),
-            game(ALEX, "Alex", PlayPhase::Starting),
+            game(ALEX, "Alex", PlayPhase::Running),
         ];
         let v = view(true, Uuid::from_u128(3), &games);
         let Status::Others(others) = v.status else {
@@ -379,6 +384,30 @@ mod tests {
         };
         let names: Vec<&str> = others.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Steve", "Alex"]);
+    }
+
+    #[test]
+    fn only_running_games_of_others_are_players() {
+        for phase in [
+            PlayPhase::Preparing,
+            PlayPhase::WaitingForLock,
+            PlayPhase::Checking,
+            PlayPhase::Downloading,
+            PlayPhase::Starting,
+        ] {
+            let v = view(true, ALEX, &[game(STEVE, "Steve", phase)]);
+            assert_eq!(v.status, Status::None, "{phase:?}");
+            assert_eq!(v.button, PlayButton::Ready, "{phase:?}");
+        }
+        let games = [
+            game(STEVE, "Steve", PlayPhase::Downloading),
+            game(Uuid::from_u128(3), "Nox", PlayPhase::Running),
+        ];
+        let Status::Others(others) = view(true, ALEX, &games).status else {
+            panic!("others expected");
+        };
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].name, "Nox");
     }
 
     #[test]

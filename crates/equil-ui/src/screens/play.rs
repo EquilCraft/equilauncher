@@ -37,6 +37,9 @@ pub struct PlayState {
     /// The games the player cancelled that have not ended yet: the zone shows
     /// Play for them at once.
     cancelling: HashSet<GameKey>,
+    /// The games whose Play was clicked while their cancel was still
+    /// returning: it starts when the cancel ends.
+    queued: HashSet<GameKey>,
 }
 
 impl PlayState {
@@ -60,6 +63,13 @@ impl PlayState {
     pub fn exit_error_shown(&self, key: &GameKey) -> bool {
         self.exit_errors.contains(key)
     }
+}
+
+/// Whether a Play clicked during a cancel starts now that the game has ended:
+/// only after the cancel itself, and only while the player still looks at
+/// the same account and server.
+fn queued_play_starts(end: &GameEnd, same_account: bool, same_server: bool) -> bool {
+    matches!(end, GameEnd::Cancelled) && same_account && same_server
 }
 
 /// The action zone of the main screen: status, Cancel or Close, and Play.
@@ -117,9 +127,14 @@ impl LauncherModel {
                 self.play.exit_errors.remove(&key);
                 self.play.cancelling.remove(&key);
             }
-            // A click that arrives while a cancel is still returning is dropped:
-            // the old game is not over yet, and `cancelling` stays set.
-            Err(GamesError::AlreadyStarted) => {}
+            // A click that arrives while a cancel is still returning waits for
+            // the cancel to end (`game_ended` starts it); `cancelling` stays
+            // set. Any other click on a running game is dropped.
+            Err(GamesError::AlreadyStarted) => {
+                if self.play.cancelling.contains(&key) {
+                    self.play.queued.insert(key);
+                }
+            }
         }
         cx.notify();
     }
@@ -168,6 +183,14 @@ impl LauncherModel {
     fn game_ended(&mut self, key: GameKey, end: &GameEnd, cx: &mut Context<Self>) {
         let kind = result_kind(end);
         self.play.cancelling.remove(&key);
+        let queued = self.play.queued.remove(&key);
+        let same_account = self
+            .current
+            .as_ref()
+            .is_some_and(|account| account.info().uuid == key.account);
+        let same_server = self.selected.as_deref() == Some(key.profile_id.as_str());
+        let start_queued = queued && queued_play_starts(end, same_account, same_server);
+        let profile_id = key.profile_id.clone();
         match &kind {
             ResultKind::Nothing | ResultKind::AlreadyPlaying => {}
             ResultKind::ExitError => {
@@ -183,6 +206,9 @@ impl LauncherModel {
                 }
                 self.show_result(&key, &kind, end, cx);
             }
+        }
+        if start_queued {
+            self.start_play(&profile_id, cx);
         }
     }
 
@@ -236,6 +262,7 @@ impl LauncherModel {
             icon: Some(shape.icon),
             title: t(cx, &format!("play-{}-title", shape.key)),
             body: vec![body],
+            pairs: Vec::new(),
             contacts,
             details,
             buttons,
@@ -282,5 +309,32 @@ impl LauncherModel {
             return contacts.clone();
         }
         self.last_contacts()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use equil_core::game::GameExit;
+
+    use super::*;
+
+    #[test]
+    fn a_queued_play_starts_only_after_a_cancel_for_the_same_account_and_server() {
+        let exited = GameEnd::Exited(GameExit {
+            code: Some(0),
+            tampered: None,
+            stopped: false,
+            session_ok: true,
+        });
+        let failed = GameEnd::Failed(Arc::new(InstanceError::ProfileUnavailable));
+        assert!(queued_play_starts(&GameEnd::Cancelled, true, true));
+        assert!(!queued_play_starts(&GameEnd::Cancelled, false, true));
+        assert!(!queued_play_starts(&GameEnd::Cancelled, true, false));
+        assert!(!queued_play_starts(&GameEnd::Cancelled, false, false));
+        for end in [&exited, &failed] {
+            assert!(!queued_play_starts(end, true, true));
+        }
     }
 }

@@ -10,7 +10,7 @@ use gpui::{App, AppContext as _, Context, PathPromptOptions};
 
 use crate::app::{CopySource, DialogSpec, LauncherModel};
 use crate::components::{ButtonKind, DialogContent, NoteKind};
-use crate::i18n::{Arg, t, t_args};
+use crate::i18n::t;
 use crate::icon::IconName;
 
 /// Where the data move stands.
@@ -70,16 +70,14 @@ fn folder_icon() -> Option<(IconName, NoteKind)> {
 
 /// F3.
 fn confirm_spec(from: &Path, to: &Path, cx: &App, on_move: crate::app::ModelAction) -> DialogSpec {
-    let from = Arg::from(path_text(from));
-    let to = Arg::from(path_text(to));
     DialogSpec {
         content: DialogContent {
             icon: folder_icon(),
             title: t(cx, "settings-move-title"),
-            body: vec![
-                t(cx, "settings-move-body"),
-                t_args(cx, "settings-move-from", &[("path", from)]),
-                t_args(cx, "settings-move-to", &[("path", to)]),
+            body: vec![t(cx, "settings-move-body")],
+            pairs: vec![
+                (t(cx, "settings-move-from-label"), path_text(from).into()),
+                (t(cx, "settings-move-to-label"), path_text(to).into()),
             ],
             contacts: None,
             details: None,
@@ -100,6 +98,7 @@ fn moving_spec(cx: &App) -> DialogSpec {
             icon: Some((IconName::Loader, NoteKind::Info)),
             title: t(cx, "settings-moving-title"),
             body: vec![t(cx, "settings-moving-body")],
+            pairs: Vec::new(),
             contacts: None,
             details: None,
             buttons: Vec::new(),
@@ -130,6 +129,7 @@ fn failure_spec(failure: Failure, cx: &App) -> DialogSpec {
             icon: Some((IconName::AlertCircle, NoteKind::Error)),
             title,
             body: vec![body],
+            pairs: Vec::new(),
             contacts: None,
             details,
             buttons: vec![(t(cx, "settings-understood"), ButtonKind::Ghost)],

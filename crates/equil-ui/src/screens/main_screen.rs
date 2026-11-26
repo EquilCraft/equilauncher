@@ -65,7 +65,15 @@ fn content_area(model: &Entity<LauncherModel>, cx: &mut App) -> Entity<Selection
 }
 
 /// The whole main window: the title bar and the body.
-pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) -> AnyElement {
+///
+/// `banners` stack at the top of the content, right of the server list, or
+/// across the window when there is no server.
+pub fn render(
+    model: &Entity<LauncherModel>,
+    banners: Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let area = content_area(model, cx);
     let bar = title::title_bar_of(model, window, cx);
     let has_servers = !model.read(cx).profiles.is_empty();
@@ -82,6 +90,7 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .children(banners)
                     .child(content::pane(model, &area, cx))
                     // No fixed height: the E9 note above the footer makes the zone
                     // taller, and the footer keeps its own height.
@@ -94,7 +103,14 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
             )
             .into_any_element()
     } else {
-        content::empty_state(model, &area, cx)
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(banners)
+            .child(content::empty_state(model, &area, cx))
+            .into_any_element()
     };
     div()
         .flex()
@@ -199,21 +215,20 @@ impl LauncherModel {
                 ) {
                     self.session_ended(account, cx);
                 }
-                // The text may name the manifest's URL; it is never shown or logged.
-                tracing::debug!("cannot read the mod groups of a server");
-                self.failed_mods(id, error.to_string())
+                self.failed_mods(id, &error.to_string())
             }
-            Err(error) => self.failed_mods(id, error.to_string()),
+            Err(error) => self.failed_mods(id, &error.to_string()),
         };
         self.main.mods.insert(id.to_owned(), outcome);
         cx.notify();
     }
 
     /// A failed read keeps a copy that was already shown.
-    fn failed_mods(&self, id: &str, text: String) -> ModsView {
+    fn failed_mods(&self, id: &str, text: &str) -> ModsView {
+        tracing::warn!("cannot read the mod groups of {id}: {text}");
         match self.main.mods.get(id) {
             Some(shown @ ModsView::Loaded(_)) => shown.clone(),
-            _ => ModsView::Failed(text),
+            _ => ModsView::Failed,
         }
     }
 }

@@ -63,7 +63,7 @@ impl Theme {
             ivory: rgb(0x00e6_dfd1).into(),
             muted: rgb(0x008f_8b84).into(),
             gold: gold.into(),
-            gold_text: mix_with_white(gold, GOLD_TEXT_MIX).into(),
+            gold_text: mix(gold.into(), rgb(0x00ff_ffff).into(), GOLD_TEXT_MIX),
             gold_tint_7: gold.alpha(0.07).into(),
             gold_tint_20: gold.alpha(0.20).into(),
             gold_tint_35: gold.alpha(0.35).into(),
@@ -104,13 +104,16 @@ pub fn theme(cx: &App) -> &Theme {
         .unwrap_or_else(|| FALLBACK.get_or_init(Theme::default))
 }
 
-fn mix_with_white(c: Rgba, t: f32) -> Rgba {
+/// `base` with `share` of `tint` mixed in, opaque.
+pub fn mix(base: Hsla, tint: Hsla, share: f32) -> Hsla {
+    let (base, tint) = (Rgba::from(base), Rgba::from(tint));
     Rgba {
-        r: c.r + (1.0 - c.r) * t,
-        g: c.g + (1.0 - c.g) * t,
-        b: c.b + (1.0 - c.b) * t,
-        a: c.a,
+        r: base.r + (tint.r - base.r) * share,
+        g: base.g + (tint.g - base.g) * share,
+        b: base.b + (tint.b - base.b) * share,
+        a: 1.0,
     }
+    .into()
 }
 
 /// Sizes of §3.4, in logical pixels.
@@ -351,6 +354,22 @@ mod tests {
         let t = Theme::new(rgba(0xf0bb3b80));
         assert_rgb(t.gold, 0xf0bb3b);
         assert_tint(t.selection, rgb(0xf0bb3b), 0.30);
+    }
+
+    #[test]
+    fn mixing_nothing_and_everything_gives_the_ends() {
+        let (a, b): (Hsla, Hsla) = (rgb(0x0000_0000).into(), rgb(0x00ff_ffff).into());
+        assert_eq!(Rgba::from(mix(a, b, 0.0)).r, 0.0);
+        assert!((Rgba::from(mix(a, b, 1.0)).r - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mixing_is_linear_and_opaque() {
+        let (a, b): (Hsla, Hsla) = (rgb(0x0020_4060).into(), rgba(0x80a0_c0e0).into());
+        let got = Rgba::from(mix(a, b, 0.25));
+        let (a, b) = (Rgba::from(a), Rgba::from(b));
+        assert!((got.g - (a.g + (b.g - a.g) * 0.25)).abs() < 1e-4);
+        assert_eq!(got.a, 1.0);
     }
 
     #[test]

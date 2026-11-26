@@ -5,8 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
-    px,
+    MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 
 use super::login_layout::{login_layout, splash_layout};
@@ -88,13 +87,20 @@ impl Root {
                 let card = login::render(model, window, cx);
                 login_layout(model, card, window, cx)
             }
-            Route::Main => main_screen::render(model, window, cx),
+            Route::Main => {
+                let banners = self.notices(&model.read(cx).notices.clone());
+                main_screen::render(model, banners, window, cx)
+            }
             Route::Logs => logs::render(model, window, cx),
         }
     }
 
-    /// The banners, 16 px under the top bar, over the content.
-    fn notices(&self, notices: &[Notice], left: Pixels) -> AnyElement {
+    /// The banners, stacked at the top of the main screen's content: 16 px
+    /// under the title bar, 6 px apart. None when there is no notice.
+    fn notices(&self, notices: &[Notice]) -> Option<AnyElement> {
+        if notices.is_empty() {
+            return None;
+        }
         let model = &self.model;
         let banners = notices.iter().map(|notice| {
             let id = notice.id;
@@ -123,16 +129,17 @@ impl Root {
                 on_close,
             )
         });
-        div()
-            .absolute()
-            .top(size::TITLE_BAR_H + size::GRID * 2.0)
-            .left(left)
-            .right(size::CONTENT_PAD)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .children(banners)
-            .into_any_element()
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(6.0))
+                .px(size::CONTENT_PAD)
+                .pt(size::GRID * 2.0)
+                .children(banners)
+                .into_any_element(),
+        )
     }
 
     /// The panel of an overlay, over the main screen.
@@ -236,14 +243,9 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_title(window, cx);
         let t = *theme(cx);
-        let (route, overlay, notices, has_servers) = {
+        let (route, overlay) = {
             let model = self.model.read(cx);
-            (
-                model.route.clone(),
-                model.overlay,
-                model.notices.clone(),
-                !model.profiles.is_empty(),
-            )
+            (model.route.clone(), model.overlay)
         };
         let is_main = route == Route::Main;
         let screen = self.screen(&route, window, cx);
@@ -268,15 +270,6 @@ impl Render for Root {
             .text_body()
             .child(screen);
 
-        if is_main && !notices.is_empty() {
-            // The server list is 220 px wide, unless the account has no servers.
-            let left = if has_servers {
-                size::SERVER_LIST_W + size::CONTENT_PAD
-            } else {
-                size::CONTENT_PAD
-            };
-            root = root.child(self.notices(&notices, left));
-        }
         if is_main && let Some(overlay) = overlay {
             root = root.child(self.overlay(overlay, window, cx));
         }

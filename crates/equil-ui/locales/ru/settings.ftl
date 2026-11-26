@@ -21,8 +21,8 @@ settings-move-title = Перенести данные?
 settings-move-body =
     Файлы лаунчера переедут в новую папку.
     Это займёт несколько минут.
-settings-move-from = Из: { $path }
-settings-move-to = В: { $path }
+settings-move-from-label = Из
+settings-move-to-label = В
 settings-moving-title = Переносим данные
 settings-moving-body = Не закрывайте лаунчер до конца переноса.
 settings-busy-title = Перенос не начался

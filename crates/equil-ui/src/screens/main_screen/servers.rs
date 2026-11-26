@@ -4,16 +4,16 @@
 use equil_api::wire::ProfileInfo;
 use gpui::{
     AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    Rgba, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use uuid::Uuid;
 
-use super::view::{ServerTab, effective_tab, players_of, servers_of, tabs_shown};
+use super::view::{ServerTab, effective_tab, players_of, servers_dimmed, servers_of, tabs_shown};
 use crate::app::LauncherModel;
 use crate::components::{TagKind, head, tag};
 use crate::i18n::t;
-use crate::theme::{Theme, TypeStyle, size, theme};
+use crate::theme::{Theme, TypeStyle, mix, size, theme};
 
 /// How much of the gold tints the selected card, over its ordinary fill.
 const SELECTED_TINT: f32 = 0.07;
@@ -33,21 +33,9 @@ pub(super) fn heads_width(count: usize) -> f32 {
     HEAD_PX + ring + step * (count - 1) as f32
 }
 
-/// `base` with `share` of `tint` mixed in, opaque.
-fn blend(base: Hsla, tint: Hsla, share: f32) -> Hsla {
-    let (base, tint) = (Rgba::from(base), Rgba::from(tint));
-    Rgba {
-        r: base.r + (tint.r - base.r) * share,
-        g: base.g + (tint.g - base.g) * share,
-        b: base.b + (tint.b - base.b) * share,
-        a: 1.0,
-    }
-    .into()
-}
-
 /// The fill of the selected card.
 fn selected_fill(t: &Theme) -> Hsla {
-    blend(t.surface, t.gold, SELECTED_TINT)
+    mix(t.surface, t.gold, SELECTED_TINT)
 }
 
 /// The 220 px list: the tabs on top when there are test servers, the cards
@@ -58,13 +46,15 @@ pub(super) fn sidebar(
     cx: &mut App,
 ) -> AnyElement {
     let t_ = *theme(cx);
-    let (profiles, selected, open, games) = {
+    let (profiles, selected, open, games, dimmed) = {
         let state = model.read(cx);
+        let current = state.current.as_ref().map(|account| account.info().uuid);
         (
             state.profiles.clone(),
             state.selected.clone(),
             effective_tab(&state.profiles, state.main.tab),
             state.games.clone(),
+            servers_dimmed(&state.games, state.selected.as_deref(), current),
         )
     };
     let tabs = tabs_shown(&profiles).then(|| tab_bar(model, open, cx));
@@ -100,6 +90,8 @@ pub(super) fn sidebar(
                 .p(size::SERVER_LIST_PAD)
                 // The tab bar leaves 2 px under its line.
                 .when(has_tabs, |list| list.pt(px(2.0)))
+                // The server syncs (E2-E6); the cards stay clickable.
+                .when(dimmed, |list| list.opacity(0.5))
                 .children(cards),
         )
         .into_any_element()
@@ -268,6 +260,7 @@ fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Rgba;
 
     #[test]
     fn a_stack_of_heads_overlaps_by_five_pixels() {
