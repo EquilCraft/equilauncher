@@ -5,6 +5,7 @@ mod support;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use equil_api::SPEC_VERSION_HEADER;
@@ -13,10 +14,15 @@ use equil_api::wire::{
     StepKind, Tokens,
 };
 use equil_format::manifest::Manifest;
+use equil_format::platform::{Arch, Os, Platform};
+use equil_format::release::{ArtifactKind, ReleaseManifest};
 use equil_format::sign::PublicKey;
 use equil_format::signed_ref::SignedRef;
 use equil_format::storage::object_key;
+use equil_publisher::publish::{ArtifactSpec, ReleaseOptions, publish_release};
 use equil_publisher::serve::ExtraStep;
+use object_store::ObjectStore;
+use object_store::local::LocalFileSystem;
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::json;
 use support::backend::{Backend, error_of, start, start_testers, start_with};
@@ -44,6 +50,87 @@ async fn meta_of_a_published_storage() {
     assert_eq!(meta.storage, [backend.url("storage/")]);
     assert_eq!(meta.public_key, Some(key().public_key().to_string()));
     assert!(meta.launcher.is_none());
+}
+
+fn release_options(dir: &std::path::Path, build: i64) -> ReleaseOptions {
+    let path = dir.join("launcher");
+    std::fs::write(&path, b"launcher bytes").unwrap();
+    ReleaseOptions {
+        build,
+        artifacts: vec![ArtifactSpec {
+            kind: ArtifactKind::Launcher,
+            platform: Platform::new(Os::Linux, Arch::X86_64),
+            path,
+        }],
+        signing_key: key(),
+    }
+}
+
+async fn get_meta(backend: &Backend) -> Response {
+    backend.req(Method::GET, "meta").send().await.unwrap()
+}
+
+#[tokio::test]
+async fn meta_announces_the_published_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&storage).unwrap();
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&storage).unwrap());
+    let backend = start(storage.clone(), None).await;
+
+    // Read on every request: nothing, then build 42, then build 43.
+    let meta: Meta = get_meta(&backend).await.json().await.unwrap();
+    assert!(meta.launcher.is_none());
+
+    publish_release(store.clone(), &release_options(dir.path(), 42))
+        .await
+        .unwrap();
+    let meta: Meta = get_meta(&backend).await.json().await.unwrap();
+    let launcher = meta.launcher.unwrap();
+    assert_eq!(launcher.required_build, 42);
+    assert_eq!(
+        launcher.release_url,
+        backend.url("storage/launcher/current.json")
+    );
+
+    // The URL serves the ref, which opens with the key.
+    let bytes = backend
+        .client
+        .get(launcher.release_url.clone())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let signed = SignedRef::from_json(&bytes).unwrap();
+    let manifest_bytes = backend
+        .client
+        .get(backend.url(&format!("storage/{}", object_key(&signed.hash))))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let release = ReleaseManifest::open(&signed, &manifest_bytes, &[key().public_key()]).unwrap();
+    assert_eq!(release.build, 42);
+
+    publish_release(store, &release_options(dir.path(), 43))
+        .await
+        .unwrap();
+    let meta: Meta = get_meta(&backend).await.json().await.unwrap();
+    assert_eq!(meta.launcher.unwrap().required_build, 43);
+}
+
+#[tokio::test]
+async fn an_unreadable_release_ref_is_a_500() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("launcher")).unwrap();
+    std::fs::write(dir.path().join("launcher/current.json"), b"garbage").unwrap();
+    let backend = start(dir.path().to_owned(), None).await;
+    let response = get_meta(&backend).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]

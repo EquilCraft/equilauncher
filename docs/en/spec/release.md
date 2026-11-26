@@ -101,3 +101,11 @@ The next answer of `GET /meta` sets the requirement to build 42:
   }
 }
 ```
+
+## Publishing
+
+The publisher command `publish-launcher` writes a release. It takes the storage, the signing key, the build number as `--build`, and one `--artifact <kind>:<os>:<arch>=<path>` for each file, where the path is split from the rest at the first `=`. The file name of the artifact is the last component of the path, and it must be valid UTF-8. A release needs at least one artifact, and two artifacts may not have the same kind, `os` and `arch`. Any build number is accepted.
+
+The publisher hashes every file on every run and writes in this order: the artifact objects, each only when its key is missing, then the manifest object, then the signed ref at `launcher/current.json`, which is the switch, as described in [storage.md](storage.md#publish-order). The artifacts are sorted by the wire names of `kind`, `os` and `arch`.
+
+The sequence follows the rule of the profile manifest. For the first release it is 1. After that, the publisher builds the manifest with the previous sequence and compares it byte by byte with the published one. When the bytes are equal, nothing is written and the sequence stays. When they differ, the new manifest gets the previous sequence plus 1. When the previous ref or its manifest cannot be read, the publisher stops with an error and does not guess.

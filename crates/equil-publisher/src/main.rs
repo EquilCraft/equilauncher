@@ -6,7 +6,9 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use equil_publisher::keygen::{SIGNING_KEY_ENV, generate_key_file, load_signing_key};
-use equil_publisher::publish::{MojangUrls, PublishOptions, publish};
+use equil_publisher::publish::{
+    ArtifactSpec, MojangUrls, PublishOptions, ReleaseOptions, publish, publish_release,
+};
 use equil_publisher::serve::{ExtraStep, ServeOptions, spawn};
 use equil_publisher::storage::open_store;
 use tracing_subscriber::EnvFilter;
@@ -47,6 +49,22 @@ enum Command {
         /// Test hook: replaces the Mojang asset objects base URL.
         #[arg(long, hide = true, value_name = "URL")]
         mojang_resources: Option<String>,
+    },
+    /// Publishes a launcher release: uploads the artifacts and signs the
+    /// release manifest at `launcher/current.json`.
+    PublishLauncher {
+        /// A local directory, or `s3://bucket[/prefix]`.
+        #[arg(long)]
+        storage: String,
+        /// The secret key file; falls back to the EQUIL_SIGNING_KEY variable.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// The project's build number, assigned by its CI.
+        #[arg(long, allow_negative_numbers = true)]
+        build: i64,
+        /// `<kind>:<os>:<arch>=<path>`; repeatable.
+        #[arg(long = "artifact", value_name = "KIND:OS:ARCH=PATH")]
+        artifacts: Vec<ArtifactSpec>,
     },
     /// Runs the in-memory demo backend over a published storage directory.
     ///
@@ -141,6 +159,34 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 };
                 println!("{}: sequence {} ({state})", profile.id, profile.sequence);
             }
+            println!("uploaded {}, skipped {}", report.uploaded, report.skipped);
+        }
+        Command::PublishLauncher {
+            storage,
+            key_file,
+            build,
+            artifacts,
+        } => {
+            let env_key = std::env::var(SIGNING_KEY_ENV).ok();
+            let signing_key = load_signing_key(key_file.as_deref(), env_key.as_deref())?;
+            let store = open_store(&storage)?;
+            let options = ReleaseOptions {
+                build,
+                artifacts,
+                signing_key,
+            };
+            let report = publish_release(store, &options)
+                .await
+                .context("publishing the release failed")?;
+            let state = if report.changed {
+                "published"
+            } else {
+                "unchanged"
+            };
+            println!(
+                "release: build {}, sequence {} ({state})",
+                report.build, report.sequence
+            );
             println!("uploaded {}, skipped {}", report.uploaded, report.skipped);
         }
         Command::Serve {

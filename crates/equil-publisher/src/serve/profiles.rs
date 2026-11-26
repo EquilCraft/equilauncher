@@ -8,11 +8,12 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use equil_api::SPEC_VERSION;
-use equil_api::wire::{Meta, ProfileInfo, ProfileList, ProjectInfo};
+use equil_api::wire::{LauncherInfo, Meta, ProfileInfo, ProfileList, ProjectInfo};
 use equil_format::manifest::Manifest;
 use equil_format::paths::ProfileId;
+use equil_format::release::ReleaseManifest;
 use equil_format::signed_ref::SignedRef;
-use equil_format::storage::{object_key, ref_key};
+use equil_format::storage::{RELEASE_REF_KEY, object_key, ref_key};
 use url::Url;
 
 use super::ApiError;
@@ -142,10 +143,41 @@ fn storage_url(state: &AppState) -> Result<Url, ApiError> {
     state.base_url.join("storage/").map_err(ApiError::internal)
 }
 
+/// Why the release could not be read.
+#[derive(Debug, thiserror::Error)]
+enum ReleaseReadError {
+    #[error("{RELEASE_REF_KEY}: {0}")]
+    Io(#[from] io::Error),
+    #[error("{RELEASE_REF_KEY}: {0}")]
+    Format(#[from] equil_format::FormatError),
+    #[error("{0}")]
+    Url(#[from] url::ParseError),
+}
+
+/// The launcher requirement from `launcher/current.json`, read on every
+/// request; `None` while nothing is published. Like the version line, it
+/// trusts the storage directory and does not verify the signature.
+async fn launcher_info(state: &AppState) -> Result<Option<LauncherInfo>, ReleaseReadError> {
+    let ref_bytes = match tokio::fs::read(state.storage_dir.join(RELEASE_REF_KEY)).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let signed = SignedRef::from_json(&ref_bytes)?;
+    let manifest_bytes = tokio::fs::read(state.storage_dir.join(object_key(&signed.hash))).await?;
+    let manifest = ReleaseManifest::from_json(&manifest_bytes)?;
+    let release_url = state.base_url.join("storage/")?.join(RELEASE_REF_KEY)?;
+    Ok(Some(LauncherInfo {
+        required_build: manifest.build,
+        release_url,
+    }))
+}
+
 pub(super) async fn meta(State(state): State<Arc<AppState>>) -> Result<Json<Meta>, ApiError> {
     let ids = published_profiles(&state.storage_dir)
         .await
         .map_err(ApiError::internal)?;
+    let launcher = launcher_info(&state).await.map_err(ApiError::internal)?;
     Ok(Json(Meta {
         spec_version: SPEC_VERSION,
         project: ProjectInfo {
@@ -153,7 +185,7 @@ pub(super) async fn meta(State(state): State<Arc<AppState>>) -> Result<Json<Meta
         },
         storage: vec![storage_url(&state)?],
         public_key: first_public_key(&state.storage_dir, &ids).await,
-        launcher: None,
+        launcher,
     }))
 }
 

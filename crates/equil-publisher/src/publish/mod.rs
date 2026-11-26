@@ -3,6 +3,7 @@
 
 mod config;
 mod mojang;
+mod release;
 mod repo;
 mod upload;
 mod webhook;
@@ -22,6 +23,9 @@ use serde::Deserialize;
 use url::Url;
 
 pub use mojang::MojangUrls;
+pub use release::{
+    ArtifactSpec, ParseArtifactSpecError, ReleaseOptions, ReleaseReport, publish_release,
+};
 
 use repo::{ProfileBuild, scan};
 use upload::{Counts, Source, Upload, upload_objects};
@@ -73,6 +77,17 @@ pub enum PublishError {
     PreviousRef { profile: ProfileId, reason: String },
     #[error("profile `{0}`: the manifest sequence cannot be increased")]
     SequenceOverflow(ProfileId),
+    #[error("a release needs at least one artifact")]
+    NoArtifacts,
+    #[error("two artifacts for `{kind}` on {platform}")]
+    DuplicateArtifact {
+        kind: equil_format::release::ArtifactKind,
+        platform: equil_format::platform::Platform,
+    },
+    #[error("the previous release is unreadable: {0}")]
+    PreviousRelease(String),
+    #[error("the release sequence cannot be increased")]
+    ReleaseSequenceOverflow,
     #[error("storage `{key}`: {source}")]
     Storage {
         key: String,

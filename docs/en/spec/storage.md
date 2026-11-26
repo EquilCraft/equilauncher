@@ -13,11 +13,11 @@ A key is a `/`-separated path relative to a storage base URL. There are four kin
 | `objects/<2 hex>/<hash>` | no | An object: the exact bytes whose BLAKE3 hash is `<hash>`. |
 | `profiles/<id>/current.json` | yes | The signed ref to the current manifest of the profile `<id>`. |
 | `test/profiles/<id>/current.json` | yes | The signed ref of a test profile `<id>`, in place of `profiles/<id>/current.json`. See [Test profiles](#test-profiles). |
-| `launcher/current.json` | yes | Reserved for the signed ref to the launcher release manifest. |
+| `launcher/current.json` | yes | The signed ref to the launcher release manifest, written by `publish-launcher`. |
 
 In `objects/<2 hex>/<hash>`, `<hash>` is the file hash as 64 lowercase hex characters and `<2 hex>` is its first two characters. For example, the object with the hash `05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f` has the key `objects/05/05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f`. In `profiles/<id>/current.json` and `test/profiles/<id>/current.json`, `<id>` is a profile id as defined in [conventions.md](conventions.md#paths). The ref of a profile is at exactly one of these two keys. There are no other keys.
 
-The `launcher/current.json` key is only a name that the publisher reserves. The release manifest is found through the `release_url` of `GET /meta`, which may be any URL; nothing builds this key from a base URL. The release manifest is described in [release.md](release.md).
+The `launcher/current.json` key is the one that the publisher writes the release ref to when it publishes a release (see [Publishing](release.md#publishing)), but it is only a name. The release manifest is found through the `release_url` of `GET /meta`, which may be any URL; nothing builds this key from a base URL. The release manifest is described in [release.md](release.md).
 
 ## Immutable objects and mutable refs
 
