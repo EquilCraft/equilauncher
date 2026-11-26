@@ -1,6 +1,16 @@
 pub mod embedded;
+mod launcher;
 pub mod logging;
 pub mod project;
+
+pub use equil_api;
+pub use equil_core;
+pub use equil_format;
+pub use equil_ui;
+pub use equil_ui::plugin::Plugin;
+pub use gpui;
+pub use launcher::Launcher;
+pub use project::ProjectConfig;
 
 use std::process::ExitCode;
 

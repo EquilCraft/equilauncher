@@ -14,6 +14,7 @@ mod session;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use equil_core::config::CoreConfig;
@@ -25,6 +26,7 @@ use gpui::{App, AppContext as _, QuitMode, WindowHandle};
 use crate::assets::{Assets, load_fonts};
 use crate::components::Branding;
 use crate::i18n::{self, Lang};
+use crate::plugin::Plugin;
 use crate::text::{input, selection};
 use crate::theme::{self, Theme};
 
@@ -61,6 +63,8 @@ pub struct AppConfig {
     pub prestarter: Option<PrestarterWatch>,
     /// The claim of this data directory; held for the life of the launcher.
     pub single: Option<single_instance::Primary>,
+    /// The compiled-in plugins, in the order their hooks run.
+    pub plugins: Vec<Arc<dyn Plugin>>,
 }
 
 /// What the launcher talks to.
@@ -126,7 +130,12 @@ fn start_app(config: &Rc<AppConfig>, cx: &mut App) -> anyhow::Result<()> {
     lifecycle::keep_alive(&model, cx);
     lifecycle::listen_single(&model, cx);
     lifecycle::start_tray(&model, cx);
-    model.update(cx, |model, cx| model.start(cx));
+    model.update(cx, |model, cx| {
+        for plugin in &config.plugins {
+            plugin.start(model, cx);
+        }
+        model.start(cx);
+    });
     Ok(())
 }
 

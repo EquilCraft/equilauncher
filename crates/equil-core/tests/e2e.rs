@@ -28,9 +28,11 @@ use equil_core::data_dir::Layout;
 use equil_core::download::Progress;
 use equil_core::game::{GameEvent, GameOutputLine, OutputStream};
 use equil_core::game_log::GameLog;
+use equil_core::hooks::{LaunchHook, LaunchInfo};
 use equil_core::instance::{
     Instance, InstanceError, PlayEvents, PlayOutcome, PlayPhase, PlayRequest,
 };
+use equil_core::launch::CommandSpec;
 use equil_core::locks::{lock_named, lock_sync, try_lock_play};
 use equil_core::sync::{SyncError, SyncReport};
 use equil_format::paths::ProfileId;
@@ -1771,4 +1773,76 @@ async fn a_player_without_the_right_cannot_play_a_test_server() {
     assert!(matches!(result, Err(InstanceError::ProfileUnavailable)));
     assert!(env.proxy.session_ids().is_empty());
     assert!(!env.game_dir().join("started").exists());
+}
+
+/// Adds a game argument and an environment variable, and records what it saw.
+struct TestHook {
+    seen: Mutex<Vec<(String, String, PathBuf, String)>>,
+}
+
+impl LaunchHook for TestHook {
+    fn pre_launch(&self, info: &LaunchInfo<'_>, command: &mut CommandSpec) {
+        self.seen.lock().unwrap().push((
+            info.profile_id.to_owned(),
+            info.account.username.clone(),
+            info.game_dir.to_path_buf(),
+            info.manifest.launch.main_class.clone(),
+        ));
+        command.args.push("--from-hook".to_owned());
+        command
+            .env
+            .push(("EQUIL_HOOK_TEST".to_owned(), "hooked".to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn a_launch_hook_changes_the_command_the_game_is_spawned_with() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+    let hook = Arc::new(TestHook {
+        seen: Mutex::new(Vec::new()),
+    });
+    let instance = env.instance().with_launch_hooks(vec![hook.clone()]);
+
+    let outcome = instance
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(outcome.exit.code, Some(0));
+
+    let args = args_of(&env);
+    assert_eq!(args.len(), 8);
+    assert_eq!(args[7], "--from-hook");
+    assert_eq!(
+        fs::read_to_string(env.game_dir().join("env.txt")).unwrap(),
+        "hooked"
+    );
+    let seen = hook.seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        [(
+            "main".to_owned(),
+            "Steve".to_owned(),
+            env.game_dir(),
+            "net.minecraft.Main".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn without_launch_hooks_the_command_is_unchanged() {
+    let env = Env::new().await;
+    let steve = env.log_in("Steve").await;
+    let profile = env.profile(&steve).await;
+
+    env.instance()
+        .play(&steve, request(&profile), events())
+        .await
+        .unwrap();
+    assert_eq!(args_of(&env).len(), 7);
+    assert_eq!(
+        fs::read_to_string(env.game_dir().join("env.txt")).unwrap(),
+        ""
+    );
 }

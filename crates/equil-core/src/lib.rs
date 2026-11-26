@@ -12,6 +12,7 @@ pub mod download;
 pub mod game;
 pub mod game_log;
 pub mod games;
+pub mod hooks;
 pub mod instance;
 pub mod launch;
 pub mod locks;

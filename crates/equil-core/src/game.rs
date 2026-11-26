@@ -109,7 +109,8 @@ pub struct GameExit {
 }
 
 /// The process to spawn: the working directory, the removed environment
-/// variables, piped output and no stdin. The game dies with the handle.
+/// variables, then the added ones in order (so an added variable survives a
+/// removal of the same name), piped output and no stdin. The game dies with the handle.
 pub fn command(spec: &CommandSpec) -> Command {
     let mut command = Command::new(&spec.program);
     command
@@ -121,6 +122,9 @@ pub fn command(spec: &CommandSpec) -> Command {
         .kill_on_drop(true);
     for name in &spec.env_remove {
         command.env_remove(name);
+    }
+    for (name, value) in &spec.env {
+        command.env(name, value);
     }
     command
 }
@@ -314,9 +318,8 @@ mod tests {
     use crate::launch::{LaunchContext, build_command};
 
     // Tests unwrap on purpose: a failure is the assertion.
-    #[test]
     #[allow(clippy::unwrap_used)]
-    fn command_removes_the_injection_variables() {
+    fn spec() -> CommandSpec {
         let launch = Launch {
             main_class: "Main".to_owned(),
             classpath: Vec::new(),
@@ -346,7 +349,12 @@ mod tests {
             max_memory_mib: 1024,
             session_values: BTreeMap::new(),
         };
-        let spec = build_command(&launch, &ctx).unwrap();
+        build_command(&launch, &ctx).unwrap()
+    }
+
+    #[test]
+    fn command_removes_the_injection_variables() {
+        let spec = spec();
         let command = command(&spec);
         let std = command.as_std();
         assert_eq!(
@@ -366,5 +374,35 @@ mod tests {
         for name in ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"] {
             assert!(removed.iter().any(|r| r == name), "{name} is not removed");
         }
+    }
+
+    #[test]
+    fn command_applies_env_after_the_removals_and_the_last_value_wins() {
+        let mut spec = spec();
+        spec.env = vec![
+            ("EQUIL_A".to_owned(), "1".to_owned()),
+            ("JAVA_TOOL_OPTIONS".to_owned(), "-Xfoo".to_owned()),
+            ("EQUIL_A".to_owned(), "2".to_owned()),
+        ];
+        let command = command(&spec);
+        let envs: BTreeMap<_, _> = command
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned)))
+            .collect();
+        let value = |name: &str| envs.get(OsStr::new(name)).cloned();
+        assert_eq!(value("EQUIL_A"), Some(Some("2".into())));
+        // Removed by default, then set by a plugin: the set wins.
+        assert_eq!(value("JAVA_TOOL_OPTIONS"), Some(Some("-Xfoo".into())));
+        assert_eq!(value("_JAVA_OPTIONS"), Some(None));
+    }
+
+    #[test]
+    fn debug_of_a_spec_lists_env_names_only() {
+        let mut spec = spec();
+        spec.env = vec![("EQUIL_SECRET".to_owned(), "hunter2".to_owned())];
+        let shown = format!("{spec:?}");
+        assert!(shown.contains("EQUIL_SECRET"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 }

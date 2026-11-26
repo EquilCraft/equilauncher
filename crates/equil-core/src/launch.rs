@@ -68,6 +68,9 @@ pub struct CommandSpec {
     pub cwd: PathBuf,
     /// Variables to remove from the child's environment.
     pub env_remove: Vec<&'static str>,
+    /// Variables to set in the child's environment, applied after
+    /// `env_remove`. Empty from [`build_command`]; plugins add to it.
+    pub env: Vec<(String, String)>,
     /// Kept only to redact `Debug`.
     token: Secret,
 }
@@ -91,6 +94,11 @@ impl fmt::Debug for CommandSpec {
             .field("args", &args)
             .field("cwd", &self.cwd)
             .field("env_remove", &self.env_remove)
+            // Names only: a value may be a secret.
+            .field(
+                "env",
+                &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -134,6 +142,7 @@ pub fn build_command(launch: &Launch, ctx: &LaunchContext) -> Result<CommandSpec
         args,
         cwd,
         env_remove: ENV_REMOVE.to_vec(),
+        env: Vec::new(),
         token: ctx.game_token.clone(),
     })
 }

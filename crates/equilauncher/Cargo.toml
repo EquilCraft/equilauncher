@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+equil-api.workspace = true
 equil-core.workspace = true
 equil-format.workspace = true
 equil-ui.workspace = true
@@ -27,3 +28,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 url.workspace = true
+uuid.workspace = true

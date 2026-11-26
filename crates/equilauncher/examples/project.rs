@@ -17,7 +17,7 @@ use equil_core::config::CoreConfig;
 use equil_format::sign::PublicKey;
 use equil_ui::components::Branding;
 use equil_ui::i18n::Lang;
-use equilauncher::project::{self, ProjectConfig};
+use equilauncher::{Launcher, ProjectConfig};
 use url::Url;
 
 const PROJECT_NAME: Option<&str> = option_env!("EQUIL_PROJECT_NAME");
@@ -31,7 +31,7 @@ const RAM_SHARE_PERCENT: u32 = 60;
 
 fn main() -> ExitCode {
     match config() {
-        Ok(config) => project::run(config),
+        Ok(config) => Launcher::new(config).run(),
         Err(error) => {
             eprintln!("bad compiled-in configuration: {error}");
             ExitCode::FAILURE

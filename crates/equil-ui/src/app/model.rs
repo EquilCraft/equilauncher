@@ -33,6 +33,7 @@ use super::{AppConfig, Mode, Root};
 use crate::components::{DialogContent, NoteKind};
 use crate::console::log_text;
 use crate::i18n::t;
+use crate::plugin::launch_hooks;
 use crate::screens::accounts::AccountsState;
 use crate::screens::demo::DemoState;
 use crate::screens::login::LoginState;
@@ -71,6 +72,9 @@ pub enum Route {
     Main,
     /// The logs view; it replaces the whole window.
     Logs,
+    /// A screen of a plugin, named by the plugin. Without a plugin that draws
+    /// it, the main screen shows.
+    Plugin(SharedString),
 }
 
 /// Why the login is shown.
@@ -207,6 +211,8 @@ pub enum SelectTarget {
     Demo,
     Login,
     Main,
+    /// A plugin's screen has no selection area of ours.
+    Nothing,
 }
 
 /// Ctrl+A acts on the top dialog, else the overlay, else the logs, else the
@@ -227,6 +233,7 @@ pub fn select_target(has_dialog: bool, overlay: Option<Overlay>, route: &Route) 
         Route::DemoSetup => SelectTarget::Demo,
         Route::Login(_) => SelectTarget::Login,
         Route::Main => SelectTarget::Main,
+        Route::Plugin(_) => SelectTarget::Nothing,
     }
 }
 
@@ -485,6 +492,7 @@ impl LauncherModel {
             config.max_accounts,
         );
         let instance = Instance::open(config, self.layout.clone(), platform)
+            .map(|instance| instance.with_launch_hooks(launch_hooks(&self.config.plugins)))
             .map_err(|e| StartError::local(e.to_string(), contacts.clone()))?;
         let skins = Skins::new(&self.layout)
             .map_err(|e| StartError::local(e.to_string(), contacts.clone()))?;
@@ -705,6 +713,7 @@ impl LauncherModel {
             SelectTarget::Start => self.start.area(),
             SelectTarget::Demo => self.demo.area(),
             SelectTarget::Main => self.main.area(),
+            SelectTarget::Nothing => None,
         }
     }
 
@@ -756,6 +765,7 @@ mod tests {
             (Route::DemoSetup, SelectTarget::Demo),
             (Route::Login(LoginReason::NoAccount), SelectTarget::Login),
             (Route::Main, SelectTarget::Main),
+            (Route::Plugin("shop".into()), SelectTarget::Nothing),
         ];
         for (route, target) in cases {
             assert_eq!(select_target(false, None, &route), target, "{route:?}");

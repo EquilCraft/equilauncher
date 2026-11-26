@@ -129,11 +129,13 @@ pub fn runtime_dir() -> String {
     format!("runtimes/java17-{}", Platform::current().unwrap())
 }
 
-/// Records its arguments one per line in `args.txt` and then `started`. When
+/// Records its arguments one per line in `args.txt`, the variable
+/// `EQUIL_HOOK_TEST` in `env.txt` (empty when unset) and then `started`. When
 /// `wait` exists in the working directory it keeps running until `stop` does
 /// (at most 20 s).
 pub const STUB_JAVA: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > args.txt
+printf '%s' "$EQUIL_HOOK_TEST" > env.txt
 echo out-line
 echo err-line >&2
 : > started

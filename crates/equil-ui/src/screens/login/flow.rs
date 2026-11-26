@@ -2,6 +2,7 @@
 //! external step and finishing with an account.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use equil_api::wire::{Step, StepKind};
@@ -285,6 +286,10 @@ impl LauncherModel {
         self.reload_accounts(cx);
         if self.login.host == Some(Host::Modal) {
             self.set_overlay(None, cx);
+        }
+        let config = Rc::clone(&self.config);
+        for plugin in &config.plugins {
+            plugin.login(&account, self, cx);
         }
         self.use_account(account, cx);
     }

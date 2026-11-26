@@ -70,6 +70,13 @@ impl Root {
     /// The screen of the route, framed as its design asks.
     fn screen(&self, route: &Route, window: &mut Window, cx: &mut App) -> AnyElement {
         let model = &self.model;
+        // A clone: a plugin gets the model and may read the config through it.
+        let config = Rc::clone(&model.read(cx).config);
+        for plugin in &config.plugins {
+            if let Some(screen) = plugin.screen(route, model, window, cx) {
+                return screen;
+            }
+        }
         match route {
             Route::Starting => {
                 let content = start::render(model, window, cx);
@@ -87,7 +94,7 @@ impl Root {
                 let card = login::render(model, window, cx);
                 login_layout(model, card, window, cx)
             }
-            Route::Main => {
+            Route::Main | Route::Plugin(_) => {
                 let banners = self.notices(&model.read(cx).notices.clone());
                 main_screen::render(model, banners, window, cx)
             }

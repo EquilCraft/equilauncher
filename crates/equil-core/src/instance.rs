@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::ProfileInfo;
@@ -23,6 +24,7 @@ use crate::data_dir::Layout;
 use crate::download::{DownloadError, Downloader, Progress};
 use crate::game::{self, GameError, GameExit, SessionKeeper};
 use crate::game_log::GameLog;
+use crate::hooks::{LaunchHook, LaunchInfo};
 use crate::launch::{LaunchContext, LaunchError, build_command};
 use crate::locks::{
     FileLock, LockError, lock_runtime_shared_or_cancel, lock_sync_or_cancel, try_lock_play,
@@ -247,6 +249,8 @@ pub struct Instance {
     cache: VerifyCache,
     /// Tests only: alt copies copy linked folders instead of linking them.
     copy_linked: bool,
+    /// Run in order right after the command line is built.
+    hooks: Vec<Arc<dyn LaunchHook>>,
 }
 
 impl Instance {
@@ -265,7 +269,16 @@ impl Instance {
             api,
             cache: VerifyCache::default(),
             copy_linked: false,
+            hooks: Vec::new(),
         })
+    }
+
+    /// Sets the hooks that may change the command of every launch, in the
+    /// order they run.
+    #[must_use]
+    pub fn with_launch_hooks(mut self, hooks: Vec<Arc<dyn LaunchHook>>) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// For tests only: alt copies copy the linked folders as on a file system
@@ -644,7 +657,7 @@ impl Instance {
             max_memory_mib: req.max_memory_mib,
             session_values: session.values,
         };
-        let spec = match build_command(&manifest.launch, &ctx) {
+        let mut spec = match build_command(&manifest.launch, &ctx) {
             Ok(spec) => spec,
             Err(error) => {
                 // The game never started, so nobody extends this session.
@@ -661,6 +674,15 @@ impl Instance {
                 return Err(error.into());
             }
         };
+        let info = LaunchInfo {
+            profile_id: &req.profile_id,
+            account: account.info(),
+            manifest,
+            game_dir: &ctx.game_dir,
+        };
+        for hook in &self.hooks {
+            hook.pre_launch(&info, &mut spec);
+        }
         Ok(game::run(
             &spec,
             guard,

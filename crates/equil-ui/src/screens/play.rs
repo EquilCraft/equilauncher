@@ -181,6 +181,10 @@ impl LauncherModel {
     }
 
     fn game_ended(&mut self, key: GameKey, end: &GameEnd, cx: &mut Context<Self>) {
+        let config = Rc::clone(&self.config);
+        for plugin in &config.plugins {
+            plugin.game_ended(&key, end, self, cx);
+        }
         let kind = result_kind(end);
         self.play.cancelling.remove(&key);
         let queued = self.play.queued.remove(&key);

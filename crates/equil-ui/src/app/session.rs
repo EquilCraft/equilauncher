@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::model::{LauncherModel, LoginReason, ModelAction, Notice, Route, StartError};
 use crate::components::NoteKind;
 use crate::i18n::{t, t_args};
+use crate::plugin::run_profile_hooks;
 
 /// The server to show: the current one if the account still sees it, else the
 /// one remembered from the last run, else the first of the open tab.
@@ -87,7 +88,7 @@ impl LauncherModel {
     pub fn apply_account(
         &mut self,
         account: ActiveAccount,
-        profiles: Vec<ProfileInfo>,
+        mut profiles: Vec<ProfileInfo>,
         cx: &mut Context<Self>,
     ) {
         let uuid = account.info().uuid;
@@ -95,6 +96,8 @@ impl LauncherModel {
         for row in self.accounts.iter_mut().filter(|row| row.info.uuid == uuid) {
             row.needs_login = false;
         }
+        let config = Rc::clone(&self.config);
+        run_profile_hooks(&config.plugins, account.info(), &mut profiles);
         self.current = Some(account);
         self.update_settings(|settings| settings.account = Some(uuid), cx);
         self.profiles = profiles;
@@ -209,7 +212,10 @@ impl LauncherModel {
         }));
     }
 
-    fn set_profiles(&mut self, profiles: Vec<ProfileInfo>, cx: &mut Context<Self>) {
+    fn set_profiles(&mut self, mut profiles: Vec<ProfileInfo>, cx: &mut Context<Self>) {
+        if let Some(account) = &self.current {
+            run_profile_hooks(&self.config.plugins, account.info(), &mut profiles);
+        }
         let before = self.selected.clone();
         self.profiles = profiles;
         self.selected = choose_selection(

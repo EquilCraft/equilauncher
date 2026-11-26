@@ -6,6 +6,7 @@
 
 use std::ffi::OsStr;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use equil_core::clock::local_offset_secs;
 use equil_core::config::CoreConfig;
@@ -17,6 +18,7 @@ use equil_format::install::{ARG_DEBUG, ARG_FROM_PRESTARTER, LAUNCHER_LOG, instal
 use equil_ui::app::{self, AppConfig, Mode};
 use equil_ui::components::Branding;
 use equil_ui::i18n::Lang;
+use equil_ui::plugin::Plugin;
 
 use crate::{logging, show_running};
 
@@ -55,8 +57,9 @@ pub fn parse_args<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Args {
     parsed
 }
 
-/// Runs the project launcher until it quits.
-pub fn run(config: ProjectConfig) -> ExitCode {
+/// Runs the project launcher until it quits. The `plugins` hook the app in
+/// the order given.
+pub fn run(config: ProjectConfig, plugins: Vec<Arc<dyn Plugin>>) -> ExitCode {
     // Before any thread: the OS refuses to tell the local time to a process
     // that has more than one.
     let utc_offset_secs = local_offset_secs();
@@ -114,6 +117,7 @@ pub fn run(config: ProjectConfig) -> ExitCode {
         utc_offset_secs,
         prestarter: Some(prestarter),
         single: Some(primary),
+        plugins,
     };
     match app::run(app_config) {
         Ok(()) => ExitCode::SUCCESS,

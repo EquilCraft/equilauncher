@@ -63,6 +63,7 @@ fn main() -> ExitCode {
         utc_offset_secs,
         prestarter: None,
         single: Some(primary),
+        plugins: Vec::new(),
     };
     match app::run(config) {
         Ok(()) => ExitCode::SUCCESS,
