@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use equil_core::clock::local_offset_secs;
 use equil_core::data_dir::default_root;
 use equil_core::game_log::GameLog;
-use equil_core::single_instance::{self, Claim, Secondary, Signal};
+use equil_core::single_instance::{self, Claim, Request, Secondary};
 use equil_ui::app::{self, AppConfig, Mode};
 use equil_ui::components::Branding;
 use equil_ui::i18n::Lang;
@@ -80,7 +80,8 @@ fn show_running(secondary: &Secondary, utc_offset_secs: i32) -> ExitCode {
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime
-                .block_on(secondary.send(Signal::Show))
+                .block_on(secondary.send(Request::Show))
+                .map(|_| ())
                 .map_err(|error| error.to_string())
         });
     if let Err(error) = sent {

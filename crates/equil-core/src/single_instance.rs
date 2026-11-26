@@ -5,8 +5,9 @@
 //! it lives and listens on a local endpoint: a named pipe on Windows, or a Unix
 //! socket `<default_root>/launcher.sock` when that path fits `sun_path`, else
 //! `equilauncher-<tag>.sock` in `$XDG_RUNTIME_DIR` or the temp dir (names in
-//! `equil_format::channel`). A secondary sends one line per connection,
-//! `show\n`; other and unknown lines are ignored.
+//! `equil_format::channel`). A secondary sends one request line per
+//! connection: `show`, `check-finished` or `close-for-update`. Only the last
+//! one is answered, `closing` or `busy`; unknown lines are ignored.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -17,17 +18,23 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-pub use equil_format::channel::default_socket_path;
-use equil_format::channel::{LOCK_FILE, MAX_LINE_BYTES, Request};
+use equil_format::channel::{LOCK_FILE, MAX_LINE_BYTES};
+pub use equil_format::channel::{Reply, Request, default_socket_path};
 
 /// How long [`Secondary::send`] keeps trying to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
 /// A client that stalls or sends more than this per connection is dropped.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// The primary answers `close-for-update` within this time, else with `busy`.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a secondary waits for that answer: a little longer than the
+/// primary's own limit.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SingleInstanceError {
@@ -41,25 +48,29 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> SingleInstanceError {
 }
 
 /// What a secondary launcher asks the primary to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Signal {
     /// Bring the window up.
     Show,
+    /// The prestarter's update check is over; Play may go on.
+    CheckFinished,
+    /// An update is waiting: answer through the [`CloseReply`].
+    CloseForUpdate(CloseReply),
 }
 
-impl Signal {
-    const fn request(self) -> Request {
-        match self {
-            Self::Show => Request::Show,
-        }
-    }
+/// The way to answer a `close-for-update`. Dropping it unanswered, or
+/// answering later than 10 s after the request, counts as `busy`.
+#[derive(Debug)]
+pub struct CloseReply {
+    answer: oneshot::Sender<bool>,
+}
 
-    /// Other requests of the channel are not handled yet and are ignored.
-    fn parse(line: &[u8]) -> Option<Self> {
-        match Request::parse(line)? {
-            Request::Show => Some(Self::Show),
-            Request::CheckFinished | Request::CloseForUpdate => None,
-        }
+impl CloseReply {
+    /// `true`: the launcher is closing; `false`: it is busy (a game runs, a
+    /// Play is under way or a data move runs).
+    pub fn answer(self, closing: bool) {
+        // The requester may have given up already; nobody is left to tell.
+        let _ = self.answer.send(closing);
     }
 }
 
@@ -141,14 +152,16 @@ impl Drop for Primary {
 }
 
 impl Secondary {
-    /// Delivers `signal` to the primary, retrying the connect for up to 5 s
-    /// (the primary may not be listening yet).
-    pub async fn send(&self, signal: Signal) -> Result<(), SingleInstanceError> {
+    /// Delivers `request` to the primary, retrying the connect for up to 5 s
+    /// (the primary may not be listening yet). `close-for-update` returns the
+    /// primary's answer, which is `busy` when it gives none; the other
+    /// requests return `None`.
+    pub async fn send(&self, request: Request) -> Result<Option<Reply>, SingleInstanceError> {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         loop {
             match self.endpoint.connect().await {
                 Ok(mut stream) => {
-                    return write_signal(&mut stream, signal)
+                    return exchange(&mut stream, request)
                         .await
                         .map_err(|e| self.endpoint.err(e));
                 }
@@ -159,23 +172,62 @@ impl Secondary {
     }
 }
 
-async fn write_signal<W: AsyncWrite + Unpin>(stream: &mut W, signal: Signal) -> io::Result<()> {
-    stream.write_all(signal.request().line()).await?;
-    stream.flush().await
-}
-
-/// Reads one line from a client and forwards it when it is a known signal.
-/// A broken or hostile client only ends its own connection.
-async fn serve_connection<R: AsyncRead + Unpin>(stream: R, tx: UnboundedSender<Signal>) {
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    request: Request,
+) -> io::Result<Option<Reply>> {
+    stream.write_all(request.line()).await?;
+    stream.flush().await?;
+    if request != Request::CloseForUpdate {
+        return Ok(None);
+    }
     let mut reader = BufReader::new(stream.take(MAX_LINE_BYTES));
     let mut line = Vec::new();
-    let read = timeout(READ_TIMEOUT, reader.read_until(b'\n', &mut line)).await;
-    if !matches!(read, Ok(Ok(n)) if n > 0) {
-        return;
+    let read = timeout(REPLY_TIMEOUT, reader.read_until(b'\n', &mut line)).await;
+    // No usable answer is no permission to close.
+    let reply = match read {
+        Ok(Ok(n)) if n > 0 => Reply::parse(&line).unwrap_or(Reply::Busy),
+        _ => Reply::Busy,
+    };
+    Ok(Some(reply))
+}
+
+/// Reads one line from a client and forwards it when it is a known request;
+/// `close-for-update` waits for the answer and writes it back. A broken or
+/// hostile client only ends its own connection.
+async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    tx: UnboundedSender<Signal>,
+) {
+    let mut line = Vec::new();
+    {
+        let mut reader = BufReader::new((&mut stream).take(MAX_LINE_BYTES));
+        let read = timeout(READ_TIMEOUT, reader.read_until(b'\n', &mut line)).await;
+        if !matches!(read, Ok(Ok(n)) if n > 0) {
+            return;
+        }
     }
-    if let Some(signal) = Signal::parse(&line) {
-        // The receiver may be gone; nobody is left to show anything to.
-        let _ = tx.send(signal);
+    // The receiver may be gone; nobody is left to show anything to.
+    match Request::parse(&line) {
+        Some(Request::Show) => {
+            let _ = tx.send(Signal::Show);
+        }
+        Some(Request::CheckFinished) => {
+            let _ = tx.send(Signal::CheckFinished);
+        }
+        Some(Request::CloseForUpdate) => {
+            let (answer, answered) = oneshot::channel();
+            // A failed send drops the reply, which reads as `busy` below.
+            let _ = tx.send(Signal::CloseForUpdate(CloseReply { answer }));
+            let reply = match timeout(ANSWER_TIMEOUT, answered).await {
+                Ok(Ok(true)) => Reply::Closing,
+                _ => Reply::Busy,
+            };
+            if stream.write_all(reply.line()).await.is_ok() {
+                let _ = stream.flush().await;
+            }
+        }
+        None => {}
     }
 }
 

@@ -167,9 +167,18 @@ pub(super) fn listen_single(model: &Entity<LauncherModel>, cx: &mut App) {
     let model = model.downgrade();
     cx.spawn(async move |cx| {
         while let Some(signal) = signals.recv().await {
-            let Signal::Show = signal;
-            if model.update(cx, |model, cx| model.show_window(cx)).is_err() {
-                break;
+            match signal {
+                Signal::Show => {
+                    if model.update(cx, |model, cx| model.show_window(cx)).is_err() {
+                        break;
+                    }
+                }
+                // Task 8 follows the prestarter's check; until then Play does
+                // not wait for it.
+                Signal::CheckFinished => {}
+                // Task 8 closes the launcher when it is idle; until then it
+                // is always busy.
+                Signal::CloseForUpdate(reply) => reply.answer(false),
             }
         }
     })

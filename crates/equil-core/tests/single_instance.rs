@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use equil_core::single_instance::{Claim, Primary, Secondary, Signal, claim};
+use equil_core::single_instance::{Claim, Primary, Reply, Request, Secondary, Signal, claim};
 use tempfile::TempDir;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
@@ -54,14 +54,14 @@ async fn show_reaches_the_primary() {
     let mut rx = primary.listen(&Handle::current()).unwrap();
     let second = secondary(tmp.path());
 
-    second.send(Signal::Show).await.unwrap();
+    second.send(Request::Show).await.unwrap();
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(got, Some(Signal::Show));
+    assert!(matches!(got, Some(Signal::Show)), "{got:?}");
 
     // Each send is its own connection.
-    second.send(Signal::Show).await.unwrap();
+    second.send(Request::Show).await.unwrap();
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(got, Some(Signal::Show));
+    assert!(matches!(got, Some(Signal::Show)), "{got:?}");
 }
 
 #[tokio::test]
@@ -70,13 +70,13 @@ async fn send_waits_for_a_primary_that_starts_listening_late() {
     let primary = primary(tmp.path());
     let second = secondary(tmp.path());
 
-    let sender = tokio::spawn(async move { second.send(Signal::Show).await });
+    let sender = tokio::spawn(async move { second.send(Request::Show).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut rx = primary.listen(&Handle::current()).unwrap();
 
     sender.await.unwrap().unwrap();
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(got, Some(Signal::Show));
+    assert!(matches!(got, Some(Signal::Show)), "{got:?}");
 }
 
 #[cfg(unix)]
@@ -91,9 +91,9 @@ async fn a_stale_socket_file_does_not_stop_a_new_primary() {
 
     let again = primary(tmp.path());
     let mut rx = again.listen(&Handle::current()).unwrap();
-    secondary(tmp.path()).send(Signal::Show).await.unwrap();
+    secondary(tmp.path()).send(Request::Show).await.unwrap();
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(got, Some(Signal::Show));
+    assert!(matches!(got, Some(Signal::Show)), "{got:?}");
 }
 
 #[cfg(unix)]
@@ -121,9 +121,9 @@ async fn garbage_is_ignored_and_the_listener_goes_on() {
     // A client that connects and leaves at once.
     drop(UnixStream::connect(&sock).await.unwrap());
 
-    secondary(tmp.path()).send(Signal::Show).await.unwrap();
+    secondary(tmp.path()).send(Request::Show).await.unwrap();
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(got, Some(Signal::Show));
+    assert!(matches!(got, Some(Signal::Show)), "{got:?}");
     assert!(rx.try_recv().is_err());
 }
 
@@ -150,10 +150,64 @@ async fn a_root_longer_than_sun_path_still_connects() {
     let mut rx = primary.listen(&Handle::current()).unwrap();
     assert!(socket.exists());
 
-    secondary(&root).send(Signal::Show).await.unwrap();
+    secondary(&root).send(Request::Show).await.unwrap();
     let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(got, Some(Signal::Show));
+    assert!(matches!(got, Some(Signal::Show)), "{got:?}");
 
     drop(primary);
     assert!(!socket.exists());
+}
+
+#[tokio::test]
+async fn check_finished_is_forwarded_without_an_answer() {
+    let tmp = TempDir::new().unwrap();
+    let primary = primary(tmp.path());
+    let mut rx = primary.listen(&Handle::current()).unwrap();
+
+    let sent = secondary(tmp.path())
+        .send(Request::CheckFinished)
+        .await
+        .unwrap();
+    assert_eq!(sent, None);
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert!(matches!(got, Some(Signal::CheckFinished)), "{got:?}");
+}
+
+/// Sends `close-for-update` and has the primary answer with `closing`, or
+/// `None` to drop the reply.
+async fn close_for_update(answer: Option<bool>) -> Option<Reply> {
+    let tmp = TempDir::new().unwrap();
+    let primary = primary(tmp.path());
+    let mut rx = primary.listen(&Handle::current()).unwrap();
+    let second = secondary(tmp.path());
+
+    let asking = tokio::spawn(async move { second.send(Request::CloseForUpdate).await });
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    let Some(Signal::CloseForUpdate(reply)) = got else {
+        panic!("expected close-for-update, got {got:?}");
+    };
+    match answer {
+        Some(closing) => reply.answer(closing),
+        None => drop(reply),
+    }
+    timeout(Duration::from_secs(5), asking)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn close_for_update_answered_closing() {
+    assert_eq!(close_for_update(Some(true)).await, Some(Reply::Closing));
+}
+
+#[tokio::test]
+async fn close_for_update_answered_busy() {
+    assert_eq!(close_for_update(Some(false)).await, Some(Reply::Busy));
+}
+
+#[tokio::test]
+async fn close_for_update_dropped_is_busy() {
+    assert_eq!(close_for_update(None).await, Some(Reply::Busy));
 }

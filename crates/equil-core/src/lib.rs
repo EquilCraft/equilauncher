@@ -15,6 +15,7 @@ pub mod games;
 pub mod instance;
 pub mod launch;
 pub mod locks;
+pub mod prestarter;
 pub mod settings;
 pub mod single_instance;
 pub mod skins;
