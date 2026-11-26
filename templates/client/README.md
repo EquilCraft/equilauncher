@@ -1,6 +1,6 @@
 # Client repository template
 
-This repository holds the client files of one project and publishes them to the project's storage. Copy it, add your files and push: a workflow hashes every file, uploads what the storage is missing and signs one manifest per profile. The format is described in the [repository guide](equilauncher/docs/en/spec/repository.md) and the [profile guide](equilauncher/docs/en/spec/profile.md) of the submodule.
+This repository holds the client files of one project and publishes them to the project's storage. Copy it, add your files and push: a workflow hashes every file, uploads what the storage is missing and signs one manifest per profile. The format is described in the [repository guide](equilauncher/docs/en/spec/repository.md) and the [profile guide](equilauncher/docs/en/spec/profile.md) of the submodule. Writing the repository, the keys and the CI are explained in [the publishing guide](equilauncher/docs/en/guides/publishing.md).
 
 ## Layout
 

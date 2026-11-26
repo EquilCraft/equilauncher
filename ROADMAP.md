@@ -26,7 +26,7 @@ Ordered steps from an empty repository to the first complete release.
 | M7 Prestarter, self-update, release pipeline | implemented; the N→N+1 run on Windows, Linux (plain and AppImage), macOS and FreeBSD pending (author), see "Try the release pipeline" in the README |
 | M8 Plugin API and templates | implemented; the walkthrough in "Try the release pipeline" on Windows, Linux and macOS pending (author) |
 | M9 Platform hardening and compatibility matrix | implemented; pending (author): the matrix on each OS, the real FreeBSD and Apple Silicon runs, agreeing the budget, CI |
-| M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
+| M10 Documentation | spec and guides written in English and Russian; author review pending |
 | M11 Release 1.0 | not started |
 
 ---

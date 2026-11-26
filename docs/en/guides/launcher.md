@@ -1,6 +1,6 @@
 # Launcher guide
 
-This guide is for the admin and the developer of a project who build their own branded launcher from `templates/launcher`. It explains the settings file `launcher.toml`, the branding, the build number, the releases and what happens on the machine of a player. The step-by-step walkthrough from a copy of the template to a running launcher is [the template README](../../../templates/launcher/README.md), and it is not repeated here. The plugins are described in `plugins.md`, and the files of the game in `publishing.md`.
+This guide is for the admin and the developer of a project who build their own branded launcher from `templates/launcher`. It explains the settings file `launcher.toml`, the branding, the build number, the releases and what happens on the machine of a player. The step-by-step walkthrough from a copy of the template to a running launcher is [the template README](../../../templates/launcher/README.md), and it is not repeated here. The plugins are described in [plugins.md](plugins.md), and the files of the game in [publishing.md](publishing.md).
 
 Russian version: [Руководство по лаунчеру](../../ru/guides/launcher.md).
 

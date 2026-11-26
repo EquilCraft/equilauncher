@@ -1,6 +1,6 @@
 # Backend guide
 
-This guide is for the admin and the developer of a project who write its backend: the server that the launcher talks to. It tells what to build, in which order the launcher calls it, and how to run test servers. The definitions are in the spec, and this guide links them instead of copying them: [api.md](../spec/api.md) is the launcher API, [yggdrasil.md](../spec/yggdrasil.md) the optional section for authlib-injector, [storage.md](../spec/storage.md) the storage, [conventions.md](../spec/conventions.md) the primitives, [release.md](../spec/release.md) the release manifest, and [openapi.yaml](../../openapi.yaml) is the machine-readable schema. The publishing side is in the guide `publishing.md`.
+This guide is for the admin and the developer of a project who write its backend: the server that the launcher talks to. It tells what to build, in which order the launcher calls it, and how to run test servers. The definitions are in the spec, and this guide links them instead of copying them: [api.md](../spec/api.md) is the launcher API, [yggdrasil.md](../spec/yggdrasil.md) the optional section for authlib-injector, [storage.md](../spec/storage.md) the storage, [conventions.md](../spec/conventions.md) the primitives, [release.md](../spec/release.md) the release manifest, and [openapi.yaml](../../openapi.yaml) is the machine-readable schema. The publishing side is in the guide [publishing.md](publishing.md).
 
 Russian version: [Руководство по бэкенду](../../ru/guides/backend.md).
 

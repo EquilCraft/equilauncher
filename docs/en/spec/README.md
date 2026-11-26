@@ -4,6 +4,8 @@ This is the index of the specification that a project backend, a client reposito
 
 Russian version: [Спецификация](../../ru/spec/README.md).
 
+The guides and the rest of the documentation are indexed in [the documentation index](../README.md).
+
 ## Pages
 
 | Page | Summary |

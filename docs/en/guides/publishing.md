@@ -1,6 +1,6 @@
 # Publishing a client repository
 
-This guide takes a project from a client repository to a published storage behind a CDN. It explains how to write the repository, how to sign and publish it, how to set caching for the files, and how to run it all in CI. The formats are defined in the spec; this guide links the page for each definition. The backend that hands the storage addresses to launchers is in the guide `backend.md`, and the launcher itself is in the guide `launcher.md`.
+This guide takes a project from a client repository to a published storage behind a CDN. It explains how to write the repository, how to sign and publish it, how to set caching for the files, and how to run it all in CI. The formats are defined in the spec; this guide links the page for each definition. The backend that hands the storage addresses to launchers is in the guide [backend.md](backend.md), and the launcher itself is in the guide [launcher.md](launcher.md).
 
 Russian version: [Публикация репозитория клиента](../../ru/guides/publishing.md).
 
@@ -55,7 +55,7 @@ A mod group is a set of optional files that the player switches on and off in th
 
 ### Test profiles
 
-A profile with `test = true` is a test profile. The publisher writes its ref to `test/profiles/<id>/current.json` instead of `profiles/<id>/current.json`, so that the storage can keep it from the public. Only the backend decides who sees such a profile and how the manifest URL is signed; the guide `backend.md` describes it. Turning `test` on or off moves the ref between the two keys and keeps the manifest and its sequence. See [storage.md](../spec/storage.md#test-profiles).
+A profile with `test = true` is a test profile. The publisher writes its ref to `test/profiles/<id>/current.json` instead of `profiles/<id>/current.json`, so that the storage can keep it from the public. Only the backend decides who sees such a profile and how the manifest URL is signed; the guide [backend.md](backend.md#test-servers) describes it. Turning `test` on or off moves the ref between the two keys and keeps the manifest and its sequence. See [storage.md](../spec/storage.md#test-profiles).
 
 ### Minecraft assets
 
@@ -169,7 +169,7 @@ A CDN may cache a `404` of an object. The publisher writes the objects before th
 
 ### Test refs
 
-The ref of a test profile is read through a URL that carries an access query, signed by the storage or the CDN, as described in [storage.md](../spec/storage.md#test-profiles). The backend (see `backend.md`) creates that URL. Do not let a shared cache keep `test/`: a cached answer would reach players who have no URL of their own. If the CDN must cache it, put the whole query into the cache key and check the signature on every request, even for a cached copy. The simplest choice is `no-store` and a check at the origin. The objects of a test profile are public under `objects/` and follow the rule of `objects/`.
+The ref of a test profile is read through a URL that carries an access query, signed by the storage or the CDN, as described in [storage.md](../spec/storage.md#test-profiles). The backend (see [backend.md](backend.md#the-signed-manifest-url)) creates that URL. Do not let a shared cache keep `test/`: a cached answer would reach players who have no URL of their own. If the CDN must cache it, put the whole query into the cache key and check the signature on every request, even for a cached copy. The simplest choice is `no-store` and a check at the origin. The objects of a test profile are public under `objects/` and follow the rule of `objects/`.
 
 ### Range requests
 
@@ -206,7 +206,7 @@ server {
 }
 ```
 
-nginx serves `Range` for static files by default. Add TLS to the `listen` line before you publish the address: the launcher downloads from the base URLs that the backend gives it. The default access log keeps the query of a `test/` request, signature included; the guide `backend.md` shows a log format without it.
+nginx serves `Range` for static files by default. Add TLS to the `listen` line before you publish the address: the launcher downloads from the base URLs that the backend gives it. The default access log keeps the query of a `test/` request, signature included; the guide [backend.md](backend.md#an-nginx-location) shows a log format without it.
 
 ### A CDN
 

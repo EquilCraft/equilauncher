@@ -1,6 +1,6 @@
 # Writing a plugin
 
-This guide is for a developer of a project launcher. It shows how to write a plugin, add it to the launcher, and test it. The launcher itself is built and released as described in `launcher.md`; the plugin API is also described in the docs of the code: run `cargo doc -p equilauncher --open` in the launcher's repository.
+This guide is for a developer of a project launcher. It shows how to write a plugin, add it to the launcher, and test it. The launcher itself is built and released as described in [launcher.md](launcher.md#builds-and-releases); the plugin API is also described in the docs of the code: run `cargo doc -p equilauncher --open` in the launcher's repository.
 
 Russian version: [Написание плагина](../../ru/guides/plugins.md).
 

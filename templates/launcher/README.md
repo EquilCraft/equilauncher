@@ -1,6 +1,6 @@
 # Launcher template
 
-This repository builds the branded launcher of one project and the prestarter that installs and updates it. Copy it, edit `launcher.toml`, and push: the workflow builds both for every platform and publishes them to the storage of your project. This guide takes a new project from a copy of the template to its own launcher, running against the demo backend (`equil-publisher serve --memory`) on your machine.
+This repository builds the branded launcher of one project and the prestarter that installs and updates it. Copy it, edit `launcher.toml`, and push: the workflow builds both for every platform and publishes them to the storage of your project. This guide takes a new project from a copy of the template to its own launcher, running against the demo backend (`equil-publisher serve --memory`) on your machine. The settings, the branding and the releases are explained in [the launcher guide](equilauncher/docs/en/guides/launcher.md).
 
 ## Layout
 
@@ -99,6 +99,8 @@ You need the Rust toolchain of `rust-toolchain.toml` (`rustup show` installs it)
 Edit, raise `EQUIL_BUILD`, build again and publish again: the next start of the prestarter updates the launcher.
 
 ## Plugins
+
+The guide [Writing a plugin](equilauncher/docs/en/guides/plugins.md) covers the hooks, the screens and testing in full; the summary follows.
 
 A plugin is a Rust crate compiled into the launcher. It implements the trait `equilauncher::Plugin`; every hook has a default that does nothing, so a plugin implements only what it needs. `Launcher::new(..).plugin(..)` adds a plugin; the hooks run the plugins in the order they were added.
 

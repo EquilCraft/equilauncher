@@ -7,7 +7,20 @@ storage and verified through signed manifests and BLAKE3 hashes.
 
 ## Status
 
-Pre-alpha, see [ROADMAP.md](ROADMAP.md). Specification: [English](docs/en/spec/README.md), [Russian](docs/ru/spec/README.md).
+Pre-alpha, see [ROADMAP.md](ROADMAP.md).
+
+## Documentation
+
+The index of each language: [English](docs/en/README.md), [Russian](docs/ru/README.md). The guides, in the order for a new project:
+
+| Guide | English | Russian |
+| --- | --- | --- |
+| Backend | [backend.md](docs/en/guides/backend.md) | [backend.md](docs/ru/guides/backend.md) |
+| Publishing | [publishing.md](docs/en/guides/publishing.md) | [publishing.md](docs/ru/guides/publishing.md) |
+| Launcher | [launcher.md](docs/en/guides/launcher.md) | [launcher.md](docs/ru/guides/launcher.md) |
+| Plugins | [plugins.md](docs/en/guides/plugins.md) | [plugins.md](docs/ru/guides/plugins.md) |
+
+Specification: [English](docs/en/spec/README.md), [Russian](docs/ru/spec/README.md).
 
 ## Layout
 
