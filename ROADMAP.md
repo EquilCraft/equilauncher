@@ -27,7 +27,7 @@ Ordered steps from an empty repository to the first complete release.
 | M8 Plugin API and templates | implemented; the walkthrough in "Try the release pipeline" on Windows, Linux and macOS pending (author) |
 | M9 Platform hardening and compatibility matrix | implemented; pending (author): the matrix on each OS, the real FreeBSD and Apple Silicon runs, agreeing the budget, CI |
 | M10 Documentation | spec and guides written in English and Russian; author review pending |
-| M11 Release 1.0 | not started |
+| M11 Release 1.0 | implemented: version 1.0.0, spec 1 and format 1 frozen, CHANGELOG, the release workflow, the release build and smoke verified on Linux x86_64; pending (author): the CI dry run, the tag `v1.0.0`, reviewing and publishing the draft, see RELEASING.md |
 
 ---
 
@@ -441,6 +441,11 @@ behaviour.
   through the dev harness (`--ready`), not a separate runner. When the OS
   secret store fails, the launcher falls back to the file as a whole; it does
   not move secrets per key.
+- **M11** (settled in the M11 design): SemVer, one version for the library, the
+  publisher and the prestarter; the release is a draft GitHub release made
+  from a `v*` tag, and a manual run of the workflow is a dry run; the CHANGELOG
+  is English only; `Cargo.lock` stays git-ignored, committing it is left to
+  `equilauncher-4bv`.
 
 ## Known risks
 

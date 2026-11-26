@@ -331,6 +331,15 @@ mod scripts_run {
         assert_eq!(stdout(&output), "");
     }
 
+    #[test]
+    fn notes_of_the_real_changelog_have_the_added_section() {
+        let output = run("release-notes.sh", &[Path::new(env!("CARGO_PKG_VERSION"))]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let notes = stdout(&output);
+        assert!(!notes.trim().is_empty());
+        assert!(notes.contains("### Added"), "{notes}");
+    }
+
     const CHANGELOG: &str = "# Changelog\n\nKeep a Changelog.\n\n\
         ## [1.2.0] - 2026-03-01\n\n### Added\n\n- newest\n\n\
         ## [1.0.0] - 2026-02-01\n\n### Added\n\n- a first line\n- a second line\n\n\
