@@ -42,8 +42,8 @@ Set these in the settings of the repository (Actions secrets and variables).
 | `EQUIL_STORAGE` | variable | Where to publish: `s3://bucket[/prefix]` or a local directory. |
 | `AWS_ACCESS_KEY_ID` | secret | The access key of the bucket. |
 | `AWS_SECRET_ACCESS_KEY` | secret | The secret key of the bucket. |
-| `AWS_ENDPOINT` | variable | The S3 endpoint, when the storage is not Amazon's. |
-| `AWS_REGION` | variable | The region of the bucket. |
+| `AWS_ENDPOINT` | secret | The S3 endpoint, when the storage is not Amazon's. |
+| `AWS_REGION` | secret | The region of the bucket. |
 | `EQUIL_WEBHOOK` | secret | Optional. A URL that the publisher calls with a POST when everything is published. The workflow passes `--webhook` only when this secret is set. |
 
 Never commit the signing key or the storage keys.
