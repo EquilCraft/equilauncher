@@ -28,7 +28,8 @@ pub(crate) struct AppState {
 
 #[derive(Default)]
 struct Inner {
-    /// One UUID per username, stable while the process runs.
+    /// The users that logged in; a username always maps to the UUID of
+    /// `uuid_of`.
     users: HashMap<String, Uuid>,
     flows: HashMap<String, Flow>,
     access: HashMap<String, Access>,
@@ -261,7 +262,7 @@ impl Inner {
         let uuid = *self
             .users
             .entry(username.to_owned())
-            .or_insert_with(Uuid::new_v4);
+            .or_insert_with(|| uuid_of(username));
         Account {
             uuid,
             username: username.to_owned(),
@@ -293,6 +294,15 @@ fn require_field(values: &BTreeMap<String, String>, id: &'static str) -> Result<
     } else {
         Err(FlowError::MissingField(id))
     }
+}
+
+/// The UUID of `username`, the same in every process, so a login after a
+/// restart of the demo backend is the same account. Tokens stay random.
+fn uuid_of(username: &str) -> Uuid {
+    let hash = blake3::hash(format!("equil serve --memory:{username}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash.as_bytes()[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
 
 /// 256 random bits, as hex.

@@ -21,6 +21,7 @@ use axum::http::{Method, Response, StatusCode, Uri};
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::ProfileInfo;
 use equil_core::accounts::{Accounts, ActiveAccount, MemoryStore};
+use equil_core::alt::AltWarning;
 use equil_core::cancel::CancelToken;
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
@@ -1027,6 +1028,47 @@ async fn a_second_account_in_another_instance_plays_in_an_alt_copy() {
     let first_outcome = play.await.unwrap().unwrap();
     assert!(first_outcome.alt_warnings.is_empty());
     assert!(first_outcome.exit.session_ok);
+}
+
+#[tokio::test]
+async fn an_alt_copy_without_links_warns_while_its_game_runs() {
+    let profile = format!("linked = [\"config\"]\n{PROFILE}");
+    let env = Env::with_profile(&profile).await;
+    let steve = env.log_in("Steve").await;
+    let alex = env.log_in("Alex").await;
+    let profile = env.profile(&steve).await;
+    env.set_wait_mode();
+
+    let first = Arc::new(env.instance());
+    let play = spawn_play(&first, &steve, &profile);
+    wait_for(&env.game_dir().join("started")).await;
+
+    let second = Arc::new(env.instance().copy_linked_folders());
+    let (warnings_tx, mut warnings_rx) = tokio::sync::mpsc::unbounded_channel();
+    let alt_play = spawn_play_with(
+        &second,
+        &alex,
+        &profile,
+        PlayEvents {
+            alt_warnings: Some(warnings_tx),
+            ..events()
+        },
+    );
+    let alt = wait_for_alt_of(&env, "Alex").await;
+    // The game runs, and the warning is already on the channel.
+    assert!(!alt_play.is_finished());
+    assert_eq!(warnings_rx.try_recv(), Ok(AltWarning::LinksUnsupported));
+    // The folder was copied, not linked.
+    let config = alt.join("config").symlink_metadata().unwrap();
+    assert!(config.is_dir() && !config.file_type().is_symlink());
+
+    fs::write(alt.join("stop"), b"").unwrap();
+    let outcome = alt_play.await.unwrap().unwrap();
+    assert_eq!(outcome.alt_warnings, [AltWarning::LinksUnsupported]);
+    assert_eq!(warnings_rx.recv().await, None);
+
+    fs::write(env.game_dir().join("stop"), b"").unwrap();
+    play.await.unwrap().unwrap();
 }
 
 #[tokio::test]

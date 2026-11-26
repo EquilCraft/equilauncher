@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use equil_api::client::ApiClient;
 use equil_core::accounts::{Accounts, ActiveAccount, MemoryStore};
+use equil_core::alt::AltWarning;
 use equil_core::config::CoreConfig;
 use equil_core::data_dir::Layout;
 use equil_core::game::{GameEvent, OutputStream};
@@ -37,7 +38,11 @@ struct Env {
 
 impl Env {
     async fn new() -> Self {
-        let repo = stub_repo(PROFILE);
+        Self::with_instance(PROFILE, |instance| instance).await
+    }
+
+    async fn with_instance(profile: &str, adjust: impl FnOnce(Instance) -> Instance) -> Self {
+        let repo = stub_repo(profile);
         let (storage, key) = publish_fixture(&repo).await;
         let (server, _) = start_backend(&storage, |o| o.session_ttl = Duration::from_secs(3)).await;
         let data = tempfile::tempdir().unwrap();
@@ -63,7 +68,7 @@ impl Env {
             data,
             _server: server,
             accounts,
-            games: Games::new(Arc::new(instance)),
+            games: Games::new(Arc::new(adjust(instance))),
         }
     }
 
@@ -410,5 +415,52 @@ async fn a_running_game_without_output_wakes_nothing() {
     // Longer than the session extend interval of the 3 s sessions.
     let quiet = tokio::time::timeout(Duration::from_millis(2500), changes.changed()).await;
     assert!(quiet.is_err(), "the registry woke up for nothing");
+    env.games.stop_all().await;
+}
+
+#[tokio::test]
+async fn an_alt_warning_is_noticed_while_the_game_runs_and_before_its_end() {
+    let profile = format!("linked = [\"config\"]\n{PROFILE}");
+    let env = Env::with_instance(&profile, Instance::copy_linked_folders).await;
+    env.set_wait_mode();
+    let steve = env.account("Steve").await;
+    let alex = env.account("Alex").await;
+    let (steve_key, alex_key) = (key_of(&steve), key_of(&alex));
+    env.start(&steve, false).unwrap();
+    wait_until(&env.games, |v| is_running(v, &steve_key)).await;
+    // The real game is running, so Alex plays in an alt copy.
+    env.start(&alex, false).unwrap();
+    wait_until(&env.games, |v| is_running(v, &alex_key)).await;
+
+    // The notice comes while the alt game still runs; the registry may hand
+    // it over a moment after the phase.
+    let mut notices = env.games.take_notices();
+    for _ in 0..100 {
+        if !notices.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        notices = env.games.take_notices();
+    }
+    assert!(is_running(&env.games.snapshot(), &alex_key));
+    assert!(
+        matches!(
+            notices.as_slice(),
+            [GamesNotice::AltWarning { key, warning: AltWarning::LinksUnsupported }]
+                if *key == alex_key
+        ),
+        "{notices:?}"
+    );
+
+    env.games.stop(&alex_key);
+    wait_until(&env.games, |v| v.iter().all(|g| g.key != alex_key)).await;
+    let notices = env.games.take_notices();
+    assert!(
+        matches!(
+            notices.as_slice(),
+            [GamesNotice::Ended { key, .. }] if *key == alex_key
+        ),
+        "{notices:?}"
+    );
     env.games.stop_all().await;
 }

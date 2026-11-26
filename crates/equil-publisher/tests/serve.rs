@@ -146,6 +146,22 @@ async fn uuids_are_stable_per_username_and_tokens_are_random() {
 }
 
 #[tokio::test]
+async fn a_username_has_the_same_uuid_in_every_serve_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path().to_owned(), None).await;
+    let second = start(dir.path().to_owned(), None).await;
+    let (_, alex) = first.login("alex").await;
+    let (_, again) = second.login("alex").await;
+    let (_, steve) = first.login("steve").await;
+    assert_eq!(alex.uuid, again.uuid);
+    assert_ne!(alex.uuid, steve.uuid);
+    // Usernames are case-sensitive, as the user map is.
+    let (_, upper) = first.login("Alex").await;
+    assert_ne!(alex.uuid, upper.uuid);
+    assert_eq!(alex.uuid.get_version_num(), 4);
+}
+
+#[tokio::test]
 async fn an_empty_username_is_invalid() {
     let dir = tempfile::tempdir().unwrap();
     let backend = start(dir.path().to_owned(), None).await;

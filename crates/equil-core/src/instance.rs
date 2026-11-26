@@ -245,6 +245,8 @@ pub struct Instance {
     platform: Platform,
     api: ApiClient,
     cache: VerifyCache,
+    /// Tests only: alt copies copy linked folders instead of linking them.
+    copy_linked: bool,
 }
 
 impl Instance {
@@ -262,7 +264,17 @@ impl Instance {
             platform,
             api,
             cache: VerifyCache::default(),
+            copy_linked: false,
         })
+    }
+
+    /// For tests only: alt copies copy the linked folders as on a file system
+    /// without links, which warns the player.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn copy_linked_folders(mut self) -> Self {
+        self.copy_linked = true;
+        self
     }
 
     /// The profile `id` as the backend lists it to `account` right now.
@@ -543,7 +555,17 @@ impl Instance {
             ),
             None => None,
         };
-        let copy = alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?;
+        let copy = if self.copy_linked {
+            alt::create_with(
+                &self.layout,
+                job.id,
+                job.game_dir,
+                &job.manifest.linked,
+                false,
+            )?
+        } else {
+            alt::create(&self.layout, job.id, job.game_dir, &job.manifest.linked)?
+        };
         let dir = copy.dir.clone();
         let warnings = copy.warnings.clone();
         if let Some(sender) = job.alt_warnings {
