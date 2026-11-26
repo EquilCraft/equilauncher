@@ -1,5 +1,6 @@
 //! Helpers shared by the tests: a localhost HTTP server for `/meta` and for
-//! files under a temp dir, and builders for signed release fixtures.
+//! files under a temp dir, builders for signed release fixtures, and (Unix)
+//! stub launcher scripts.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -225,4 +226,45 @@ async fn respond(stream: &mut TcpStream, status: &str, body: &[u8], slow: Option
         }
     }
     let _ = stream.shutdown().await;
+}
+
+#[cfg(unix)]
+pub use unix::{launch, stub_script, write_executable};
+
+#[cfg(unix)]
+mod unix {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use crate::link::{Launched, LinkError, start_launcher};
+
+    /// Writing an executable while another thread forks makes the exec of
+    /// that file fail with "text file busy". Writes and launches take turns.
+    static EXEC_GUARD: Mutex<()> = Mutex::new(());
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        EXEC_GUARD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn write_executable(path: &Path, content: &str) {
+        let _guard = guard();
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A `/bin/sh` script `name` in `dir` with `body`.
+    pub fn stub_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        write_executable(&path, &format!("#!/bin/sh\n{body}"));
+        path
+    }
+
+    pub fn launch(path: &Path, debug: bool) -> Result<Launched, LinkError> {
+        let _guard = guard();
+        start_launcher(path, debug)
+    }
 }
