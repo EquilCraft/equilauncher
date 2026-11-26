@@ -81,7 +81,11 @@ fn live_area(cx: &App) -> Option<Entity<SelectionArea>> {
 }
 
 fn clear_live(cx: &mut App) {
-    if let Some(area) = live_area(cx) {
+    // Every painted segment registers this listener: only the first call of a
+    // press finds a selection, the rest leave the windows alone.
+    if let Some(area) = live_area(cx)
+        && area.read(cx).has_selection()
+    {
         area.update(cx, |area, cx| area.clear(cx));
     }
 }
@@ -185,7 +189,9 @@ impl SelectionArea {
         self.selection.is_some_and(|s| !s.is_empty())
     }
 
-    /// The selected text, the segments joined with `\n`.
+    /// The selected text, the segments joined with `\n`; a
+    /// [joined](SelectableText::joined) segment continues the previous line
+    /// instead.
     pub fn selected_text(&self, cx: &App) -> Option<String> {
         let segments = self.segments(cx);
         self.selection?

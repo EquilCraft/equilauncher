@@ -35,6 +35,13 @@ pub fn contacts(
     .into_any_element()
 }
 
+/// The text of a part of a line and whether it continues the line before it:
+/// the parts of a line copy as one line, as they read.
+fn text_and_join(part_no: usize, part: &ContactPart) -> (String, bool) {
+    let (ContactPart::Text(text) | ContactPart::Link { text, .. }) = part;
+    (text.clone(), part_no > 0)
+}
+
 #[derive(IntoElement)]
 struct ContactsBlock {
     lines: Vec<Vec<ContactPart>>,
@@ -62,14 +69,12 @@ impl RenderOnce for ContactsBlock {
         for (line_no, parts) in self.lines.into_iter().enumerate() {
             let mut row = div().flex().flex_row().flex_wrap().text_body();
             for (part_no, part) in parts.into_iter().enumerate() {
-                // The parts of a line copy as one line, as they read.
-                let text_of = |text| {
-                    let text = selectable(&self.area, index, text);
-                    if part_no > 0 { text.joined() } else { text }
-                };
+                let (text, joined) = text_and_join(part_no, &part);
+                let text = selectable(&self.area, index, text);
+                let text = if joined { text.joined() } else { text };
                 row = row.child(match part {
-                    ContactPart::Text(text) => text_of(text).into_any_element(),
-                    ContactPart::Link { text, url } => div()
+                    ContactPart::Text(_) => text.into_any_element(),
+                    ContactPart::Link { url, .. } => div()
                         .id(SharedString::from(format!("contact-{line_no}-{part_no}")))
                         .cursor_pointer()
                         .text_color(colors.gold_text)
@@ -81,7 +86,7 @@ impl RenderOnce for ContactsBlock {
                                 tracing::warn!("cannot open a contact link: {err}");
                             }
                         })
-                        .child(text_of(text))
+                        .child(text)
                         .into_any_element(),
                 });
                 index += 1;
@@ -112,10 +117,10 @@ mod tests {
             .lines()
             .into_iter()
             .flat_map(|line| {
-                line.into_iter().enumerate().map(|(part_no, part)| {
-                    let (ContactPart::Text(text) | ContactPart::Link { text, .. }) = part;
-                    (text, part_no > 0)
-                })
+                line.iter()
+                    .enumerate()
+                    .map(|(part_no, part)| text_and_join(part_no, part))
+                    .collect::<Vec<_>>()
             })
             .collect();
         copied_text(parts.iter().map(|(t, j)| (t.as_str(), *j))).unwrap_or_default()
