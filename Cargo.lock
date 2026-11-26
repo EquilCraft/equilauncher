@@ -1960,6 +1960,7 @@ dependencies = [
  "equil-api",
  "equil-core",
  "equil-format",
+ "equil-publisher",
  "fluent-bundle",
  "futures",
  "gpui",
