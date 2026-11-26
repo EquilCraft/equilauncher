@@ -21,7 +21,43 @@ use tokio::time::{Instant, sleep, timeout};
 /// The lock file in the default root. It stays there when the data moves.
 pub(crate) const LOCK_FILE: &str = "launcher.lock";
 /// The Unix socket in the default root. It stays there when the data moves.
+#[cfg(unix)]
 pub(crate) const SOCKET_FILE: &str = "launcher.sock";
+
+/// The longest socket path, in bytes: `sun_path` holds 104 bytes with the NUL
+/// on the smallest of our Unix targets.
+#[cfg(unix)]
+const MAX_SOCKET_PATH_BYTES: usize = 103;
+
+/// The first 16 hex digits of BLAKE3 of the root path: tells roots apart in
+/// the names of the shared endpoints (the pipe, the fallback socket).
+fn root_tag(root: &Path) -> String {
+    let hash = blake3::hash(root.to_string_lossy().as_bytes()).to_hex();
+    hash.as_str()[..16].to_owned()
+}
+
+/// Where the socket of the launcher of `root` lives: `<root>/launcher.sock`
+/// when that path fits `sun_path`, else `<runtime>/equilauncher-<tag>.sock`.
+#[cfg(unix)]
+pub fn socket_path(root: &Path, runtime: &Path) -> PathBuf {
+    let in_root = root.join(SOCKET_FILE);
+    if in_root.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
+        in_root
+    } else {
+        runtime.join(format!("equilauncher-{}.sock", root_tag(root)))
+    }
+}
+
+/// [`socket_path`] with the runtime directory of this process:
+/// `$XDG_RUNTIME_DIR` when it is set and absolute, else the temp directory.
+#[cfg(unix)]
+pub fn default_socket_path(root: &Path) -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(std::env::temp_dir);
+    socket_path(root, &runtime)
+}
 
 /// How long [`Secondary::send`] keeps trying to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -197,7 +233,7 @@ mod unix {
     impl Endpoint {
         pub(super) fn new(root: &Path) -> Self {
             Self {
-                socket: root.join(SOCKET_FILE),
+                socket: default_socket_path(root),
             }
         }
 
@@ -263,8 +299,7 @@ mod windows {
 
     impl Endpoint {
         pub(super) fn new(root: &Path) -> Self {
-            let hash = blake3::hash(root.to_string_lossy().as_bytes()).to_hex();
-            let name = format!(r"\\.\pipe\equilauncher-{}", &hash.as_str()[..16]);
+            let name = format!(r"\\.\pipe\equilauncher-{}", root_tag(root));
             Self {
                 path: PathBuf::from(&name),
                 name,
@@ -315,5 +350,56 @@ mod windows {
         }
 
         pub(super) fn cleanup(&self) {}
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_root_keeps_the_socket_in_the_root() {
+        let root = Path::new("/home/player/.demo");
+        let runtime = Path::new("/run/user/1000");
+        assert_eq!(
+            socket_path(root, runtime),
+            Path::new("/home/player/.demo/launcher.sock")
+        );
+    }
+
+    #[test]
+    fn the_limit_is_103_bytes() {
+        let runtime = Path::new("/run/user/1000");
+        let pad = MAX_SOCKET_PATH_BYTES - "/launcher.sock".len();
+        let fits = PathBuf::from(format!("/{}", "a".repeat(pad - 1)));
+        assert_eq!(socket_path(&fits, runtime).as_os_str().len(), 103);
+        assert!(socket_path(&fits, runtime).starts_with(&fits));
+        let over = PathBuf::from(format!("/{}", "a".repeat(pad)));
+        assert!(socket_path(&over, runtime).starts_with(runtime));
+    }
+
+    #[test]
+    fn a_long_root_uses_the_runtime_dir_with_a_tag() {
+        let root = PathBuf::from(format!("/home/{}", "x".repeat(120)));
+        let runtime = Path::new("/run/user/1000");
+        let path = socket_path(&root, runtime);
+        assert_eq!(path.parent(), Some(runtime));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let tag = name
+            .strip_prefix("equilauncher-")
+            .and_then(|n| n.strip_suffix(".sock"))
+            .unwrap();
+        assert_eq!(tag.len(), 16);
+        assert!(tag.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(tag, root_tag(&root));
+    }
+
+    #[test]
+    fn roots_differ_and_one_root_is_stable() {
+        let runtime = Path::new("/run/user/1000");
+        let a = PathBuf::from(format!("/home/{}/a", "x".repeat(120)));
+        let b = PathBuf::from(format!("/home/{}/b", "x".repeat(120)));
+        assert_ne!(socket_path(&a, runtime), socket_path(&b, runtime));
+        assert_eq!(socket_path(&a, runtime), socket_path(&a, runtime));
     }
 }

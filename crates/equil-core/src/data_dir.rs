@@ -2,8 +2,9 @@
 //! how several launcher instances share it.
 //!
 //! The default location always holds `instance.lock`, the single-instance
-//! `launcher.lock` and `launcher.sock`, and, once the data is moved elsewhere,
-//! `relocated.txt` with the new root.
+//! `launcher.lock` and, on Unix when its path fits `sun_path`, `launcher.sock`
+//! (a longer path moves the socket to the runtime dir), and, once the data is
+//! moved elsewhere, `relocated.txt` with the new root.
 
 use std::fs::{self, File, TryLockError};
 use std::io;

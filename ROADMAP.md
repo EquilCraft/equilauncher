@@ -151,9 +151,11 @@ integration tests.
 
 1. **API client and accounts** — login steps; tokens: a long-lived refresh
    token per account in the OS secret store (fallback: file readable only by
-   the user, with a notice), a short-lived launcher API access token, a
-   per-launch game token; `max_accounts` (default 3); switching on the fly
-   without affecting running games.
+   the user, with a notice; `secret_store` in `<data>/launcher.toml` remembers
+   the fallback: `"file"` skips the OS store, `"os"` tries it again), a
+   short-lived launcher API access token, a per-launch game token;
+   `max_accounts` (default 3); switching on the fly without affecting running
+   games.
 2. **Data directory and instances** — default `%APPDATA%\<project_name>` on
    Windows, `~/.<project_name>` elsewhere; pointer file at the default
    location when moved; moving data; inter-process locks for profile sync

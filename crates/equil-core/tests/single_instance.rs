@@ -136,3 +136,24 @@ async fn dropping_the_receiver_stops_the_listener() {
     // The primary itself keeps the lock.
     let _second = secondary(tmp.path());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_root_longer_than_sun_path_still_connects() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("d".repeat(120)).join("data");
+    assert!(root.as_os_str().len() > 108);
+    let socket = equil_core::single_instance::default_socket_path(&root);
+    assert!(!socket.starts_with(&root));
+
+    let primary = primary(&root);
+    let mut rx = primary.listen(&Handle::current()).unwrap();
+    assert!(socket.exists());
+
+    secondary(&root).send(Signal::Show).await.unwrap();
+    let got = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got, Some(Signal::Show));
+
+    drop(primary);
+    assert!(!socket.exists());
+}

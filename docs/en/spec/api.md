@@ -273,7 +273,7 @@ A login that ends with `done`, and every `POST /auth/refresh`, returns the same 
 | `expires_in` | integer | required | Seconds until the access token expires. |
 | `refresh_token` | string | required | A long-lived token. The launcher stores it. |
 
-The refresh token is stored by the launcher in a secret store. The access token lives in memory only. A refresh token may rotate: the `refresh_token` of a refresh answer may differ from the one that was sent. The launcher stores the returned one and drops the old one. A backend that rotates must make the old refresh token stop working, and a backend that does not rotate returns the same refresh token again.
+The refresh token is stored by the launcher in the OS secret store, else in a file readable only by the player; `secret_store = "file"` in the `launcher.toml` of the data directory remembers that, and `"os"` makes the launcher try the OS store again. The access token lives in memory only. A refresh token may rotate: the `refresh_token` of a refresh answer may differ from the one that was sent. The launcher stores the returned one and drops the old one. A backend that rotates must make the old refresh token stop working, and a backend that does not rotate returns the same refresh token again.
 
 The launcher never writes tokens to its logs, and a backend should not write them either.
 

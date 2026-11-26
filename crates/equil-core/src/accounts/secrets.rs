@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use equil_api::Secret;
 
+use super::local_config::{self, SecretStorePref};
 use crate::atomic::write_atomic;
 use crate::locks::{FileLock, LockError, lock_path};
 
@@ -220,19 +221,43 @@ fn probe(store: &dyn SecretStore) -> Result<()> {
 }
 
 /// The OS secret store when it works, else `<dir>/secrets.json` and a warning.
+/// A failed probe is remembered in `<dir>/launcher.toml`.
 pub fn open_secret_store(project_name: &str, dir: &Path) -> (Arc<dyn SecretStore>, SecretBackend) {
     let keyring = KeyringStore::new(&format!("equilauncher {project_name}"));
-    match probe(&keyring) {
-        Ok(()) => (Arc::new(keyring), SecretBackend::Os),
+    open_secret_store_with(Arc::new(keyring), dir)
+}
+
+/// [`open_secret_store`] with the OS store given. The `secret_store` key of
+/// `<dir>/launcher.toml` decides:
+/// - no file or no key: probe `os`; on failure write `"file"` and use the file;
+/// - `"file"`: `os` is never called;
+/// - `"os"`: probe `os`; on failure use the file for this run only;
+/// - an unusable file: a warning, then as `"os"`; the file is never rewritten.
+pub fn open_secret_store_with(
+    os: Arc<dyn SecretStore>,
+    dir: &Path,
+) -> (Arc<dyn SecretStore>, SecretBackend) {
+    let pref = local_config::read_pref(dir);
+    let file = || -> (Arc<dyn SecretStore>, SecretBackend) {
+        (
+            Arc::new(FileStore::new(dir.join("secrets.json"))),
+            SecretBackend::File,
+        )
+    };
+    if pref == SecretStorePref::File {
+        return file();
+    }
+    match probe(os.as_ref()) {
+        Ok(()) => (os, SecretBackend::Os),
         Err(error) => {
             tracing::warn!(
                 "the OS secret store is unavailable ({error}); \
                  refresh tokens go to a private file in the data directory instead"
             );
-            (
-                Arc::new(FileStore::new(dir.join("secrets.json"))),
-                SecretBackend::File,
-            )
+            if pref == SecretStorePref::Unset {
+                local_config::remember_file_store(dir);
+            }
+            file()
         }
     }
 }

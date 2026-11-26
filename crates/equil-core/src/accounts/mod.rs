@@ -5,6 +5,7 @@
 //! [`ActiveAccount`] is an independent handle, so a running game keeps the
 //! one it started with.
 
+mod local_config;
 mod login;
 pub mod secrets;
 mod store;
@@ -24,7 +25,7 @@ use uuid::Uuid;
 pub use login::{LoginFlow, LoginProgress};
 pub use secrets::{
     FileStore, KeyringStore, MemoryStore, SecretBackend, SecretError, SecretStore,
-    open_secret_store,
+    open_secret_store, open_secret_store_with,
 };
 pub use store::AccountInfo;
 
@@ -85,7 +86,7 @@ impl Shared {
         let store = Arc::clone(&self.secrets);
         tokio::task::spawn_blocking(move || f(store.as_ref()))
             .await
-            .map_err(|e| SecretError::Io(io::Error::other(e)))?
+            .map_err(|e| AccountsError::Io(io::Error::other(e)))?
             .map_err(AccountsError::from)
     }
 
@@ -330,5 +331,37 @@ impl ActiveAccount {
             .ok_or(AccountsError::SessionExpired)?;
         shared.logout_quietly(&access, &refresh).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Panicking;
+
+    impl SecretStore for Panicking {
+        fn get(&self, _: &str) -> Result<Option<Secret>, SecretError> {
+            panic!("the store broke");
+        }
+        fn set(&self, _: &str, _: &Secret) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_store_that_panics_is_an_accounts_storage_error() {
+        let api = ApiClient::new(url::Url::parse("http://127.0.0.1:1/").unwrap()).unwrap();
+        let shared = Shared {
+            api,
+            dir: PathBuf::new(),
+            secrets: Arc::new(Panicking),
+            max_accounts: 3,
+        };
+        let error = shared.secret_get("k").await.unwrap_err();
+        assert!(matches!(error, AccountsError::Io(_)), "{error:?}");
     }
 }

@@ -13,7 +13,7 @@ use equil_api::client::ApiClient;
 use equil_api::wire::StepKind;
 use equil_core::accounts::{
     AccountInfo, Accounts, AccountsError, ActiveAccount, FileStore, LoginProgress, MemoryStore,
-    SecretError, SecretStore,
+    SecretBackend, SecretError, SecretStore, open_secret_store_with,
 };
 use equil_publisher::serve::{ExtraStep, RunningServer};
 use support::{FixtureRepo, publish_fixture, start_backend};
@@ -472,4 +472,133 @@ async fn a_store_that_starts_a_runtime_works_for_login_refresh_and_remove() {
     active.access_token().await.unwrap();
     accounts.remove(active.info().uuid).await.unwrap();
     assert!(accounts.list().unwrap().is_empty());
+}
+
+/// An OS store double: counts calls, works or fails as told.
+struct CountingStore {
+    calls: AtomicUsize,
+    works: bool,
+    inner: MemoryStore,
+}
+
+impl CountingStore {
+    fn new(works: bool) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            works,
+            inner: MemoryStore::new(),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn enter(&self) -> Result<(), SecretError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.works {
+            Ok(())
+        } else {
+            Err(SecretError::Unavailable("no daemon".to_owned()))
+        }
+    }
+}
+
+impl SecretStore for CountingStore {
+    fn get(&self, key: &str) -> Result<Option<Secret>, SecretError> {
+        self.enter()?;
+        self.inner.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &Secret) -> Result<(), SecretError> {
+        self.enter()?;
+        self.inner.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.enter()?;
+        self.inner.delete(key)
+    }
+}
+
+fn launcher_toml(dir: &TempDir) -> std::path::PathBuf {
+    dir.path().join("launcher.toml")
+}
+
+#[test]
+fn a_failing_probe_is_remembered_and_the_next_open_skips_the_os_store() {
+    let dir = TempDir::new().unwrap();
+    let os = CountingStore::new(false);
+    let (_, backend) = open_secret_store_with(os.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert!(os.calls() > 0);
+    let text = std::fs::read_to_string(launcher_toml(&dir)).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    assert_eq!(table["secret_store"].as_str(), Some("file"));
+
+    let again = CountingStore::new(true);
+    let (_, backend) = open_secret_store_with(again.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert_eq!(again.calls(), 0);
+}
+
+#[test]
+fn a_working_os_store_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let os = CountingStore::new(true);
+    let (_, backend) = open_secret_store_with(os, dir.path());
+    assert_eq!(backend, SecretBackend::Os);
+    assert!(!launcher_toml(&dir).exists());
+}
+
+#[test]
+fn os_in_the_file_tries_the_os_store_again_and_leaves_the_file_alone() {
+    let dir = TempDir::new().unwrap();
+    let text = "secret_store = \"os\"\n# kept\n";
+    std::fs::write(launcher_toml(&dir), text).unwrap();
+
+    let failing = CountingStore::new(false);
+    let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    assert!(failing.calls() > 0);
+    assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
+
+    let working = CountingStore::new(true);
+    let (_, backend) = open_secret_store_with(working, dir.path());
+    assert_eq!(backend, SecretBackend::Os);
+    assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
+}
+
+#[test]
+fn another_key_in_the_file_survives_the_write() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(launcher_toml(&dir), "other = 7\n").unwrap();
+    let (_, backend) = open_secret_store_with(CountingStore::new(false), dir.path());
+    assert_eq!(backend, SecretBackend::File);
+    let text = std::fs::read_to_string(launcher_toml(&dir)).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    assert_eq!(table["other"].as_integer(), Some(7));
+    assert_eq!(table["secret_store"].as_str(), Some("file"));
+}
+
+#[test]
+fn an_unusable_file_is_never_rewritten() {
+    for text in [
+        "this is = = not toml",
+        "secret_store = \"keychain\"\n",
+        "secret_store = 5\n",
+    ] {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(launcher_toml(&dir), text).unwrap();
+
+        let failing = CountingStore::new(false);
+        let (_, backend) = open_secret_store_with(failing.clone(), dir.path());
+        assert_eq!(backend, SecretBackend::File, "{text}");
+        assert!(failing.calls() > 0, "{text}");
+        assert_eq!(std::fs::read_to_string(launcher_toml(&dir)).unwrap(), text);
+
+        // Acts as "os": a working store is used.
+        let (_, backend) = open_secret_store_with(CountingStore::new(true), dir.path());
+        assert_eq!(backend, SecretBackend::Os, "{text}");
+    }
 }

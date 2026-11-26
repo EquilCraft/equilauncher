@@ -146,6 +146,10 @@ The demo's data directory is `~/.equilauncher-demo` on Linux and macOS and
 the accounts, the game files and the Java runtime. If you moved the data in the
 launcher settings, `demo.json` is in the new place.
 
+Refresh tokens go to the OS secret store, else to a file readable only by you.
+`secret_store = "file"` in the `launcher.toml` of the data directory remembers
+that, and `"os"` makes the launcher try the OS store again.
+
 The demo trusts only the key it saw on the first connection. After `keygen`
 makes another key (or you publish into a new storage with a new key) the
 launcher stops with "The signing key changed" and shows both keys and the path
