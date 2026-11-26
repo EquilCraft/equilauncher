@@ -16,6 +16,8 @@ use crate::locks::{FileLock, LockError, lock_path};
 pub enum SecretError {
     #[error("the OS secret store failed: {0}")]
     Keyring(#[from] keyring::Error),
+    #[error("the OS secret store cannot be started: {0}")]
+    Unavailable(String),
     #[error("the secrets file failed: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -57,8 +59,25 @@ impl KeyringStore {
     }
 
     fn entry(&self, key: &str) -> Result<keyring::Entry> {
-        Ok(keyring::Entry::new(&self.service, key)?)
+        match keyring::Entry::new(&self.service, key) {
+            Ok(entry) => Ok(entry),
+            // `keyring` hides why its store could not start behind
+            // "no default store"; the status keeps the real cause.
+            Err(keyring::Error::NoDefaultStore) => {
+                Err(start_failure(keyring::Entry::store_status())
+                    .unwrap_or(SecretError::Keyring(keyring::Error::NoDefaultStore)))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
+}
+
+/// The error of a store that failed to start, if `status` says so.
+fn start_failure(status: &keyring::Result<()>) -> Option<SecretError> {
+    status
+        .as_ref()
+        .err()
+        .map(|cause| SecretError::Unavailable(cause.to_string()))
 }
 
 impl SecretStore for KeyringStore {
@@ -285,6 +304,17 @@ mod tests {
         fs::write(&path, "{not json").unwrap();
         let store = FileStore::new(&path);
         assert!(matches!(store.get("k"), Err(SecretError::Corrupt(_))));
+    }
+
+    #[test]
+    fn a_failed_start_reports_its_cause() {
+        assert!(start_failure(&Ok(())).is_none());
+        let failed = Err(keyring::Error::Invalid("bus".to_owned(), "gone".to_owned()));
+        let message = start_failure(&failed).unwrap().to_string();
+        assert!(
+            message.contains("bus") && message.contains("gone"),
+            "{message}"
+        );
     }
 
     struct Broken;
