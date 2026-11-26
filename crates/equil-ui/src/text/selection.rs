@@ -84,7 +84,7 @@ fn clear_live(cx: &mut App) {
     // Every painted segment registers this listener: only the first call of a
     // press finds a selection, the rest leave the windows alone.
     if let Some(area) = live_area(cx)
-        && area.read(cx).has_selection()
+        && area.read(cx).holds_selection()
     {
         area.update(cx, |area, cx| area.clear(cx));
     }
@@ -200,10 +200,19 @@ impl SelectionArea {
             })
     }
 
+    /// A selection or a press that may still become one (also an empty one).
+    fn holds_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
     fn drop_selection(&mut self, cx: &mut Context<Self>) {
+        self.reset();
+        refresh(cx);
+    }
+
+    fn reset(&mut self) {
         self.selection = None;
         self.drag_ended();
-        refresh(cx);
     }
 
     fn drag_ended(&mut self) {
@@ -506,5 +515,31 @@ impl SelectableText {
                 area.update(cx, |area, cx| area.finish_drag(cx));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pressed() -> SelectionArea {
+        SelectionArea {
+            selection: Some(Selection::at(Caret::new(0, 1))),
+            dragging: true,
+            last_drag: None,
+            source: None,
+            frames: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn esc_after_a_press_without_a_move_ends_the_drag() {
+        let mut area = pressed();
+        assert!(!area.has_selection());
+        assert!(area.holds_selection());
+        area.reset();
+        assert!(!area.holds_selection());
+        // Later moves are ignored, so no selection appears.
+        assert!(!area.dragging);
     }
 }

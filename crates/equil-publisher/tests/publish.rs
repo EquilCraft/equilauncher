@@ -493,13 +493,20 @@ async fn profile_ids_differing_only_in_case_collide() {
     let toml = fs::read(fx.path("alpha/profile.toml")).unwrap();
     fx.write("Main/profile.toml", &toml);
     fx.write("main/profile.toml", &toml);
-    let err = publish(fx.store(), &fx.options()).await.unwrap_err();
     // A case-insensitive file system folds the two directories into one.
-    if let PublishError::ProfileIdCollision { first, second } = &err {
-        assert_eq!((first.as_str(), second.as_str()), ("Main", "main"));
-    } else {
-        assert!(fx.path("Main").join("profile.toml") == fx.path("main").join("profile.toml"));
+    let names = fs::read_dir(fx.path(""))
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.eq_ignore_ascii_case("main"))
+        .count();
+    if names < 2 {
+        return;
     }
+    let err = publish(fx.store(), &fx.options()).await.unwrap_err();
+    let PublishError::ProfileIdCollision { first, second } = &err else {
+        panic!("{err}");
+    };
+    assert_eq!((first.as_str(), second.as_str()), ("Main", "main"));
 }
 
 #[tokio::test]

@@ -142,6 +142,8 @@ pub struct LineCache {
     bytes: usize,
     /// The number of lines of the log taken in so far.
     seen: u64,
+    /// The first line is the log's leading `Started` event, never evicted.
+    pinned: bool,
     max_lines: usize,
     max_bytes: usize,
 }
@@ -159,6 +161,7 @@ impl LineCache {
             lines: VecDeque::new(),
             bytes: 0,
             seen: 0,
+            pinned: false,
             max_lines,
             max_bytes,
         }
@@ -193,8 +196,14 @@ impl LineCache {
         if (new.len() as u64) < unseen {
             // The log dropped lines this cache never saw: everything it holds
             // is older than the log's oldest line.
-            self.lines.clear();
-            self.bytes = 0;
+            let keep = usize::from(self.pinned);
+            self.lines.truncate(keep);
+            self.bytes = self.lines.iter().map(|l| l.line.len()).sum();
+        }
+        if self.seen == 0 && self.lines.is_empty() {
+            self.pinned = new.first().is_some_and(|l| {
+                matches!(l.stream, OutputStream::Event(GameEvent::Started { .. }))
+            });
         }
         for line in new {
             self.bytes += line.line.len();
@@ -202,10 +211,12 @@ impl LineCache {
         }
         self.seen = total;
         let room = if hold { 2 } else { 1 };
-        while self.lines.len() > self.max_lines.saturating_mul(room)
-            || self.bytes > self.max_bytes.saturating_mul(room)
+        let pin = usize::from(self.pinned);
+        while (self.lines.len() > self.max_lines.saturating_mul(room)
+            || self.bytes > self.max_bytes.saturating_mul(room))
+            && self.lines.len() > pin
         {
-            let Some(old) = self.lines.pop_front() else {
+            let Some(old) = self.lines.remove(pin) else {
                 break;
             };
             self.bytes -= old.line.len();
@@ -1002,6 +1013,40 @@ mod tests {
                 .iter()
                 .map(|l| l.line.as_str())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_cache_keeps_a_leading_started_like_the_log() {
+        let started = GameOutputLine {
+            stream: OutputStream::Event(GameEvent::Started {
+                at: std::time::SystemTime::UNIX_EPOCH,
+            }),
+            line: "started".to_owned(),
+        };
+        let log = GameLog::with_limits(3, 100);
+        let mut cache = LineCache::with_limits(3, 100);
+        log.push(started);
+        cache.catch_up(&log, false);
+        for line in ["a", "b", "c", "d", "e"] {
+            log.push(out(line));
+            cache.catch_up(&log, false);
+        }
+        assert_eq!(texts(&cache), ["started", "d", "e"]);
+        let kept = log.lines();
+        assert_eq!(
+            texts(&cache),
+            kept.iter().map(|l| l.line.as_str()).collect::<Vec<_>>()
+        );
+        // Lines the cache never saw: it still keeps the pinned line.
+        for line in ["f", "g", "h", "i"] {
+            log.push(out(line));
+        }
+        cache.catch_up(&log, false);
+        let kept = log.lines();
+        assert_eq!(
+            texts(&cache),
+            kept.iter().map(|l| l.line.as_str()).collect::<Vec<_>>()
         );
     }
 
