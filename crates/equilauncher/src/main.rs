@@ -2,6 +2,7 @@
 //! and has no prestarter and no self-update.
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use equil_core::clock::local_offset_secs;
 use equil_core::data_dir::default_root;
@@ -18,6 +19,7 @@ const RAM_CAP_MIB: u32 = 16 * 1024;
 const RAM_SHARE_PERCENT: u32 = 60;
 
 fn main() -> ExitCode {
+    let started = Instant::now();
     // Before any thread: the OS refuses to tell the local time to a process
     // that has more than one.
     let utc_offset_secs = local_offset_secs();
@@ -52,6 +54,7 @@ fn main() -> ExitCode {
     };
 
     let config = AppConfig {
+        started,
         project_name: PROJECT_NAME.to_owned(),
         mode: Mode::Demo,
         branding: Branding::demo(),

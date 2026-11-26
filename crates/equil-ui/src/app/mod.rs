@@ -15,6 +15,8 @@ mod session;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use equil_core::config::CoreConfig;
@@ -43,6 +45,9 @@ pub(crate) use session::joined;
 
 /// Everything a build fixes before the launcher starts.
 pub struct AppConfig {
+    /// The process start: the first statement of `main`. The first frame of
+    /// the first window logs the time since it.
+    pub started: Instant,
     /// Names the default data directory and the window's application id.
     pub project_name: String,
     pub mode: Mode,
@@ -139,6 +144,15 @@ fn start_app(config: &Rc<AppConfig>, cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Set once the first window has drawn; a window opened later from the tray
+/// logs nothing.
+static FIRST_FRAME_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The startup log line: whole milliseconds since the process started.
+fn first_frame_line(elapsed: Duration) -> String {
+    format!("startup: first frame after {} ms", elapsed.as_millis())
+}
+
 /// Opens the main window on `model` and records it there.
 pub fn open_main_window(
     model: &gpui::Entity<LauncherModel>,
@@ -152,13 +166,36 @@ pub fn open_main_window(
         )
     };
     let options = crate::frame::window_options(title, app_id, cx);
+    let started = model.read(cx).config.started;
     let handle = cx.open_window(options, {
         let model = model.clone();
         move |window, cx| {
+            if !FIRST_FRAME_LOGGED.swap(true, Ordering::Relaxed) {
+                window.on_next_frame(move |_, _| {
+                    tracing::info!("{}", first_frame_line(started.elapsed()));
+                });
+            }
             crate::frame::install_close_handler(window, cx, close_handler(&model));
             cx.new(|cx| Root::new(model, window, cx))
         }
     })?;
     model.update(cx, |model, _| model.window = Some(handle));
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_frame_line_counts_whole_milliseconds() {
+        assert_eq!(
+            first_frame_line(Duration::from_micros(1_234_999)),
+            "startup: first frame after 1234 ms"
+        );
+        assert_eq!(
+            first_frame_line(Duration::ZERO),
+            "startup: first frame after 0 ms"
+        );
+    }
 }

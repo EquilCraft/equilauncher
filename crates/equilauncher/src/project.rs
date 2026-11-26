@@ -7,6 +7,7 @@
 use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use equil_core::clock::local_offset_secs;
 use equil_core::config::CoreConfig;
@@ -60,6 +61,7 @@ pub fn parse_args<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Args {
 /// Runs the project launcher until it quits. The `plugins` hook the app in
 /// the order given.
 pub fn run(config: ProjectConfig, plugins: Vec<Arc<dyn Plugin>>) -> ExitCode {
+    let started = Instant::now();
     // Before any thread: the OS refuses to tell the local time to a process
     // that has more than one.
     let utc_offset_secs = local_offset_secs();
@@ -106,6 +108,7 @@ pub fn run(config: ProjectConfig, plugins: Vec<Arc<dyn Plugin>>) -> ExitCode {
     tracing::info!("launcher build {}", config.build);
     let prestarter = prestarter::follow(install_dir, config.core.public_keys.clone());
     let app_config = AppConfig {
+        started,
         project_name: config.core.project_name.clone(),
         mode: Mode::Project(config.core),
         branding: config.branding,

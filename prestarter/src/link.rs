@@ -110,13 +110,23 @@ fn is_conflict(error: &io::Error, path: &Path) -> bool {
     cannot_run && path.exists()
 }
 
+/// The startup log line: whole milliseconds since the prestarter started.
+fn launcher_started_line(elapsed: Duration) -> String {
+    format!("startup: launcher started after {} ms", elapsed.as_millis())
+}
+
 /// Starts the launcher with `--from-prestarter` (and `--debug`).
 pub fn start_launcher(path: &Path, debug: bool) -> Result<Launched, LinkError> {
     match launcher_command(path, debug).spawn() {
-        Ok(child) => Ok(Launched {
-            child,
-            status: None,
-        }),
+        Ok(child) => {
+            if let Some(elapsed) = crate::app::since_start() {
+                tracing::info!("{}", launcher_started_line(elapsed));
+            }
+            Ok(Launched {
+                child,
+                status: None,
+            })
+        }
         Err(source) if is_conflict(&source, path) => Err(LinkError::Conflict {
             path: path.to_owned(),
             source,
@@ -516,6 +526,14 @@ mod tests {
                 .any(|(key, value)| key == name && value.is_none());
             assert!(removed, "{name} must be removed");
         }
+    }
+
+    #[test]
+    fn the_hand_over_line_counts_whole_milliseconds() {
+        assert_eq!(
+            launcher_started_line(Duration::from_micros(250_900)),
+            "startup: launcher started after 250 ms"
+        );
     }
 
     #[test]

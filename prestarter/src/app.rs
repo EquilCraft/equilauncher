@@ -4,8 +4,9 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use equil_format::install::ARG_DEBUG;
 use equil_format::install::default_root_for;
@@ -27,9 +28,18 @@ enum Event {
     Done,
 }
 
+/// When [`run`] started; `link::start_launcher` measures the hand-over from it.
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// The time since [`run`] started; `None` before it.
+pub(crate) fn since_start() -> Option<Duration> {
+    STARTED.get().map(Instant::elapsed)
+}
+
 /// Runs the prestarter for the project `project` describes. Only `--debug`
 /// means anything among the arguments; the rest are ignored.
 pub fn run(project: Embedded) -> ExitCode {
+    let _ = STARTED.set(Instant::now());
     let debug = std::env::args_os().skip(1).any(|a| a == ARG_DEBUG);
     match run_inner(&project, debug) {
         Ok(()) => ExitCode::SUCCESS,
