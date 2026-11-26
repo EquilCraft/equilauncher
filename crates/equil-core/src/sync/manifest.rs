@@ -93,11 +93,7 @@ struct CachedView {
 /// `state/views/<id>/ref.json` and `state/views/<id>/manifest.json`. A profile
 /// id cannot contain `/`, so no `state/<id>.json` can name these files.
 fn view_paths(layout: &Layout, id: &ProfileId) -> (PathBuf, PathBuf) {
-    let state = layout.state(id);
-    let dir = state
-        .parent()
-        .map_or_else(PathBuf::new, |p| p.join("views"))
-        .join(id.as_str());
+    let dir = layout.view_cache(id);
     (dir.join("ref.json"), dir.join("manifest.json"))
 }
 

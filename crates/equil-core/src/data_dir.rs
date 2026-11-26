@@ -109,6 +109,12 @@ impl Layout {
         self.root.join("state").join(format!("{profile}.json"))
     }
 
+    /// The cache of the manifest view of a profile; a directory apart from
+    /// `state/<id>.json`, since an id cannot contain `/`.
+    pub fn view_cache(&self, profile: &ProfileId) -> PathBuf {
+        self.root.join("state").join("views").join(profile.as_str())
+    }
+
     /// The contact lines of the last verified manifest. It sits in the root,
     /// not under `state/`, where a profile named `contacts` would collide.
     pub fn last_contacts(&self) -> PathBuf {
@@ -365,6 +371,13 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn view_cache_sits_under_state_views() {
+        let layout = Layout::new("/root");
+        let id = ProfileId::new("main").unwrap();
+        assert_eq!(layout.view_cache(&id), Path::new("/root/state/views/main"));
+    }
 
     /// The copy fallback is what runs across file systems; renames cannot
     /// reach it in a single-file-system test.

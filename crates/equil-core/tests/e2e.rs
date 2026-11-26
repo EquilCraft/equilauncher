@@ -62,7 +62,7 @@ struct ProxyState {
     refreshes: AtomicUsize,
     /// While set, `/profiles` requests wait; then they answer 500.
     profiles_held: AtomicBool,
-    /// How many `/profiles` requests the proxy has received.
+    /// How many `/profiles` requests the proxy has received while holding them.
     profiles_requests: AtomicUsize,
 }
 

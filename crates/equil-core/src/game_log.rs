@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
 
-use crate::game::GameOutputLine;
+use crate::game::{GameEvent, GameOutputLine, OutputStream};
 
 /// The most lines a console keeps.
 pub const DEFAULT_MAX_LINES: usize = 5_000;
@@ -33,9 +33,11 @@ struct Shared {
 struct State {
     lines: VecDeque<GameOutputLine>,
     bytes: usize,
-    /// The number of lines ever pushed; the kept lines are the last
-    /// `lines.len()` of them.
+    /// The number of lines ever pushed. The kept lines are the pinned first
+    /// one (number 0), if any, and the last `lines.len() - pinned` pushed.
     pushed: u64,
+    /// The first line is the `Started` event, which eviction never removes.
+    pinned: bool,
 }
 
 impl Default for GameLog {
@@ -68,7 +70,8 @@ impl GameLog {
     }
 
     /// Adds a line. A line longer than the byte limit is cut at a char
-    /// boundary; then the oldest lines go until both limits hold.
+    /// boundary; then the oldest lines go until both limits hold. A leading
+    /// `Started` event is never evicted, though it counts toward the limits.
     pub fn push(&self, mut line: GameOutputLine) {
         let max_bytes = self.shared.max_bytes;
         if line.line.len() > max_bytes {
@@ -80,10 +83,16 @@ impl GameLog {
         }
         let mut state = self.state();
         state.bytes += line.line.len();
+        if state.pushed == 0 {
+            state.pinned = matches!(line.stream, OutputStream::Event(GameEvent::Started { .. }));
+        }
         state.lines.push_back(line);
         state.pushed += 1;
-        while state.lines.len() > self.shared.max_lines || state.bytes > max_bytes {
-            let Some(old) = state.lines.pop_front() else {
+        let pin = usize::from(state.pinned);
+        while (state.lines.len() > self.shared.max_lines || state.bytes > max_bytes)
+            && state.lines.len() > pin
+        {
+            let Some(old) = state.lines.remove(pin) else {
                 break;
             };
             state.bytes -= old.line.len();
@@ -102,11 +111,16 @@ impl GameLog {
     /// total. A `seen` beyond the total gives no lines.
     pub fn since(&self, seen: u64) -> (Vec<GameOutputLine>, u64) {
         let state = self.state();
-        let kept = state.lines.len();
+        let pin = usize::from(state.pinned);
+        let kept = state.lines.len() - pin;
         // `kept` is bounded by memory, so it fits in `u64`.
         let first_kept = state.pushed - kept as u64;
         let skip = usize::try_from(seen.saturating_sub(first_kept)).unwrap_or(usize::MAX);
-        let lines = state.lines.iter().skip(skip).cloned().collect();
+        let mut lines: Vec<GameOutputLine> = Vec::new();
+        if pin == 1 && seen == 0 {
+            lines.extend(state.lines.front().cloned());
+        }
+        lines.extend(state.lines.iter().skip(pin).skip(skip).cloned());
         (lines, state.pushed)
     }
 
@@ -119,7 +133,7 @@ impl GameLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::OutputStream;
+    use std::time::SystemTime;
 
     fn out(text: &str) -> GameOutputLine {
         GameOutputLine {
@@ -193,6 +207,53 @@ mod tests {
         assert_eq!((lines.len(), total), (0, 5));
         let (lines, total) = log.since(9);
         assert_eq!((lines.len(), total), (0, 5));
+    }
+
+    fn started() -> GameOutputLine {
+        GameOutputLine {
+            stream: OutputStream::Event(GameEvent::Started {
+                at: SystemTime::UNIX_EPOCH,
+            }),
+            line: "started".to_owned(),
+        }
+    }
+
+    #[test]
+    fn started_survives_eviction_by_lines_and_bytes() {
+        let log = GameLog::with_limits(3, 100);
+        log.push(started());
+        for text in ["1", "2", "3", "4", "5"] {
+            log.push(out(text));
+        }
+        let lines = log.lines();
+        assert_eq!(texts(&lines), ["started", "4", "5"]);
+        assert!(matches!(lines[0].stream, OutputStream::Event(_)));
+        let log = GameLog::with_limits(100, 12);
+        log.push(started());
+        for text in ["aaa", "bbb", "ccc"] {
+            log.push(out(text));
+        }
+        // 7 + 9 = 16 > 12: the plain lines go oldest first, not "started".
+        assert_eq!(texts(&log.lines()), ["started", "ccc"]);
+    }
+
+    #[test]
+    fn since_returns_each_line_once_with_a_pinned_started() {
+        let log = GameLog::with_limits(3, usize::MAX);
+        log.push(started());
+        let mut seen = 0;
+        let mut got = Vec::new();
+        for text in ["1", "2", "3", "4", "5"] {
+            log.push(out(text));
+            let (lines, total) = log.since(seen);
+            got.extend(lines.iter().map(|l| l.line.clone()));
+            seen = total;
+        }
+        assert_eq!(got, ["started", "1", "2", "3", "4", "5"]);
+        let (lines, total) = log.since(0);
+        assert_eq!((texts(&lines), total), (vec!["started", "4", "5"], 6));
+        let (lines, _) = log.since(4);
+        assert_eq!(texts(&lines), ["4", "5"]);
     }
 
     #[test]
