@@ -22,7 +22,7 @@ Ordered steps from an empty repository to the first complete release.
 | M3 Demo backend: `serve --memory` | implemented; CI pending |
 | M4 Launcher core (headless) | implemented; CI and real-client run pending |
 | M5 GUI design (with the author) | done (author approved the mockups) |
-| M6 GUI implementation and demo binary | planned in three pdca epics (groundwork, screens, tray and flow) with the author's answers; Do not started; open: storage ETag, the `launcher.toml` RAM keys |
+| M6 GUI implementation and demo binary | implemented; the full flow on Windows, Linux and macOS and the idle measurement pending (author), see "Try the demo" and "Measure idle use" in the README; open: storage ETag, the `launcher.toml` RAM keys, Linux min = max window size |
 | M7 – M9 | not started |
 | M10 Documentation | spec drafted in English and Russian, author review pending; guides after M8 |
 | M11 Release 1.0 | not started |
@@ -279,10 +279,12 @@ logo with a backlight PNG.
   until M7).
 - Demo binary: asks for the backend URL, pins the key on first use, shows a
   permanent demo badge, no prestarter, no self-update.
-- Measure idle CPU/RAM in tray mode with a game running.
+- Measure idle CPU/RAM in tray mode with a game running (the steps are in
+  the README, "Measure idle use").
 
 **Done when:** the demo binary plus `serve --memory` give the full flow
-(login → choose server → Play → game → exit) on Windows, Linux and macOS.
+(login → choose server → Play → game → exit) on Windows, Linux and macOS;
+the README's "Try the demo" is the script for it.
 
 ## M7 — Prestarter, self-update, release pipeline
 
@@ -404,8 +406,8 @@ behaviour.
   - tray: `ksni` on Linux and FreeBSD, `tray-icon` on Windows and macOS;
     their events reach the UI through a channel, nothing polls;
   - logging: the launcher keeps its own log of the current run in memory
-    (bounded) for «Скопировать»; no crash dialog, a panic aborts with its
-    message on stderr, and M7's `--debug` writes files;
+    (bounded) for «Скопировать»; no crash dialog, a panic aborts (the release
+    profile) with its message on stderr, and M7's `--debug` writes files;
   - a second start: an exclusive lock file plus a Unix socket or a Windows
     named pipe in the default data directory, on tokio, no new crate; M7's
     prestarter signals use the same channel;

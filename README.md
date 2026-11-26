@@ -23,6 +23,149 @@ docs/openapi.yaml, docs/en/, docs/ru/   spec + third-party guides, mirrored
 templates/             launcher and client repo templates
 ```
 
+## Try the demo
+
+The demo launcher (`equilauncher`) plus the in-memory demo backend
+(`equil-publisher serve --memory`) give the whole flow on your machine: log in,
+choose a server, Play, the game, exit. You need the Rust toolchain of
+`rust-toolchain.toml`, a client to publish and a Java runtime for it (step 2).
+
+Build both programs once and put them on the `PATH` of your shell (on
+Windows the files are `target\debug\equil-publisher.exe` and
+`equilauncher.exe`):
+
+```sh
+cargo build -p equil-publisher -p equilauncher
+export PATH="$PWD/target/debug:$PATH"
+```
+
+Then work in a scratch directory outside the repository; the paths below are
+relative to it. Keep one shell for `serve` and another for the launcher.
+
+1. Make a signing key. The command prints the public key and writes the secret
+   key to the file; it never overwrites a file and does not create folders:
+
+   ```sh
+   equil-publisher keygen demo.key
+   ```
+
+2. Lay out a client repository, one folder per profile (the full format is in
+   [docs/en/spec/repository.md](docs/en/spec/repository.md) and
+   [docs/en/spec/profile.md](docs/en/spec/profile.md)):
+
+   ```
+   repo/
+     main/
+       profile.toml
+       client/            the files of the game: jars, libraries, mods
+     runtimes/
+       java-25-linux-x86_64/   a Java runtime for your platform
+   ```
+
+   `profile.toml` names the main class and the class path; the Java runtime
+   folder is `<java.dir>-<os>-<arch>` of `java.dir` in the profile, for example
+   `java.dir = "runtimes/java-25"` and `[java] executable = "bin/java"`. The
+   launcher has no code for any Minecraft version, so the profile must carry
+   the whole command line. Set `test = true` in a profile to list it on the
+   "Test servers" tab. Setting `minecraft_version` makes `publish` fetch the
+   assets from Mojang, so it needs the network; leave it out for an offline
+   run, with a client that does not need assets.
+
+3. Publish the repository to a storage directory (the directory is created):
+
+   ```sh
+   equil-publisher publish --repo repo --storage storage --key-file demo.key
+   ```
+
+   Without `--key-file` the key is read from the `EQUIL_SIGNING_KEY`
+   variable. Publishing again uploads only what changed. `--webhook <URL>`
+   calls a URL with a POST when everything is published.
+
+4. Start the demo backend over the storage. It accepts any password and keeps
+   its state in memory, so it is for demos only:
+
+   ```sh
+   equil-publisher serve --memory --storage storage
+   ```
+
+   It listens on `127.0.0.1:8080`; `--bind <ADDR>` changes that. Options:
+   - `--tester <USERNAME>` (repeatable): that login sees and may play the
+     profiles with `test = true`. Anyone else sees only the public ones.
+   - `--extra-step form` asks for one more login step, a code (any code is
+     accepted); `--extra-step external` asks for a browser step, confirmed by
+     opening its URL. Without the option the login is a name and a password.
+   - `--access-ttl-secs`, `--session-ttl-secs`, `--ref-key-ttl-secs` shorten
+     the token and key lifetimes to try refresh and expiry.
+
+   Run `equil-publisher serve --help` for the full list. Use the same
+   `--storage` that `publish` wrote to.
+
+5. Start the launcher from another shell:
+
+   ```sh
+   equilauncher
+   ```
+
+6. Walk the flow. On the first start the launcher asks for the backend address
+   (it is filled with `http://127.0.0.1:8080/`). Press Connect: the launcher
+   remembers the backend's signing key. Then:
+   1. log in with any name and password (and the extra step, if you set one);
+   2. choose a server in the list; test servers are on their own tab for a
+      `--tester` login;
+   3. press Play and wait for the check and the download; Cancel stops it;
+   4. the game starts. By default the launcher hides to the tray while a game
+      runs and when its window is closed; the tray menu opens the launcher
+      window again, switches accounts and quits. Starting the launcher a
+      second time shows the running one and exits. Turn on Debug mode in the
+      settings to see the live console of each running game;
+   5. exit the game, and the launcher window comes back if it was hidden for
+      the game. Quitting the launcher while a game runs asks first and stops
+      the games.
+
+### Where the demo keeps its data
+
+The demo's data directory is `~/.equilauncher-demo` on Linux and macOS and
+`%APPDATA%\equilauncher-demo` on Windows. It holds the demo settings
+`demo.json` (the backend address and the pinned signing key), `settings.json`,
+the accounts, the game files and the Java runtime. If you moved the data in the
+launcher settings, `demo.json` is in the new place.
+
+The demo trusts only the key it saw on the first connection. After `keygen`
+makes another key (or you publish into a new storage with a new key) the
+launcher stops with "The signing key changed" and shows both keys and the path
+of `demo.json`. To trust the new key, quit the launcher, delete that
+`demo.json` and start it again: it asks for the address once more. Deleting
+the whole data directory also works and removes the downloaded game.
+
+## Measure idle use
+
+M6 asks for the launcher's idle cost in tray mode with a game running: no
+window, near idle, no polling. Measure it by hand on each OS:
+
+1. Start the demo backend and the launcher as in the demo above, log in and press Play.
+2. When the game runs, the launcher hides to the tray by default (Hide to tray
+   in the settings must be on). Do not touch the launcher window.
+3. Find the launcher's process id (`pgrep -x equilauncher` on Linux and macOS,
+   `Get-Process equilauncher` on Windows) and read CPU and memory for a
+   minute:
+
+   | OS | Command |
+   |---|---|
+   | Linux | `top -b -d 1 -n 60 -p <pid>` or `pidstat 1 60 -r -u -p <pid>` |
+   | macOS | `top -l 60 -s 1 -pid <pid>` |
+   | Windows (PowerShell) | `Get-Counter '\Process(equilauncher)\% Processor Time' -SampleInterval 1 -MaxSamples 60`, then `Get-Process equilauncher` for the working set |
+
+   Read `%CPU` and `RES` (Linux), `%CPU` and `MEM` (macOS), or the counter and
+   `WorkingSet` (Windows). On Windows the counter is the sum over all cores:
+   divide it by the number of logical processors. Measure the launcher, not
+   the game: the game has its own process. Use a release build
+   (`cargo build --release -p equilauncher`, the binary is in `target/release`) for a fair
+   figure.
+4. Record the numbers (OS, build, average and peak CPU, RSS at the start and
+   at the end) in the M6 entry of [ROADMAP.md](ROADMAP.md). Idle should be about 0 %
+   CPU with a steady RSS; a constant CPU load means something wakes the
+   launcher.
+
 ## Checks
 
 Run in the repository root and in `prestarter/`:
