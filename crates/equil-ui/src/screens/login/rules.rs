@@ -55,6 +55,12 @@ pub fn shows_start_over(step_number: usize, ended: bool) -> bool {
     step_number >= 2 || ended
 }
 
+/// Whether an `external` step still shows the spinner and "waiting": not once
+/// the flow has ended, when nothing is polled any more.
+pub fn shows_external_waiting(ended: bool) -> bool {
+    !ended
+}
+
 /// What the card lets the player touch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CardLocks {
@@ -229,6 +235,12 @@ mod tests {
         assert!(shows_start_over(3, false));
         // A flow that cannot go on offers it at once.
         assert!(shows_start_over(1, true));
+    }
+
+    #[test]
+    fn an_ended_external_step_stops_saying_it_waits() {
+        assert!(shows_external_waiting(false));
+        assert!(!shows_external_waiting(true));
     }
 
     #[test]

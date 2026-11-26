@@ -7,7 +7,7 @@ use gpui::{
     Styled, Tiling, Window, div, prelude::*, px, transparent_black,
 };
 
-use super::{PlatformStyle, platform_style};
+use super::{PlatformStyle, frame_resize, platform_style};
 use crate::theme::{size as dims, theme};
 
 /// The invisible border that holds the shadow.
@@ -51,7 +51,11 @@ pub fn window_frame(content: AnyElement, window: &mut Window, cx: &mut App) -> A
         return content;
     }
     let t = *theme(cx);
-    let Decorations::Client { tiling } = window.window_decorations() else {
+    let decorations = window.window_decorations();
+    if let Some(new_size) = frame_resize(window.viewport_size(), decorations) {
+        window.resize(new_size);
+    }
+    let Decorations::Client { tiling } = decorations else {
         window.set_client_inset(px(0.0));
         window.set_client_corner_radii(Corners::default());
         return div()

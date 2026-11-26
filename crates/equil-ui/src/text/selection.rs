@@ -533,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_after_a_press_without_a_move_ends_the_drag() {
+    fn reset_ends_a_press_that_never_moved() {
         let mut area = pressed();
         assert!(!area.has_selection());
         assert!(area.holds_selection());

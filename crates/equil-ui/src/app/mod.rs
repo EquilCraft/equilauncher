@@ -37,6 +37,7 @@ pub use model::{
 };
 pub use root::{Root, window_title};
 pub use session::choose_selection;
+pub(crate) use session::joined;
 
 /// Everything a build fixes before the launcher starts.
 pub struct AppConfig {

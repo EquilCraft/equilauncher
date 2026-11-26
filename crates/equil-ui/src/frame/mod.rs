@@ -8,8 +8,8 @@ mod csd;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Pixels, SharedString, Size, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowOptions, point, px, size,
+    App, Bounds, Decorations, Pixels, SharedString, Size, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
 
 use crate::theme::size as dims;
@@ -64,6 +64,31 @@ pub fn window_size(style: PlatformStyle) -> Size<Pixels> {
     size(dims::WINDOW_W + edge, dims::WINDOW_H + edge)
 }
 
+/// The smallest the window may be: the 960×600 content on every system. On
+/// Linux the opening size is larger by the client-side frame, but under
+/// server-side decorations the window has no such frame (see `frame_resize`).
+fn min_size() -> Size<Pixels> {
+    size(dims::WINDOW_W, dims::WINDOW_H)
+}
+
+/// The size the window should be resized to, if its decorations do not match
+/// the size it opened with. A server-side frame (no compositor shell) has no
+/// shadow to hold, so 982×622 would leave a dead strip: it becomes 960×600.
+/// An untiled client-side frame that is only 960×600 gets its shadow room back.
+/// Anything else is left alone.
+pub(crate) fn frame_resize(
+    viewport: Size<Pixels>,
+    decorations: Decorations,
+) -> Option<Size<Pixels>> {
+    let content = min_size();
+    let framed = window_size(PlatformStyle::Linux);
+    match decorations {
+        Decorations::Server if viewport == framed => Some(content),
+        Decorations::Client { tiling } if !tiling.is_tiled() && viewport == content => Some(framed),
+        Decorations::Server | Decorations::Client { .. } => None,
+    }
+}
+
 /// The main window: one fixed size, centred, with client-side decorations and a
 /// transparent title bar. It cannot be resized or maximised. Linux ignores
 /// `is_resizable` (the pinned GPUI sets only the minimum there), so the
@@ -89,7 +114,7 @@ fn options_for(
             traffic_light_position: (style == PlatformStyle::Mac)
                 .then(|| point(px(MAC_TRAFFIC_LIGHTS.0), px(MAC_TRAFFIC_LIGHTS.1))),
         }),
-        window_min_size: Some(window_size(style)),
+        window_min_size: Some(min_size()),
         is_resizable: false,
         window_decorations: Some(WindowDecorations::Client),
         // Rounded corners and the shadow need a see-through window; Windows and
@@ -116,6 +141,7 @@ pub fn install_close_handler(window: &Window, cx: &App, on_close: CloseHandler) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Tiling;
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(100.0), px(50.0)), size(px(960.0), px(600.0)))
@@ -148,7 +174,7 @@ mod tests {
             let o = options(style);
             assert_eq!(o.window_decorations, Some(WindowDecorations::Client));
             assert!(!o.is_resizable);
-            assert_eq!(o.window_min_size, Some(window_size(style)));
+            assert_eq!(o.window_min_size, Some(size(px(960.0), px(600.0))));
             assert_eq!(o.window_bounds, Some(WindowBounds::Windowed(bounds())));
             assert_eq!(o.app_id.as_deref(), Some("app.id"));
             let bar = o.titlebar.expect("titlebar options");
@@ -158,15 +184,67 @@ mod tests {
     }
 
     #[test]
-    fn the_content_is_960_by_600_and_linux_adds_its_frame() {
-        let min = |style| options(style).window_min_size;
+    fn the_minimum_is_the_content_and_linux_opens_with_its_frame() {
+        for style in [
+            PlatformStyle::Windows,
+            PlatformStyle::Mac,
+            PlatformStyle::Linux,
+        ] {
+            assert_eq!(
+                options(style).window_min_size,
+                Some(size(px(960.0), px(600.0)))
+            );
+        }
+        // 10 px of shadow and 1 px of outline on each side.
         assert_eq!(
-            min(PlatformStyle::Windows),
+            window_size(PlatformStyle::Linux),
+            size(px(982.0), px(622.0))
+        );
+        assert_eq!(
+            window_size(PlatformStyle::Windows),
+            size(px(960.0), px(600.0))
+        );
+        assert_eq!(window_size(PlatformStyle::Mac), size(px(960.0), px(600.0)));
+    }
+
+    fn client(tiling: Tiling) -> Decorations {
+        Decorations::Client { tiling }
+    }
+
+    #[test]
+    fn a_server_frame_drops_the_dead_strip() {
+        assert_eq!(
+            frame_resize(size(px(982.0), px(622.0)), Decorations::Server),
             Some(size(px(960.0), px(600.0)))
         );
-        assert_eq!(min(PlatformStyle::Mac), Some(size(px(960.0), px(600.0))));
-        // 10 px of shadow and 1 px of outline on each side.
-        assert_eq!(min(PlatformStyle::Linux), Some(size(px(982.0), px(622.0))));
+        assert_eq!(
+            frame_resize(size(px(960.0), px(600.0)), Decorations::Server),
+            None
+        );
+    }
+
+    #[test]
+    fn an_untiled_client_frame_gets_its_shadow_room_back() {
+        assert_eq!(
+            frame_resize(size(px(960.0), px(600.0)), client(Tiling::default())),
+            Some(size(px(982.0), px(622.0)))
+        );
+        assert_eq!(
+            frame_resize(size(px(982.0), px(622.0)), client(Tiling::default())),
+            None
+        );
+    }
+
+    #[test]
+    fn a_tiled_client_frame_and_other_sizes_are_left_alone() {
+        assert_eq!(
+            frame_resize(size(px(960.0), px(600.0)), client(Tiling::tiled())),
+            None
+        );
+        for viewport in [size(px(1200.0), px(800.0)), size(px(982.0), px(600.0))] {
+            assert_eq!(frame_resize(viewport, Decorations::Server), None);
+            assert_eq!(frame_resize(viewport, client(Tiling::default())), None);
+        }
     }
 
     #[test]

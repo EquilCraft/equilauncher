@@ -19,10 +19,9 @@ use gpui_tokio::{JoinError, Tokio};
 use url::Url;
 
 use super::start::join_failed;
-use super::start::view::{Body, CardAction, ErrorCard};
+use super::start::view::{CardAction, ErrorCard, parts};
 use crate::app::{LauncherModel, Route, StartError, StartErrorKind};
 use crate::i18n::t;
-use crate::icon::IconName;
 use crate::text::input::{InputEvent, InputKind, TextInput};
 use crate::text::selection::SelectionArea;
 use pin::{
@@ -94,10 +93,11 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
 /// screen on [`Route::StartFailed`]: a message, the keys under "Details" and
 /// "Закрыть".
 pub(super) fn key_changed_card(error: &StartError, cx: &App) -> ErrorCard {
+    let (icon, title, body) = parts(&StartErrorKind::KeyChanged);
     ErrorCard {
-        icon: IconName::Key,
-        title: t(cx, "demo-key-changed-title"),
-        body: Body::Id("demo-key-changed-body"),
+        icon,
+        title: t(cx, title),
+        body,
         // The message only (Q14): no admin to ask.
         contacts: Contacts::default(),
         details: error.details.clone().map(Into::into),
@@ -213,8 +213,12 @@ impl LauncherModel {
     }
 
     /// Opens the core on the pinned backend and walks to the first screen.
+    /// The splash takes the window first: `open_secrets` may block on the
+    /// secret store's probe, and J1 must not stay up (or take a second Connect)
+    /// meanwhile.
     fn connect_demo(&mut self, url: Url, key: PublicKey, cx: &mut Context<Self>) {
         self.finish_demo_form(cx);
+        self.set_route(Route::Starting, cx);
         let config = CoreConfig::new(self.config.project_name.clone(), url, vec![key]);
         let task = self.open_secrets(config, cx, Self::connected);
         self.start.task = Some(task);

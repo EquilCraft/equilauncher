@@ -2,20 +2,19 @@
 //! external step and finishing with an account.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::Arc;
 
 use equil_api::wire::{Step, StepKind};
 use equil_core::accounts::{AccountsError, ActiveAccount, LoginProgress};
 use gpui::{AppContext as _, Context, SharedString};
-use gpui_tokio::{JoinError, Tokio};
+use gpui_tokio::Tokio;
 
 use super::rules::{
     Failure, card_after_use_failure, card_locks, clears_after_refusal, field_values, focus_target,
     is_still_waiting, poll_interval,
 };
 use super::{FieldInput, Host, LoginState};
-use crate::app::{LauncherModel, Overlay, Route, StartError};
+use crate::app::{LauncherModel, Overlay, Route, StartError, joined};
 use crate::components::NoteKind;
 use crate::i18n::{t, t_args};
 use crate::text::input::{InputEvent, InputKind, TextInput};
@@ -43,11 +42,6 @@ impl Call {
             Self::Poll => Kind::Poll,
         }
     }
-}
-
-/// A tokio task's result with its failure folded into the account errors.
-fn joined<T>(result: Result<Result<T, AccountsError>, JoinError>) -> Result<T, AccountsError> {
-    result.unwrap_or_else(|error| Err(AccountsError::Io(io::Error::other(error))))
 }
 
 impl LauncherModel {

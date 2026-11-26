@@ -380,6 +380,12 @@ impl LauncherModel {
 
     /// Opens the secret store off the UI thread (the OS store may talk to the
     /// session bus), then runs `connect` and `then` with its result.
+    ///
+    /// Screens open the core only through `start()` or this. The caller puts
+    /// the splash up (`Route::Starting`) before calling, so that no screen of
+    /// its own, and no second call, can run while the probe is out; `then` is
+    /// what follows `connect` (`connected`). The caller keeps the returned
+    /// task: dropping it cancels the open.
     pub fn open_secrets(
         &mut self,
         config: CoreConfig,
@@ -399,8 +405,12 @@ impl LauncherModel {
         })
     }
 
-    /// Builds the core for `config`, loads the player's settings and starts
-    /// following the games. Nothing here talks to the backend.
+    /// Builds the core for `config` on an already opened secret store, loads
+    /// the player's settings and starts following the games. Nothing here
+    /// talks to the backend.
+    ///
+    /// Only `open_secrets` calls this, once the probe is done; a screen that
+    /// needs the core goes through `start()` or `open_secrets`, never here.
     ///
     /// `Instance::open` clears leftover alt copies on the calling thread.
     pub fn connect(

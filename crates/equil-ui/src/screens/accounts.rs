@@ -17,7 +17,7 @@ use gpui::{
 use gpui_tokio::Tokio;
 use uuid::Uuid;
 
-use crate::app::{AccountRow, LauncherModel, LoginReason, Mode, Overlay, Route};
+use crate::app::{AccountRow, LauncherModel, LoginReason, Mode, Overlay, Route, joined};
 use crate::components::{Button, ButtonKind, HeadSource, NoteKind, head};
 use crate::i18n::{Arg, t as tr, t_args};
 use crate::icon::{IconName, icon};
@@ -260,12 +260,7 @@ impl LauncherModel {
         let accounts = core.accounts.clone();
         let task = Tokio::spawn(cx, async move { accounts.remove(uuid).await });
         cx.spawn(async move |this, cx| {
-            let result = match task.await {
-                Ok(result) => result,
-                Err(error) => Err(equil_core::accounts::AccountsError::Io(
-                    std::io::Error::other(error),
-                )),
-            };
+            let result = joined(task.await);
             this.update(cx, |model, cx| match result {
                 Ok(()) => model.account_removed(uuid, cx),
                 Err(error) => {

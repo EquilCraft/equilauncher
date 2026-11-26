@@ -38,6 +38,8 @@ actions!(
         Cut,
         Paste,
         Submit,
+        FocusNext,
+        FocusPrev,
     ]
 );
 
@@ -70,6 +72,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("enter", Submit, ctx),
+        KeyBinding::new("tab", FocusNext, ctx),
+        KeyBinding::new("shift-tab", FocusPrev, ctx),
     ]);
     // `secondary-` (Ctrl, or Cmd on macOS) is resolved by `load`; `new` would
     // panic on it.
@@ -152,7 +156,7 @@ impl TextInput {
             kind,
             model: InputModel::new(kind == InputKind::Password),
             disabled: false,
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             last_layout: None,
             last_bounds: None,
             scroll_x: px(0.0),
@@ -306,6 +310,15 @@ impl TextInput {
         if !self.disabled {
             cx.emit(InputEvent::Submit);
         }
+    }
+
+    /// Tab and Shift+Tab move between the fields and never type into one.
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_next(cx);
+    }
+
+    fn focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_prev(cx);
     }
 
     // ---- mouse ----
@@ -497,6 +510,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

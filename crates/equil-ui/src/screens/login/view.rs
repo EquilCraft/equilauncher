@@ -4,13 +4,14 @@
 use std::cell::Cell;
 
 use equil_api::wire::{Step, StepKind};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, BoxShadow, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
     SharedString, Styled, Window, black, div, point, px,
 };
 
 use super::Host;
-use super::rules::{card_can_cancel, card_locks, shows_start_over};
+use super::rules::{card_can_cancel, card_locks, shows_external_waiting, shows_start_over};
 use crate::app::{LauncherModel, LoginReason, Overlay, Route};
 use crate::components::{Button, ButtonKind, NoteKind, card, note, spinner};
 use crate::i18n::{t, t_args};
@@ -280,21 +281,23 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
                 IconName::ExternalLink,
                 selectable(area, order.next(), t(cx, "login-external-opened")),
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_body()
-                    .text_color(th.muted)
-                    .child(spinner(size::ICON, th.gold))
-                    .child(selectable(
-                        area,
-                        order.next(),
-                        t(cx, "login-external-waiting"),
-                    )),
-            )
+            .when(shows_external_waiting(snap.ended), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_body()
+                        .text_color(th.muted)
+                        .child(spinner(size::ICON, th.gold))
+                        .child(selectable(
+                            area,
+                            order.next(),
+                            t(cx, "login-external-waiting"),
+                        )),
+                )
+            })
     });
 
     let refusal = snap.message.clone().map(|text| {

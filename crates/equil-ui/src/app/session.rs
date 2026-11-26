@@ -59,7 +59,9 @@ fn session_banner_shown(notices: &[Notice], banners: &HashMap<Uuid, u64>, uuid: 
 }
 
 /// A tokio task's result with its failure folded into the account errors.
-fn joined<T>(result: Result<Result<T, AccountsError>, JoinError>) -> Result<T, AccountsError> {
+pub(crate) fn joined<T>(
+    result: Result<Result<T, AccountsError>, JoinError>,
+) -> Result<T, AccountsError> {
     result.unwrap_or_else(|error| Err(AccountsError::Io(io::Error::other(error))))
 }
 
