@@ -601,10 +601,8 @@ mod tests {
 
     #[test]
     fn another_game_starting_hides_the_window_again() {
-        assert_eq!(
-            window_step(true, true, true, false),
-            WindowStep::HideForGame
-        );
+        // A second game while the window is already hidden for a game.
+        assert_eq!(window_step(true, true, true, true), WindowStep::HideForGame);
     }
 
     #[test]

@@ -63,10 +63,22 @@ relative to it. Keep one shell for `serve` and another for the launcher.
    ```
 
    `profile.toml` names the main class and the class path; the Java runtime
-   folder is `<java.dir>-<os>-<arch>` of `java.dir` in the profile, for example
-   `java.dir = "runtimes/java-25"` and `[java] executable = "bin/java"`. The
-   launcher has no code for any Minecraft version, so the profile must carry
-   the whole command line. Set `test = true` in a profile to list it on the
+   folder is `<java.dir>-<os>-<arch>` of `java.dir` in the profile. A minimal
+   profile (the key names are in
+   [the profile spec](docs/en/spec/profile.md)):
+
+   ```toml
+   main_class = "net.minecraft.client.main.Main"
+   classpath = ["libraries/client.jar"]
+   jvm_args = ["-cp", "${classpath}"]
+
+   [java]
+   dir = "runtimes/java-25"
+   executable = "bin/java"
+   ```
+
+   The launcher has no code for any Minecraft version, so the profile must
+   carry the whole command line. Set `test = true` in a profile to list it on the
    "Test servers" tab. Setting `minecraft_version` makes `publish` fetch the
    assets from Mojang, so it needs the network; leave it out for an offline
    run, with a client that does not need assets.
@@ -122,6 +134,10 @@ relative to it. Keep one shell for `serve` and another for the launcher.
       the game. Quitting the launcher while a game runs asks first and stops
       the games.
 
+   On Linux the tray needs a StatusNotifierItem host (KDE, or GNOME with the
+   AppIndicator extension). Without one the window never hides and the close
+   button quits.
+
 ### Where the demo keeps its data
 
 The demo's data directory is `~/.equilauncher-demo` on Linux and macOS and
@@ -144,7 +160,10 @@ window, near idle, no polling. Measure it by hand on each OS:
 
 1. Start the demo backend and the launcher as in the demo above, log in and press Play.
 2. When the game runs, the launcher hides to the tray by default (Hide to tray
-   in the settings must be on). Do not touch the launcher window.
+   in the settings must be on). Do not touch the launcher window. On Linux
+   this needs a StatusNotifierItem host (KDE, or GNOME with the AppIndicator
+   extension); without one the window never hides and the close button quits,
+   so there is no tray mode to measure.
 3. Find the launcher's process id (`pgrep -x equilauncher` on Linux and macOS,
    `Get-Process equilauncher` on Windows) and read CPU and memory for a
    minute:

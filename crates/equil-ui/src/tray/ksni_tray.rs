@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, Task};
 use gpui_tokio::Tokio;
@@ -109,17 +110,23 @@ fn menu_items(
                 let label = if *ask { &text.quit_ask } else { &text.quit };
                 clickable(label, TrayEvent::Quit, events)
             }
+            TrayItem::Separator => MenuItem::Separator,
             // Handled above.
-            TrayItem::Account { .. } | TrayItem::Separator => MenuItem::Separator,
+            TrayItem::Account { .. } => MenuItem::Separator,
         });
     }
     flush_accounts(&mut out, &mut run, events);
     out
 }
 
+/// dbusmenu takes `_` as a mnemonic marker; `__` is a literal underscore.
+fn escape(label: &str) -> String {
+    label.replace('_', "__")
+}
+
 fn disabled(label: &str) -> MenuItem<KsniTray> {
     StandardItem {
-        label: label.to_owned(),
+        label: escape(label),
         enabled: false,
         ..Default::default()
     }
@@ -133,7 +140,7 @@ fn clickable(
 ) -> MenuItem<KsniTray> {
     let events = events.clone();
     StandardItem {
-        label: label.to_owned(),
+        label: escape(label),
         activate: Box::new(move |_| send(&events, event)),
         ..Default::default()
     }
@@ -167,7 +174,7 @@ fn flush_accounts(
             options: rows
                 .into_iter()
                 .map(|row| RadioItem {
-                    label: row.label,
+                    label: escape(&row.label),
                     ..Default::default()
                 })
                 .collect(),
@@ -179,16 +186,16 @@ fn flush_accounts(
 /// The running icon.
 pub struct Handle {
     tray: Arc<ksni::Handle<KsniTray>>,
-    runtime: tokio::runtime::Handle,
+    /// Feeds the one task that applies the menus, so they reach the host in
+    /// the order they were sent.
+    menus: UnboundedSender<Vec<TrayItem>>,
 }
 
 impl Handle {
     /// Hands the new menu to the service, which tells the host.
     pub fn set_menu(&self, items: Vec<TrayItem>) {
-        let tray = Arc::clone(&self.tray);
-        self.runtime.spawn(async move {
-            tray.update(|tray| tray.items = items).await;
-        });
+        // A closed channel means the service stopped.
+        let _ = self.menus.unbounded_send(items);
     }
 }
 
@@ -223,10 +230,18 @@ pub fn start(cx: &mut App, setup: Setup) -> Task<anyhow::Result<Handle>> {
             .await
             .map_err(|error| anyhow::anyhow!("the tray service stopped: {error}"))?
             .map_err(|error| anyhow::anyhow!("{error}"))?;
-        Ok(Handle {
-            tray: Arc::new(handle),
-            runtime,
-        })
+        let tray = Arc::new(handle);
+        let (menus, mut queue) = futures::channel::mpsc::unbounded::<Vec<TrayItem>>();
+        let service = Arc::clone(&tray);
+        // Ends when the Handle is dropped and the queue closes.
+        runtime.spawn(async move {
+            while let Some(items) = queue.next().await {
+                if service.update(|tray| tray.items = items).await.is_none() {
+                    break;
+                }
+            }
+        });
+        Ok(Handle { tray, menus })
     })
 }
 
@@ -244,5 +259,11 @@ mod tests {
         let sent = pixmap(&icon);
         assert_eq!((sent.width, sent.height), (1, 1));
         assert_eq!(sent.data, [4, 1, 2, 3]);
+    }
+
+    #[test]
+    fn an_underscore_is_not_a_mnemonic() {
+        assert_eq!(escape("Mr_Steve (playing)"), "Mr__Steve (playing)");
+        assert_eq!(escape("Steve"), "Steve");
     }
 }
