@@ -69,3 +69,13 @@ actions/checkout v5
 Swatinem/rust-cache v2
 @redocly/cli 2.79.0 (npx, OpenAPI lint)
 ```
+
+CI tools of the launcher template (`templates/launcher` release workflows):
+```
+actions/checkout v5 (GitHub), v4 (Gitea)
+actions/upload-artifact v7 (GitHub), v4 (Gitea)
+actions/download-artifact v8 (GitHub), v4 (Gitea)
+Swatinem/rust-cache v2
+linuxdeploy continuous (AppImage, from GitHub releases)
+linuxdeploy-plugin-appimage continuous (AppImage, from GitHub releases)
+```

@@ -1,0 +1,106 @@
+# Releasing the launcher
+
+Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ only in the versions of the `actions/*` actions.
+
+## The workflow
+
+The `build` job runs once per target, on its own runner:
+
+| Runner label | Target | Platform (`os`/`arch`) |
+| --- | --- | --- |
+| `windows-latest` | `x86_64-pc-windows-msvc` | `windows`/`x86_64` |
+| `macos-latest` | `aarch64-apple-darwin` | `macos`/`arm64` |
+| `macos-latest` | `x86_64-apple-darwin` | `macos`/`x86_64` |
+| `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `linux`/`x86_64` |
+| `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
+
+FreeBSD comes with a later milestone (M9).
+
+Each run of `build` does this:
+
+1. Checks out the repository with its submodules (`equilauncher/`) and installs the toolchain from `rust-toolchain.toml`.
+2. Builds the launcher (`cargo build --release --target <target>`) and the prestarter (the same, with `--manifest-path prestarter/Cargo.toml`).
+3. On Linux, packages both programs as AppImages (`launcher.AppImage`, `prestarter.AppImage`) with `linuxdeploy`, which bundles their non-system libraries. The icon is `branding/tray.png`.
+4. On macOS, wraps the prestarter in `prestarter.app` (`Contents/MacOS` and an `Info.plist`) and zips it as `prestarter.app.zip`.
+5. Signs, as described below, only the steps whose secrets are set.
+6. Uploads the files as the workflow artifact `release-<os>-<arch>`.
+
+The `publish` job waits for all `build` jobs, runs on `ubuntu-22.04`, installs `equil-publisher` from `equilauncher/crates/equil-publisher`, downloads the `release-*` artifacts and calls `publish-launcher` once, with `--build` set to the run number and one `--artifact KIND:OS:ARCH=PATH` for each file. Then it uploads the artifact `prestarter-downloads`.
+
+The names of the programs and the bundle identifier are set in the `env` block at the top of the workflow:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EQUIL_BUILD` | the run number | The build number of the release. The launcher and the prestarter embed it at build time, and `publish-launcher` signs it into the release manifest. It must grow with each run. |
+| `LAUNCHER_BIN` | `launcher` | The name of the launcher binary, the `[[bin]]` of the root package. |
+| `PRESTARTER_BIN` | `prestarter` | The name of the prestarter binary, the `[[bin]]` of `prestarter/`. |
+| `BUNDLE_ID` | `com.example.launcher` | The `CFBundleIdentifier` of the macOS app. Change it to an identifier of your own. |
+
+If you rename a binary, change the variable too.
+
+## Secrets and variables
+
+Set them in the settings of the repository (GitHub: Settings, Secrets and variables, Actions; Gitea: Settings, Actions).
+
+Publishing, all required:
+
+| Name | Kind | Meaning |
+| --- | --- | --- |
+| `EQUIL_STORAGE` | variable | Where to publish: a local directory, or `s3://bucket[/prefix]`. |
+| `EQUIL_SIGNING_KEY` | secret | The secret Ed25519 key of the project (made by `equil-publisher keygen`). Its public key goes to `public_keys` of `launcher.toml`. |
+| `AWS_ACCESS_KEY_ID` | secret | The access key of the S3 storage. |
+| `AWS_SECRET_ACCESS_KEY` | secret | The secret key of the S3 storage. |
+| `AWS_REGION` | secret | The region of the bucket. Many S3-compatible services want `auto` or any fixed value. |
+| `AWS_ENDPOINT` | secret | The endpoint URL of the storage, for S3-compatible services. |
+
+The `AWS_*` values are read by the publisher only when `EQUIL_STORAGE` is an `s3://` target.
+
+Signing, all optional. A step runs only when its secrets are set; a build without them is unsigned, and the release still succeeds.
+
+| Name | Kind | Used by |
+| --- | --- | --- |
+| `WINDOWS_CERTIFICATE` | secret | signtool: the code signing certificate as a PFX file, base64-encoded. |
+| `WINDOWS_CERTIFICATE_PASSWORD` | secret | signtool: the password of the PFX. |
+| `MACOS_CERTIFICATE` | secret | codesign: the Developer ID certificate as a P12 file, base64-encoded. |
+| `MACOS_CERTIFICATE_PASSWORD` | secret | codesign: the password of the P12. |
+| `MACOS_SIGNING_IDENTITY` | secret | codesign: the identity, for example `Developer ID Application: Name (TEAMID)`. |
+| `APPLE_ID` | secret | notarytool: the Apple ID. |
+| `APPLE_TEAM_ID` | secret | notarytool: the team ID. |
+| `APPLE_APP_PASSWORD` | secret | notarytool: an app-specific password of the Apple ID. |
+
+- Windows: with `WINDOWS_CERTIFICATE`, signtool signs `launcher.exe` and `prestarter.exe` before they are published.
+- macOS: with `MACOS_CERTIFICATE` and `MACOS_SIGNING_IDENTITY`, codesign signs the launcher, the prestarter and `prestarter.app` with the hardened runtime. With all of the `APPLE_*` secrets too, the app is notarized with notarytool and stapled before it is zipped. Notarization covers the app only; the bare binaries are signed but cannot be stapled.
+- Linux: nothing is signed. The trust of the launcher rests on the signed release manifest.
+
+Never commit a secret. The workflow reads each of them from the secrets store only.
+
+## Runner labels
+
+GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest` and `macos-latest`. The Windows and macOS runners must run on the host (not in a container), and Windows needs Git Bash, rustup and the Windows SDK (signtool) when you sign. Gitea must support the version 4 artifact actions that its workflow uses.
+
+## What is published and where
+
+`publish-launcher` uploads these files to `EQUIL_STORAGE` and signs the release manifest at `launcher/current.json` (see the release manifest in the spec). The artifact kinds are:
+
+| Kind | Platforms | File |
+| --- | --- | --- |
+| `launcher` | all five | `launcher` (`launcher.exe` on Windows) |
+| `launcher_appimage` | linux `x86_64`, `arm64` | `launcher.AppImage` |
+| `prestarter` | all five | `prestarter` (`prestarter.exe` on Windows) |
+| `prestarter_appimage` | linux `x86_64`, `arm64` | `prestarter.AppImage` |
+
+That makes 14 artifacts. The prestarter of a player reads this release to update itself and the launcher.
+
+## Player downloads
+
+A new player installs the project with the prestarter. The workflow artifact `prestarter-downloads` of the run holds the files to give them. Put them on your site; the launcher never looks for them.
+
+| File | For |
+| --- | --- |
+| `prestarter-windows-x86_64.exe` | Windows |
+| `prestarter-macos-arm64.app.zip`, `prestarter-macos-x86_64.app.zip` | macOS, as an app (unzip and open) |
+| `prestarter-macos-arm64`, `prestarter-macos-x86_64` | macOS, the plain binary |
+| `prestarter-linux-x86_64.AppImage`, `prestarter-linux-arm64.AppImage` | Linux, as an AppImage |
+| `prestarter-linux-x86_64`, `prestarter-linux-arm64` | Linux, the plain binary |
+
+The names follow `PRESTARTER_BIN`. Workflow artifacts do not keep the executable bit, so tell Linux and macOS players to run `chmod +x` on the AppImage or the plain binary. The `.app.zip` keeps it.

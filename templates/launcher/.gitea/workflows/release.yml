@@ -1,0 +1,303 @@
+# Builds the launcher and the prestarter for every hosted target, packages
+# them, signs them when the signing secrets are set, and publishes the
+# release with `equil-publisher publish-launcher`. See RELEASE.md.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  EQUIL_BUILD: ${{ github.run_number }}
+  LAUNCHER_BIN: launcher
+  PRESTARTER_BIN: prestarter
+  # The bundle identifier of the macOS prestarter app. Change it to your own.
+  BUNDLE_ID: com.example.launcher
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # FreeBSD comes with M9.
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            os: windows
+            arch: x86_64
+            exe: .exe
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            os: macos
+            arch: arm64
+            exe: ""
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            os: macos
+            arch: x86_64
+            exe: ""
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            os: linux
+            arch: x86_64
+            exe: ""
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            os: linux
+            arch: arm64
+            exe: ""
+    env:
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+      # A signing step runs only when its secrets are set.
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: |
+          rustup show
+          rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            prestarter -> target
+          key: ${{ matrix.target }}
+
+      - name: Install GPUI system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libglib2.0-dev \
+            libssl-dev libvulkan1 libwayland-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev
+
+      - name: Build the launcher
+        run: cargo build --release --target "$TARGET"
+
+      - name: Build the prestarter
+        run: cargo build --release --target "$TARGET" --manifest-path prestarter/Cargo.toml
+
+      - name: Collect the binaries
+        run: |
+          mkdir -p dist
+          cp "target/$TARGET/release/$LAUNCHER_BIN$EXE" dist/
+          cp "prestarter/target/$TARGET/release/$PRESTARTER_BIN$EXE" dist/
+
+      # Linux: one AppImage per program, with its non-system libraries.
+      - name: Package the AppImages
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          arch="$(uname -m)"
+          tools="$root/.appimage-tools"
+          mkdir -p "$tools"
+          base=https://github.com/linuxdeploy
+          curl -fsSL -o "$tools/linuxdeploy" \
+            "$base/linuxdeploy/releases/download/continuous/linuxdeploy-$arch.AppImage"
+          curl -fsSL -o "$tools/linuxdeploy-plugin-appimage" \
+            "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage"
+          chmod +x "$tools"/*
+          export PATH="$tools:$PATH"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+
+          package() {
+            name="$1"
+            work="$root/.appimage-work/$name"
+            rm -rf "$work"
+            mkdir -p "$work"
+            printf '%s\n' \
+              '[Desktop Entry]' 'Type=Application' "Name=$name" "Exec=$name" \
+              "Icon=$name" 'Categories=Game;' > "$work/$name.desktop"
+            (
+              cd "$work"
+              OUTPUT="$name.AppImage" linuxdeploy --appdir AppDir \
+                --executable "$root/dist/$name" \
+                --desktop-file "$name.desktop" \
+                --icon-file "$root/branding/tray.png" --icon-filename "$name" \
+                --output appimage
+            )
+            # Whatever name the plugin chose, the only AppImage here is ours.
+            mv "$work"/*.AppImage "$root/dist/$name.AppImage"
+          }
+          package "$LAUNCHER_BIN"
+          package "$PRESTARTER_BIN"
+
+      # macOS: the prestarter as an app bundle. The zip is made after signing.
+      - name: Make the prestarter app
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          app="stage/$PRESTARTER_BIN.app"
+          rm -rf stage
+          mkdir -p "$app/Contents/MacOS"
+          cp "dist/$PRESTARTER_BIN" "$app/Contents/MacOS/$PRESTARTER_BIN"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>$PRESTARTER_BIN</string>
+            <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+            <key>CFBundleName</key><string>$PRESTARTER_BIN</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleVersion</key><string>$EQUIL_BUILD</string>
+            <key>CFBundleShortVersionString</key><string>$EQUIL_BUILD</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Sign with signtool
+        if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE != ''
+        run: |
+          set -euo pipefail
+          pfx="$RUNNER_TEMP/certificate.pfx"
+          echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$pfx"
+          signtool="$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe | sort -V | tail -n 1)"
+          for f in "dist/$LAUNCHER_BIN.exe" "dist/$PRESTARTER_BIN.exe"; do
+            "$signtool" sign //fd SHA256 //tr http://timestamp.digicert.com //td SHA256 \
+              //f "$(cygpath -w "$pfx")" //p "$WINDOWS_CERTIFICATE_PASSWORD" "$(cygpath -w "$f")"
+          done
+          rm -f "$pfx"
+
+      - name: Sign with codesign
+        if: runner.os == 'macOS' && env.MACOS_CERTIFICATE != '' && env.MACOS_SIGNING_IDENTITY != ''
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          cert="$RUNNER_TEMP/certificate.p12"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm -f "$cert"
+          sign() {
+            codesign --force --timestamp --options runtime \
+              --sign "$MACOS_SIGNING_IDENTITY" "$1"
+          }
+          sign "dist/$LAUNCHER_BIN"
+          sign "dist/$PRESTARTER_BIN"
+          sign "stage/$PRESTARTER_BIN.app/Contents/MacOS/$PRESTARTER_BIN"
+          sign "stage/$PRESTARTER_BIN.app"
+
+      - name: Notarize the prestarter app
+        if: >-
+          runner.os == 'macOS' && env.MACOS_CERTIFICATE != ''
+          && env.MACOS_SIGNING_IDENTITY != '' && env.APPLE_ID != ''
+          && env.APPLE_TEAM_ID != '' && env.APPLE_APP_PASSWORD != ''
+        run: |
+          set -euo pipefail
+          app="stage/$PRESTARTER_BIN.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$app"
+
+      - name: Zip the prestarter app
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent "stage/$PRESTARTER_BIN.app" "dist/$PRESTARTER_BIN.app.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-22.04
+    env:
+      EQUIL_STORAGE: ${{ vars.EQUIL_STORAGE }}
+      EQUIL_SIGNING_KEY: ${{ secrets.EQUIL_SIGNING_KEY }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      AWS_ENDPOINT: ${{ secrets.AWS_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - name: Install the publisher
+        run: cargo install --locked --path equilauncher/crates/equil-publisher
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          a=artifacts
+          l="$LAUNCHER_BIN"
+          p="$PRESTARTER_BIN"
+          equil-publisher publish-launcher \
+            --storage "$EQUIL_STORAGE" --build "$EQUIL_BUILD" \
+            --artifact "launcher:windows:x86_64=$a/release-windows-x86_64/$l.exe" \
+            --artifact "prestarter:windows:x86_64=$a/release-windows-x86_64/$p.exe" \
+            --artifact "launcher:macos:arm64=$a/release-macos-arm64/$l" \
+            --artifact "prestarter:macos:arm64=$a/release-macos-arm64/$p" \
+            --artifact "launcher:macos:x86_64=$a/release-macos-x86_64/$l" \
+            --artifact "prestarter:macos:x86_64=$a/release-macos-x86_64/$p" \
+            --artifact "launcher:linux:x86_64=$a/release-linux-x86_64/$l" \
+            --artifact "launcher_appimage:linux:x86_64=$a/release-linux-x86_64/$l.AppImage" \
+            --artifact "prestarter:linux:x86_64=$a/release-linux-x86_64/$p" \
+            --artifact "prestarter_appimage:linux:x86_64=$a/release-linux-x86_64/$p.AppImage" \
+            --artifact "launcher:linux:arm64=$a/release-linux-arm64/$l" \
+            --artifact "launcher_appimage:linux:arm64=$a/release-linux-arm64/$l.AppImage" \
+            --artifact "prestarter:linux:arm64=$a/release-linux-arm64/$p" \
+            --artifact "prestarter_appimage:linux:arm64=$a/release-linux-arm64/$p.AppImage"
+
+      # The files that players download to install the project.
+      - name: Collect the prestarter downloads
+        run: |
+          set -euo pipefail
+          a=artifacts
+          p="$PRESTARTER_BIN"
+          mkdir -p downloads
+          cp "$a/release-windows-x86_64/$p.exe" "downloads/$p-windows-x86_64.exe"
+          for arch in arm64 x86_64; do
+            cp "$a/release-macos-$arch/$p.app.zip" "downloads/$p-macos-$arch.app.zip"
+            cp "$a/release-macos-$arch/$p" "downloads/$p-macos-$arch"
+            cp "$a/release-linux-$arch/$p.AppImage" "downloads/$p-linux-$arch.AppImage"
+            cp "$a/release-linux-$arch/$p" "downloads/$p-linux-$arch"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prestarter-downloads
+          path: downloads/
+          if-no-files-found: error
