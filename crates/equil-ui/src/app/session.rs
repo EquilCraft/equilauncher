@@ -276,6 +276,8 @@ mod tests {
             description: None,
             version: None,
             test,
+            maintenance: false,
+            maintenance_message: None,
             // Tests never open it.
             manifest_url: "https://example.org/".parse().unwrap(),
         }

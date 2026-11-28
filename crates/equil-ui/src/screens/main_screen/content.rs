@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
 
-use super::view::{ModRow, ModsBody, mods_body, mods_locked};
+use super::view::{Maintenance, ModRow, ModsBody, maintenance_of, mods_body, mods_locked};
 use crate::app::{LauncherModel, Overlay};
 use crate::components::{Button, ButtonKind, NoteKind, TagKind, note, switch, tag};
 use crate::i18n::{Arg, t, t_args};
@@ -82,6 +82,17 @@ pub(super) fn pane(
                 )
             })
     });
+    let maintenance = maintenance_of(&profile).map(|maintenance| {
+        let text = match maintenance {
+            Maintenance::Message(text) => text.into(),
+            Maintenance::Default => t(cx, "main-maintenance-default"),
+        };
+        div().mt(px(16.0)).child(note(
+            NoteKind::Warning,
+            IconName::AlertTriangle,
+            selectable(area, take(), text),
+        ))
+    });
     let mods = match body {
         ModsBody::Hidden => None,
         other => Some(mods_section(
@@ -105,6 +116,7 @@ pub(super) fn pane(
         .pb(px(16.0))
         .child(title)
         .children(version)
+        .children(maintenance)
         .children(mods)
         .into_any_element()
 }

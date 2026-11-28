@@ -322,6 +322,11 @@ paths:
                     name: Dev server
                     test: true
                     manifest_url: https://cdn.example.org/storage/test/profiles/dev/current.json?key=3f9a1c
+                  - id: event
+                    name: Event server
+                    maintenance: true
+                    maintenance_message: Back at 18:00
+                    manifest_url: https://cdn.example.org/storage/profiles/event/current.json
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -337,9 +342,6 @@ paths:
         uses to authenticate, and how long and how often to keep the session
         alive. The `values` become extra profile placeholders (for example
         `auth_url`, the root URL of the optional Yggdrasil section).
-
-        A test profile answers `403` to a player who does not have the right
-        to test.
       tags: [sessions]
       security:
         - bearerAuth: []
@@ -997,7 +999,21 @@ components:
           default: false
           description: |
             A test profile. It is listed only to players who have the right
-            to test, and `POST /sessions` answers `403` to the others.
+            to test.
+        maintenance:
+          type: boolean
+          default: false
+          description: |
+            The profile's server is under maintenance. The launcher marks the
+            profile and shows `maintenance_message`; it does not stop the
+            player from starting it. Whether joining is refused is up to the
+            backend and the game server.
+        maintenance_message:
+          type: string
+          description: |
+            Text for the player, shown verbatim. Meaningful only with
+            `maintenance`; without it the launcher ignores the text. When it
+            is absent or empty, the launcher shows its own line.
         manifest_url:
           type: string
           format: uri

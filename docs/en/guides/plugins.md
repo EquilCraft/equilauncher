@@ -418,6 +418,8 @@ mod tests {
             description: None,
             version: None,
             test: false,
+            maintenance: false,
+            maintenance_message: None,
             manifest_url: "https://example.org/".parse().unwrap(),
         }
     }

@@ -117,6 +117,8 @@ An account has a `uuid` and a `username`, and optionally a `skin_url`.
 
 `version` is a line for the player, the Minecraft version. Copy it from `minecraft_version` of the profile manifest and leave it out when the manifest has none. The launcher only displays it. The backend does not need the signature to read it, but it has to refresh it: after each publication the publisher can call the webhook of `publish --webhook <URL>` (see [Webhook](../spec/storage.md#webhook)). The call says which profiles it wrote (`changed`) and where each ref is (`test`). The backend then reads the ref at that key, takes the object that the ref names from `objects/<2 hex>/<hash>`, and stores `minecraft_version`. The request is not signed, so keep a secret in the webhook URL and check it, and do not rely on the call alone: read the versions when the backend starts too.
 
+To mark a server under maintenance, set `maintenance` to `true` in its entry, and add `maintenance_message` for a text of your own, for example the time the work ends. Leave both keys out otherwise: `false` and an absent message are the defaults. The launcher marks the profile and shows the message, or its own line when there is none. It still lets the player start the profile, so decide in `POST /sessions` whether to refuse with `403` `forbidden` (see [Maintenance](../spec/api.md#maintenance)) or to leave joining to the game server.
+
 ```json profile-list
 {
   "profiles": [
@@ -146,7 +148,7 @@ A test server is a profile with `test = true` in its `profile.toml`. The publish
 The backend decides it, and the spec does not say how: a role, a list, a flag in the account database. Two rules follow.
 
 - Only a tester gets test profiles in `GET /profiles`. For every other player the profile does not exist.
-- `POST /sessions` for a test profile answers `403` `forbidden` to anyone who may not test, with a message for the player. Hiding the profile from the list is not enough, because the id can be guessed.
+- For a test profile, `POST /sessions` either refuses with `403` `forbidden` anyone who may not test, with a message for the player, or leaves joining to the game server. Hiding the profile from the list is not enough, because the id can be guessed, so if the backend does not refuse, the game server must.
 
 The demo backend does this with `--tester <USERNAME>`.
 

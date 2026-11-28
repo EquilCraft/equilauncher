@@ -220,6 +220,8 @@ pub(super) async fn list(
             description: None,
             version: minecraft_version(&state.storage_dir, &id, kind).await,
             test,
+            maintenance: false,
+            maintenance_message: None,
             manifest_url,
         });
     }

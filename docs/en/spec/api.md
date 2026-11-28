@@ -377,6 +377,8 @@ Returns the profiles that the player can start. Each profile points, with `manif
 | `profiles[].description` | string | none | A short description. |
 | `profiles[].version` | string | none | The Minecraft version of the profile, which the backend copies from `minecraft_version` of the profile manifest. Display text only; the launcher never parses it. |
 | `profiles[].test` | boolean | `false` | `true` for a test profile, see [Test servers](#test-servers). |
+| `profiles[].maintenance` | boolean | `false` | `true` when the server of the profile is under maintenance, see [Maintenance](#maintenance). |
+| `profiles[].maintenance_message` | string | none | Text for the player, shown verbatim. Meaningful only with `maintenance`. |
 | `profiles[].manifest_url` | string | required | The absolute URL of the signed ref of the profile manifest. For a test profile it may carry an access query, see [Test servers](#test-servers). |
 
 The launcher trusts only keys compiled into it. It verifies the signed ref behind `manifest_url` and every BLAKE3 hash itself, so the list from the backend only says where to look.
@@ -402,6 +404,13 @@ Errors:
       "name": "Dev server",
       "test": true,
       "manifest_url": "https://cdn.example.org/storage/test/profiles/dev/current.json?key=3f9a1c"
+    },
+    {
+      "id": "event",
+      "name": "Event server",
+      "maintenance": true,
+      "maintenance_message": "Back at 18:00",
+      "manifest_url": "https://cdn.example.org/storage/profiles/event/current.json"
     }
   ]
 }
@@ -415,8 +424,15 @@ A test profile is a profile with `test = true` in its `profile.toml`. Its ref is
 - The `manifest_url` of a test profile carries an access query, signed in a way that the storage understands: an S3 presigned URL, a CDN signed URL or an nginx `secure_link`. The URL is valid for at least 5 minutes. The storage checks only that signature.
 - The launcher uses the URL as it is and never changes it. It sends no bearer token and no other credential to the storage.
 - The launcher calls `GET /profiles` right before each manifest download, so that the URL is fresh, and takes the URL from that answer. It never shows the query and never writes it to a log.
-- `POST /sessions` for a test profile answers `403` `forbidden` to a player who does not have the right.
 - The objects stay public, as for any profile.
+
+### Maintenance
+
+A backend marks a profile whose server is under maintenance with `maintenance = true` in its `GET /profiles` entry, and may add `maintenance_message`. The rules for a backend and a launcher:
+
+- The launcher marks the profile in the list and shows the message under the profile's name. It does not hide the profile and does not stop the player from starting it.
+- `maintenance_message` is text for the player, shown verbatim. When it is absent or empty, the launcher shows its own line. Without `maintenance` the launcher ignores the message.
+- Whether a player may still join is not part of the spec. The backend either refuses `POST /sessions` with `403` `forbidden`, or leaves joining to the game server. The launcher handles both as it handles any other answer.
 
 ## Game sessions
 
@@ -461,7 +477,7 @@ Errors:
 | --- | --- |
 | `400` `invalid_request` | The body is malformed. |
 | `401` `unauthorized` | The access token is missing, invalid or expired. |
-| `403` `forbidden` | The player may not start the profile, for example a test profile without the right to test. |
+| `403` `forbidden` | The player may not start the profile. |
 | `404` `not_found` | The profile does not exist. |
 
 ```json create-session

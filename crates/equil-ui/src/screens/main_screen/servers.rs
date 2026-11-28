@@ -170,6 +170,9 @@ fn card(
         )
         .when(profile.test, |el| {
             el.child(tag(t(cx, "main-test-tag"), TagKind::Test))
+        })
+        .when(profile.maintenance, |el| {
+            el.child(tag(t(cx, "main-maintenance-tag"), TagKind::Maintenance))
         });
     let text = div()
         .flex()

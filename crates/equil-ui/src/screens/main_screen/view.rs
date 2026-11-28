@@ -77,6 +77,27 @@ pub fn tab_for_selection(
     effective_tab(profiles, own.unwrap_or(open))
 }
 
+/// What the content says of a server under maintenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Maintenance {
+    /// The backend's own text, shown verbatim.
+    Message(String),
+    /// The fixed line of the launcher: no text, or an empty one.
+    Default,
+}
+
+/// The maintenance note of `profile`, if it is under maintenance. The message
+/// means nothing without the flag.
+pub fn maintenance_of(profile: &ProfileInfo) -> Option<Maintenance> {
+    if !profile.maintenance {
+        return None;
+    }
+    Some(match profile.maintenance_message.as_deref() {
+        None | Some("") => Maintenance::Default,
+        Some(text) => Maintenance::Message(text.to_owned()),
+    })
+}
+
 /// The accounts whose game of `profile_id` is running, each once, in the
 /// order the games started.
 pub fn players_of(games: &[GameView], profile_id: &str) -> Vec<Uuid> {
@@ -187,9 +208,45 @@ mod tests {
             description: None,
             version: None,
             test,
+            maintenance: false,
+            maintenance_message: None,
             // Tests never open it.
             manifest_url: "https://example.org/".parse().unwrap(),
         }
+    }
+
+    fn maintained(flag: bool, message: Option<&str>) -> ProfileInfo {
+        ProfileInfo {
+            maintenance: flag,
+            maintenance_message: message.map(str::to_owned),
+            ..profile("survival", false)
+        }
+    }
+
+    #[test]
+    fn without_the_flag_there_is_no_maintenance_even_with_a_message() {
+        assert_eq!(maintenance_of(&maintained(false, None)), None);
+        assert_eq!(maintenance_of(&maintained(false, Some("До 18:00"))), None);
+    }
+
+    #[test]
+    fn maintenance_without_text_uses_the_default() {
+        assert_eq!(
+            maintenance_of(&maintained(true, None)),
+            Some(Maintenance::Default)
+        );
+        assert_eq!(
+            maintenance_of(&maintained(true, Some(""))),
+            Some(Maintenance::Default)
+        );
+    }
+
+    #[test]
+    fn maintenance_with_text_shows_it() {
+        assert_eq!(
+            maintenance_of(&maintained(true, Some("До 18:00"))),
+            Some(Maintenance::Message("До 18:00".to_owned()))
+        );
     }
 
     fn mixed() -> Vec<ProfileInfo> {

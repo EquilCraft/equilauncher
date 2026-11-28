@@ -157,6 +157,14 @@ pub struct ProfileInfo {
     /// A test profile: listed only to players with the right to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test: bool,
+    /// The profile's server is under maintenance. The launcher marks it; the
+    /// backend decides whether joining is refused or left to the game server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maintenance: bool,
+    /// Text for the player, shown verbatim. Meaningful only with
+    /// `maintenance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_message: Option<String>,
     /// URL of the SignedRef to the profile manifest. For a test profile it
     /// carries an access query.
     pub manifest_url: Url,
@@ -276,6 +284,60 @@ mod tests {
                 .unwrap()
                 .contains_key("test")
         );
+    }
+
+    #[test]
+    fn profile_info_maintenance_with_message() {
+        let url = "https://cdn.example.org/storage/profiles/main/current.json";
+        let info: ProfileInfo = round_trip(json!({
+            "id": "main",
+            "name": "Main",
+            "maintenance": true,
+            "maintenance_message": "До 18:00",
+            "manifest_url": url
+        }));
+        assert!(info.maintenance);
+        assert_eq!(info.maintenance_message.as_deref(), Some("До 18:00"));
+    }
+
+    #[test]
+    fn profile_info_maintenance_without_message() {
+        let url = "https://cdn.example.org/storage/profiles/main/current.json";
+        let info: ProfileInfo = round_trip(json!({
+            "id": "main",
+            "name": "Main",
+            "maintenance": true,
+            "manifest_url": url
+        }));
+        assert!(info.maintenance);
+        assert_eq!(info.maintenance_message, None);
+    }
+
+    #[test]
+    fn profile_info_maintenance_keys_are_optional_and_omitted() {
+        let url = "https://cdn.example.org/storage/profiles/main/current.json";
+        // Absent keys parse to `false` / `None` and are not written back.
+        let absent: ProfileInfo = round_trip(json!({
+            "id": "main",
+            "name": "Main",
+            "manifest_url": url
+        }));
+        assert!(!absent.maintenance);
+        assert_eq!(absent.maintenance_message, None);
+
+        // An explicit `false` parses but is not written back.
+        let explicit: ProfileInfo = serde_json::from_value(json!({
+            "id": "main",
+            "name": "Main",
+            "maintenance": false,
+            "manifest_url": url
+        }))
+        .unwrap();
+        assert!(!explicit.maintenance);
+        let written = serde_json::to_value(&explicit).unwrap();
+        let object = written.as_object().unwrap();
+        assert!(!object.contains_key("maintenance"));
+        assert!(!object.contains_key("maintenance_message"));
     }
 
     #[test]

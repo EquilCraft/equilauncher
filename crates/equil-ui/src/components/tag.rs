@@ -1,4 +1,5 @@
-//! Tags: the amber "test" and "Demo" marks and the muted counters.
+//! Tags: the amber "test", "maintenance" and "Demo" marks and the muted
+//! counters.
 
 use gpui::{
     App, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
@@ -12,6 +13,8 @@ pub enum TagKind {
     Test,
     /// The permanent badge of the demo build.
     Demo,
+    /// The "maintenance" mark of a server under maintenance.
+    Maintenance,
     /// A number beside a title.
     Count,
 }
@@ -20,7 +23,7 @@ pub enum TagKind {
 pub fn tag_colors(kind: TagKind, t: &Theme) -> (Hsla, Hsla, Hsla) {
     match kind {
         TagKind::Test => (t.amber, t.amber.alpha(0.0), t.amber.alpha(0.40)),
-        TagKind::Demo => (t.amber, t.amber.alpha(0.14), t.amber.alpha(0.40)),
+        TagKind::Demo | TagKind::Maintenance => (t.amber, t.amber.alpha(0.14), t.amber.alpha(0.40)),
         TagKind::Count => (t.muted, t.raised, t.line),
     }
 }
