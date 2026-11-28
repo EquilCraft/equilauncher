@@ -6,12 +6,11 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 ### Added
 
-- `ProfileInfo` has two optional keys, `maintenance` (boolean, default `false`, omitted when false) and `maintenance_message` (string, omitted when absent), in `docs/openapi.yaml`, `equil_api::wire::ProfileInfo` and the spec and guides in English and Russian. Spec version 1 stays: every 1.x reader already ignores unknown keys.
+- `ProfileInfo` has two optional keys, `maintenance` (boolean, default `false`, omitted when false) and `maintenance_message` (string, omitted when absent), in `docs/openapi.yaml`, `equil_api::wire::ProfileInfo` and the spec and guides in English and Russian.
 - The launcher marks a server under maintenance with an amber "техработы" tag in the list and shows a warning note under its version, with the backend's message or a line of its own.
 
 ### Changed
 
-- `equil_api::wire::ProfileInfo` has two new public fields, `maintenance: bool` and `maintenance_message: Option<String>`, so a struct literal of it needs `maintenance: false, maintenance_message: None`.
 - The spec no longer requires `POST /sessions` to answer `403` for a test profile to a player who may not test: the backend either refuses or leaves joining to the game server.
 - On Windows the refresh token is stored in the Credential Manager as a 2-byte marker plus UTF-8 instead of UTF-16, so up to 2558 bytes of UTF-8 fit, twice as many ASCII characters as before; values written by 1.0.0 still read and are rewritten at the next refresh.
 - The probe of the OS secret store is recorded: a working store with no `secret_store` key now writes `secret_store = "os"` to `launcher.toml`, and any failed probe writes `"file"`, also over `"os"` or an invalid value, so the machine uses `secrets.json` for good and the player writes `"os"` by hand to try the OS store again. A `launcher.toml` that cannot be read or is not TOML is never rewritten. Accounts whose refresh token was only in the OS store ask for a new login after the switch.
