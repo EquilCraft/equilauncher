@@ -3,11 +3,20 @@
 //! Both rely on OS file notifications over the strict paths and the Java
 //! runtime, never on file times. The cache lives in memory only: after a
 //! restart the first Play hashes everything again.
+//!
+//! On macOS a new FSEvents stream can still report changes made just before
+//! it started: the kernel hands them to `fseventsd` late, and they get event
+//! ids after the stream's "now". A watch started right after a sync would
+//! see the sync's own writes. So there a watcher writes a marker file into
+//! its first root and counts only the events that come after the marker's.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc as std_mpsc};
+use std::time::Duration;
 
 use equil_format::hash::Blake3Hash;
 use equil_format::manifest::Manifest;
@@ -15,9 +24,19 @@ use equil_format::paths::ProfileId;
 use equil_format::platform::Platform;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use crate::data_dir::Layout;
 use crate::sync::ModSelection;
+
+/// Whether a new watcher waits for its marker before it counts events: only
+/// FSEvents reports changes from before the watch began.
+const SETTLE: bool = cfg!(target_os = "macos");
+/// How long a watcher waits for the event of its marker. After that it
+/// counts every event, as a watcher without a marker does.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The start of a marker's file name; a random id follows.
+const MARKER_PREFIX: &str = ".equil-watch-";
 
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
@@ -94,17 +113,42 @@ pub fn watch_set(
 
 /// Starts a watcher over `set.roots`. `on_hit` gets the path of every counted
 /// event, or `None` when the event has no path or the backend reports an
-/// error, since then something may have been missed.
+/// error, since then something may have been missed. With `settle`, events
+/// before the one of the watcher's marker do not count (see the module docs);
+/// the call then blocks until that event has come, at most
+/// [`SETTLE_TIMEOUT`].
 fn start_watcher(
     set: &WatchSet,
+    settle: bool,
     mut on_hit: impl FnMut(Option<PathBuf>) + Send + 'static,
 ) -> Result<RecommendedWatcher, VerifyError> {
     let filters = set.clone();
+    let marker: OsString = format!("{MARKER_PREFIX}{}", Uuid::new_v4().simple()).into();
+    let armed = Arc::new(AtomicBool::new(!settle));
+    let (marker_seen, marker_rx) = std_mpsc::channel();
+    let handler_marker = marker.clone();
+    let handler_armed = Arc::clone(&armed);
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let event = match res {
             Ok(event) => event,
             Err(_) => return on_hit(None),
         };
+        // The marker's own events never count; the first one arms the watcher.
+        let marker_event = event
+            .paths
+            .iter()
+            .any(|p| p.file_name() == Some(handler_marker.as_os_str()));
+        if marker_event {
+            if !handler_armed.swap(true, Ordering::SeqCst) {
+                // Nobody waits any more after a timeout; that is fine.
+                let _ = marker_seen.send(());
+            }
+            return;
+        }
+        // A change from before the watch began.
+        if !handler_armed.load(Ordering::SeqCst) {
+            return;
+        }
         // Opening or reading a file is not a change.
         if matches!(event.kind, EventKind::Access(_)) {
             return;
@@ -130,7 +174,34 @@ fn start_watcher(
                 source,
             })?;
     }
+    if settle {
+        wait_for_marker(set.roots.first(), &marker, &marker_rx);
+        armed.store(true, Ordering::SeqCst);
+    }
     Ok(watcher)
+}
+
+/// Writes the marker `name` into `root`, waits until the watcher has seen it
+/// and removes it. A failure only costs the wait: the caller arms the watcher
+/// anyway.
+fn wait_for_marker(root: Option<&PathBuf>, name: &OsString, seen: &std_mpsc::Receiver<()>) {
+    let Some(root) = root else {
+        return;
+    };
+    let path = root.join(name);
+    if let Err(error) = fs::write(&path, b"") {
+        tracing::warn!("cannot write the watch marker {}: {error}", path.display());
+        return;
+    }
+    if seen.recv_timeout(SETTLE_TIMEOUT).is_err() {
+        tracing::warn!(
+            "the file watcher did not report {} within {SETTLE_TIMEOUT:?}",
+            path.display()
+        );
+    }
+    if let Err(error) = fs::remove_file(&path) {
+        tracing::warn!("cannot remove the watch marker {}: {error}", path.display());
+    }
 }
 
 struct Entry {
@@ -177,7 +248,9 @@ impl VerifyCache {
     ) -> Result<(), VerifyError> {
         let dirty = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&dirty);
-        let watcher = start_watcher(watch, move |_| flag.store(true, Ordering::SeqCst))?;
+        let watcher = start_watcher(watch, SETTLE, move |_| {
+            flag.store(true, Ordering::SeqCst);
+        })?;
         let entry = Entry {
             manifest_hash: *manifest_hash,
             selection: selection.clone(),
@@ -212,12 +285,64 @@ impl TamperGuard {
         watch: &WatchSet,
     ) -> Result<(TamperGuard, mpsc::UnboundedReceiver<PathBuf>), VerifyError> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let watcher = start_watcher(watch, move |path| {
+        let watcher = start_watcher(watch, SETTLE, move |path| {
             if let Some(path) = path {
                 // The receiver being gone just means nobody listens any more.
                 let _ = tx.send(path);
             }
         })?;
         Ok((TamperGuard { _watcher: watcher }, rx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Tests unwrap on purpose: a failure is the assertion.
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Instant;
+
+    use super::*;
+
+    /// The marker barrier that macOS needs, run on the backend of this OS:
+    /// the watcher arms on its marker without waiting for the timeout,
+    /// removes it, never reports it, and reports what changes after it.
+    #[test]
+    fn a_settled_watcher_arms_on_its_marker_and_never_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let set = WatchSet {
+            roots: vec![root.clone()],
+            filters: vec![root.clone()],
+        };
+        let (tx, rx) = std_mpsc::channel();
+        let started = Instant::now();
+        let watcher = start_watcher(&set, true, move |path| {
+            let _ = tx.send(path);
+        })
+        .unwrap();
+        assert!(
+            started.elapsed() < SETTLE_TIMEOUT,
+            "the marker was not seen"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        let file = root.join("changed");
+        fs::write(&file, b"x").unwrap();
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !seen.contains(&Some(file.clone())) && Instant::now() < deadline {
+            if let Ok(path) = rx.recv_timeout(Duration::from_millis(50)) {
+                seen.push(path);
+            }
+        }
+        drop(watcher);
+        assert!(seen.contains(&Some(file.clone())), "{seen:?}");
+        let marker = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .and_then(|p| p.file_name())
+                .is_some_and(|name| name.to_string_lossy().starts_with(MARKER_PREFIX))
+        };
+        assert!(!seen.iter().any(marker), "{seen:?}");
     }
 }
