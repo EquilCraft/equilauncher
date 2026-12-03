@@ -272,7 +272,8 @@ fn ci_workflow_checks_freebsd() {
 
 const RELEASE: &str = ".github/workflows/release.yml";
 
-/// The text of a file; `relative` is from the repository root.
+/// The text of a file with `\n` line ends; `relative` is from the repository
+/// root. Git on Windows may check text files out with `\r\n`.
 fn text(relative: &str) -> String {
     std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -280,6 +281,7 @@ fn text(relative: &str) -> String {
             .join(relative),
     )
     .unwrap()
+    .replace("\r\n", "\n")
 }
 
 /// The Windows programs link the C runtime statically, so they start without
