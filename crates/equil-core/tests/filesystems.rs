@@ -60,6 +60,23 @@ fn keeps_modes(dir: &Path) -> bool {
     keeps
 }
 
+/// True when the file system keeps a change time of its own: setting the
+/// modification time does not set the change time to it. FAT and exFAT keep
+/// none.
+#[cfg(unix)]
+fn keeps_change_time(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let probe = dir.join("ctime-probe");
+    let file = fs::File::create(&probe).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    drop(file);
+    let meta = fs::metadata(&probe).unwrap();
+    fs::remove_file(&probe).unwrap();
+    meta.ctime() != meta.mtime()
+}
+
 fn clone_supported(dir: &Path) -> bool {
     let from = dir.join("clone-from");
     let to = dir.join("clone-to");
@@ -254,6 +271,24 @@ fn alt_copies_and_data_moves_work_in_every_directory() {
 fn the_tamper_guard_sees_an_undone_change_in_every_directory() {
     for dir in fs_dirs() {
         let fresh = tempfile::tempdir_in(&dir).unwrap();
+        // The macOS watchers compare stamps only where a clone works, which
+        // needs a change time of the file system's own.
+        #[cfg(unix)]
+        {
+            let clone = clone_supported(fresh.path());
+            let ctime = keeps_change_time(fresh.path());
+            println!(
+                "{}: clone {}, own change time {}",
+                dir.display(),
+                if clone { "yes" } else { "no" },
+                if ctime { "yes" } else { "no" },
+            );
+            assert!(
+                !clone || ctime,
+                "{} clones but keeps no change time",
+                dir.display()
+            );
+        }
         check_guard_sees_an_undone_change(fresh.path());
     }
 }
