@@ -33,7 +33,7 @@ You need the Rust toolchain of `rust-toolchain.toml` (`rustup show` installs it)
    git submodule add <url of the equilauncher repository> equilauncher
    ```
 
-   For a local try a symbolic link to a checkout works as well: `ln -s <path of the checkout> equilauncher`. Pin the submodule to one release, and after you move it, copy the `[patch.crates-io]` entries and the toolchain again from the root of that release. A release is the tag `vX.Y.Z`: `git -C equilauncher checkout v1.0.0`, then `git add equilauncher`. `CHANGELOG.md` of the launcher's repository lists the changes of each release, and every 1.x release speaks spec version 1. The release also has this template as `equilauncher-launcher-template-<version>.zip`, which can replace copying the folder in step 1.
+   For a local try a symbolic link to a checkout works as well: `ln -s <path of the checkout> equilauncher`. Pin the submodule to one release, and after you move it, copy the `[patch.crates-io]` entries and the toolchain again from the root of that release. A release is the tag `vX.Y.Z`: `git -C equilauncher checkout v1.0.0`, then `git add equilauncher`. `CHANGELOG.md` of the launcher's repository lists the changes of each release, and every 1.x release speaks spec version 1. The release also has this template as `equilauncher-launcher-template-<version>.zip`, which can replace copying the folder in step 1. If the repository of `equilauncher` is private, add it by its SSH URL and give the workflow a deploy key: see "A private equilauncher" in `RELEASE.md`.
 
 3. Build the publisher and put it on the `PATH` of the shell:
 

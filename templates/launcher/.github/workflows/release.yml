@@ -69,8 +69,27 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
+
+      # A private equilauncher needs the secret EQUILAUNCHER_SSH_KEY: see RELEASE.md.
+      - name: Check out the submodules
+        env:
+          EQUILAUNCHER_SSH_KEY: ${{ secrets.EQUILAUNCHER_SSH_KEY }}
+        run: |
+          set -eu
+          if [ -n "$EQUILAUNCHER_SSH_KEY" ]; then
+            ssh_dir="$(mktemp -d)"
+            trap 'rm -rf "$ssh_dir"' EXIT
+            printf '%s\n' "$EQUILAUNCHER_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+            chmod 600 "$ssh_dir/key"
+            dir="$ssh_dir"
+            # Windows: a path that both Git's ssh and the system's read.
+            if command -v cygpath >/dev/null 2>&1; then dir="$(cygpath -m "$ssh_dir")"; fi
+            # Git checks the pinned commit by its hash, so the host key of
+            # the server is accepted on first sight.
+            GIT_SSH_COMMAND="ssh -i '$dir/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$dir/known_hosts' -o StrictHostKeyChecking=accept-new"
+            export GIT_SSH_COMMAND
+          fi
+          git submodule update --init --recursive
 
       - name: Install toolchain from rust-toolchain.toml
         run: |
@@ -246,8 +265,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
+
+      # A private equilauncher needs the secret EQUILAUNCHER_SSH_KEY: see RELEASE.md.
+      - name: Check out the submodules
+        env:
+          EQUILAUNCHER_SSH_KEY: ${{ secrets.EQUILAUNCHER_SSH_KEY }}
+        run: |
+          set -eu
+          if [ -n "$EQUILAUNCHER_SSH_KEY" ]; then
+            ssh_dir="$(mktemp -d)"
+            trap 'rm -rf "$ssh_dir"' EXIT
+            printf '%s\n' "$EQUILAUNCHER_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+            chmod 600 "$ssh_dir/key"
+            dir="$ssh_dir"
+            # Windows: a path that both Git's ssh and the system's read.
+            if command -v cygpath >/dev/null 2>&1; then dir="$(cygpath -m "$ssh_dir")"; fi
+            # Git checks the pinned commit by its hash, so the host key of
+            # the server is accepted on first sight.
+            GIT_SSH_COMMAND="ssh -i '$dir/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$dir/known_hosts' -o StrictHostKeyChecking=accept-new"
+            export GIT_SSH_COMMAND
+          fi
+          git submodule update --init --recursive
 
       - name: Build in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
@@ -289,8 +327,27 @@ jobs:
       AWS_ENDPOINT: ${{ secrets.AWS_ENDPOINT }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
+
+      # A private equilauncher needs the secret EQUILAUNCHER_SSH_KEY: see RELEASE.md.
+      - name: Check out the submodules
+        env:
+          EQUILAUNCHER_SSH_KEY: ${{ secrets.EQUILAUNCHER_SSH_KEY }}
+        run: |
+          set -eu
+          if [ -n "$EQUILAUNCHER_SSH_KEY" ]; then
+            ssh_dir="$(mktemp -d)"
+            trap 'rm -rf "$ssh_dir"' EXIT
+            printf '%s\n' "$EQUILAUNCHER_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+            chmod 600 "$ssh_dir/key"
+            dir="$ssh_dir"
+            # Windows: a path that both Git's ssh and the system's read.
+            if command -v cygpath >/dev/null 2>&1; then dir="$(cygpath -m "$ssh_dir")"; fi
+            # Git checks the pinned commit by its hash, so the host key of
+            # the server is accepted on first sight.
+            GIT_SSH_COMMAND="ssh -i '$dir/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$dir/known_hosts' -o StrictHostKeyChecking=accept-new"
+            export GIT_SSH_COMMAND
+          fi
+          git submodule update --init --recursive
 
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show

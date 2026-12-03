@@ -1,5 +1,6 @@
 //! The release workflows of the launcher template must build and publish
-//! FreeBSD and verify the macOS signatures, and this repository's own
+//! FreeBSD, verify the macOS signatures and check out a private
+//! `equilauncher` with an optional deploy key. This repository's own
 //! `.github/workflows/release.yml` must pin its builds to the lock files and
 //! make a release only on a tag push. Windows builds of both link the C
 //! runtime statically. None of them can run here, so the tests read their
@@ -101,6 +102,49 @@ fn publish_waits_for_freebsd_and_passes_all_sixteen_artifacts() {
             assert!(script.contains(kind), "{file}: {kind}");
         }
         assert!(script.contains("downloads/$p-bsd-x86_64"), "{file}");
+    }
+}
+
+/// Every job that needs `equilauncher/` checks the submodules out itself,
+/// over SSH with the optional deploy key when the submodule is private;
+/// actions/checkout would use the workflow token, which cannot read it.
+#[test]
+fn submodules_are_checked_out_with_the_optional_deploy_key() {
+    for file in WORKFLOWS {
+        let wf = workflow(file);
+        for job in ["build", "build-freebsd", "publish"] {
+            let steps = wf["jobs"][job]["steps"].as_array().unwrap();
+            assert!(
+                steps[0]["uses"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("actions/checkout@"),
+                "{file}: {job}"
+            );
+            assert!(
+                steps[0]["with"].get("submodules").is_none(),
+                "{file}: {job}"
+            );
+            let submodules = &steps[1];
+            assert_eq!(
+                submodules["name"], "Check out the submodules",
+                "{file}: {job}"
+            );
+            assert_eq!(
+                submodules["env"]["EQUILAUNCHER_SSH_KEY"], "${{ secrets.EQUILAUNCHER_SSH_KEY }}",
+                "{file}: {job}"
+            );
+            let script = submodules["run"].as_str().unwrap();
+            assert!(
+                script.contains("git submodule update --init --recursive"),
+                "{file}: {job}"
+            );
+            assert!(script.contains("GIT_SSH_COMMAND="), "{file}: {job}");
+            assert!(
+                script.contains("trap 'rm -rf \"$ssh_dir\"' EXIT"),
+                "{file}: {job}"
+            );
+        }
     }
 }
 

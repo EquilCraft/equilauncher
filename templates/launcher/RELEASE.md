@@ -19,7 +19,7 @@ On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-lates
 
 Each run of `build` does this:
 
-1. Checks out the repository with its submodules (`equilauncher/`) and installs the toolchain from `rust-toolchain.toml`.
+1. Checks out the repository, then its submodules (`equilauncher/`), with the deploy key `EQUILAUNCHER_SSH_KEY` when that secret is set (see [A private equilauncher](#a-private-equilauncher)), and installs the toolchain from `rust-toolchain.toml`.
 2. Builds the launcher (`cargo build --release --target <target>`) and the prestarter (the same, with `--manifest-path prestarter/Cargo.toml`). On Windows both link the C runtime statically: see [Windows C runtime](#windows-c-runtime).
 3. On Linux, packages both programs as AppImages (`launcher.AppImage`, `prestarter.AppImage`) with `linuxdeploy`, which bundles their non-system libraries. The icon is `branding/tray.png`.
 4. On macOS, wraps the prestarter in `prestarter.app` (`Contents/MacOS` and an `Info.plist`) and zips it as `prestarter.app.zip`.
@@ -60,6 +60,12 @@ Only when `EQUIL_STORAGE` is an `s3://` target. The publisher reads the `AWS_*` 
 | `AWS_REGION` | secret | The region of the bucket. Many S3-compatible services want `auto` or any fixed value. |
 | `AWS_ENDPOINT` | secret | The endpoint URL of the storage, for S3-compatible services. |
 
+Checkout, optional:
+
+| Name | Kind | Meaning |
+| --- | --- | --- |
+| `EQUILAUNCHER_SSH_KEY` | secret | The private key of a read-only deploy key of a private `equilauncher` repository. See [A private equilauncher](#a-private-equilauncher). |
+
 Signing, all optional. A step runs only when its secrets are set; a build without them is unsigned, and the release still succeeds.
 
 | Name | Kind | Used by |
@@ -84,6 +90,17 @@ What signing buys the player:
 - macOS arm64 binaries do not run without a signature. The linker adds an ad-hoc signature, which is enough to run the launcher the prestarter installs, but not to pass Gatekeeper for the prestarter. The workflow checks the signatures of the arm64 binaries on every run, so a missing one fails the build instead of the player's start.
 
 Never commit a secret. The workflow reads each of them from the secrets store only.
+
+## A private equilauncher
+
+The token of the workflow reads only your repository, so it cannot fetch a private `equilauncher` submodule. Give the jobs a read-only deploy key of that repository:
+
+1. Make a key pair without a passphrase: `ssh-keygen -t ed25519 -N '' -C release -f equilauncher-deploy`.
+2. Add `equilauncher-deploy.pub` to the `equilauncher` repository as a deploy key without write access (GitHub: Settings, Deploy keys; Gitea: Settings, Deploy Keys).
+3. Put the content of the file `equilauncher-deploy` into the secret `EQUILAUNCHER_SSH_KEY` of your repository, then delete the file.
+4. Point the submodule at the SSH URL of the repository and commit `.gitmodules`, for example `git submodule set-url equilauncher git@github.com:<owner>/equilauncher.git`.
+
+Every job that needs `equilauncher/` checks the submodules out itself with `git submodule update --init --recursive`. With the secret set, git connects over SSH with that key, which lives in a temporary file during the step only. The host key of the server is accepted on first sight: git checks the commit that your repository pins by its hash. Without the secret, git fetches the submodules from their URLs as they are, which suits a public `equilauncher` over HTTPS.
 
 ## Runner labels
 

@@ -8,6 +8,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 - `ProfileInfo` has two optional keys, `maintenance` (boolean, default `false`, omitted when false) and `maintenance_message` (string, omitted when absent), in `docs/openapi.yaml`, `equil_api::wire::ProfileInfo` and the spec and guides in English and Russian.
 - The launcher marks a server under maintenance with an amber "техработы" tag in the list and shows a warning note under its version, with the backend's message or a line of its own.
+- The release workflows of the launcher template check out a private `equilauncher` submodule: with the optional secret `EQUILAUNCHER_SSH_KEY`, the private key of a read-only deploy key of that repository, every job that needs `equilauncher/` fetches the submodules over SSH with it. Without the secret the submodules are fetched from their URLs as before. See "A private equilauncher" in the template's `RELEASE.md`.
 
 ### Changed
 
