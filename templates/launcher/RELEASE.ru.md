@@ -1,6 +1,6 @@
 # Выпуск лаунчера
 
-Каждый пуш в `main` (и каждый ручной запуск, `workflow_dispatch`) собирает лаунчер и престартер для всех целей, упаковывает их, подписывает, если заданы секреты подписи, и публикует релиз в ваше хранилище командой `equil-publisher publish-launcher`. Workflow: `.github/workflows/release.yml` для GitHub и `.gitea/workflows/release.yml` для Gitea. Задания и шаги у них одинаковые, различаются версии действий `actions/*`, один дополнительный шаг только для Gitea, «Install rustup», который устанавливает rustup, если его нет в образе раннера, и способ сборки под FreeBSD (см. ниже).
+Каждый пуш в `main` (и каждый ручной запуск, `workflow_dispatch`) собирает лаунчер и престартер для всех целей, упаковывает их, подписывает, если заданы секреты подписи, и публикует релиз в ваше хранилище командой `equil-publisher publish-launcher`. Без переменной `EQUIL_STORAGE` он ничего не публикует, и запуск может опубликовать ваш собственный сервер: см. [Публикация со своего сервера](#публикация-со-своего-сервера). Workflow: `.github/workflows/release.yml` для GitHub и `.gitea/workflows/release.yml` для Gitea. Задания и шаги у них одинаковые, различаются версии действий `actions/*`, один дополнительный шаг только для Gitea, «Install rustup», который устанавливает rustup, если его нет в образе раннера, и способ сборки под FreeBSD (см. ниже).
 
 ## Workflow
 
@@ -27,7 +27,7 @@
 6. На macOS проверяет подписи: `codesign --verify --strict --verbose=2` для лаунчера и престартера в `dist/`. Сборка `arm64` проверяется всегда, потому что бинарник arm64 не запустится без подписи; сборка `x86_64` только если она подписана.
 7. Загружает файлы как артефакт workflow `release-<os>-<arch>`.
 
-Задание `publish` ждёт все задания `build` и `build-freebsd`, работает на `ubuntu-22.04`, ставит `equil-publisher` из `equilauncher/crates/equil-publisher`, скачивает артефакты `release-*` и один раз вызывает `publish-launcher`: `--build` равен номеру запуска, на каждый файл по одному `--artifact KIND:OS:ARCH=PATH`. Затем загружает артефакт `prestarter-downloads`.
+Задание `publish` ждёт все задания `build` и `build-freebsd` и работает на `ubuntu-22.04`. Оно скачивает артефакты `release-*`, каждый в папку с его именем, и пишет `artifacts.txt`: по строке `KIND:OS:ARCH=PATH` на каждый файл, путь внутри папки его артефакта, например `launcher:windows:x86_64=release-windows-x86_64/launcher.exe`. Если задана `EQUIL_STORAGE`, оно ставит `equil-publisher` из `equilauncher/crates/equil-publisher` и один раз вызывает `publish-launcher`: `--build` равен номеру запуска, на каждую строку `artifacts.txt` по одному `--artifact`. В каждом запуске оно загружает артефакты `prestarter-downloads` и `release-artifacts`, в котором лежит `artifacts.txt`.
 
 Имена программ и идентификатор bundle заданы в блоке `env` в начале workflow:
 
@@ -44,7 +44,7 @@
 
 Задайте их в настройках репозитория (GitHub: Settings, Secrets and variables, Actions; Gitea: Settings, Actions).
 
-Публикация, обязательно:
+Публикация из workflow. Без `EQUIL_STORAGE` workflow ничего не публикует, и ничего из этого ему не нужно (см. [Публикация со своего сервера](#публикация-со-своего-сервера)):
 
 | Имя | Вид | Значение |
 | --- | --- | --- |
@@ -147,3 +147,21 @@ Cargo читает этот файл, когда работает в корне 
 | `prestarter-linux-x86_64`, `prestarter-linux-arm64` | Linux, голый бинарник |
 
 Имена следуют за `PRESTARTER_BIN`. Артефакты workflow не сохраняют бит исполнения, поэтому скажите игрокам на Linux, macOS и FreeBSD выполнить `chmod +x` для AppImage или голого бинарника. В `.app.zip` бит сохраняется.
+
+## Публикация со своего сервера
+
+Чтобы ключ подписи и ключи хранилища не попадали в CI, не задавайте `EQUIL_STORAGE`: тогда workflow только собирает. Каждый запуск всё равно загружает шесть артефактов `release-<os>-<arch>`, `prestarter-downloads` и `release-artifacts`. Ваш сервер публикует запуск, все задания которого прошли успешно:
+
+1. Получает список артефактов запуска через API вашего хостинга (на GitHub `GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`) и скачивает их.
+2. Распаковывает каждый артефакт в папку с его именем, все в одну директорию, так что в ней лежат `release-windows-x86_64/launcher.exe`, `release-artifacts/artifacts.txt` и так далее.
+3. В этой директории запускает `equil-publisher publish-launcher` с `--build`, равным номеру запуска (`run_number` в API), и по одному `--artifact` на каждую строку `release-artifacts/artifacts.txt`. Программы встраивают номер запуска как `EQUIL_BUILD`, поэтому номер сборки должен быть именно им.
+
+```sh
+args=()
+while IFS= read -r line; do
+  args+=(--artifact "$line")
+done < release-artifacts/artifacts.txt
+equil-publisher publish-launcher --storage "$EQUIL_STORAGE" --build "$RUN_NUMBER" "${args[@]}"
+```
+
+Публикатору там нужен ключ подписи, в `EQUIL_SIGNING_KEY` или через `--key-file <файл>`, а для хранилища `s3://` ещё переменные `AWS_*`. Берите публикатор того `equilauncher`, с которым собран запуск. Каждая строка `artifacts.txt` имеет вид `KIND:OS:ARCH=FOLDER/FILE` и является значением одного `--artifact`; файлы названы по `LAUNCHER_BIN` и `PRESTARTER_BIN`. Артефакты workflow со временем удаляются (на GitHub через 90 дней, если в репозитории не задан другой срок), поэтому публикуйте вскоре после запуска.

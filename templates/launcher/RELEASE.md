@@ -1,6 +1,6 @@
 # Releasing the launcher
 
-Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ in the versions of the `actions/*` actions, in one extra Gitea-only step, "Install rustup", which installs rustup when the runner image lacks it, and in how FreeBSD is built (see below).
+Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. Without the variable `EQUIL_STORAGE` it publishes nothing, and a server of yours can publish the run instead: see [Publishing from your own server](#publishing-from-your-own-server). The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ in the versions of the `actions/*` actions, in one extra Gitea-only step, "Install rustup", which installs rustup when the runner image lacks it, and in how FreeBSD is built (see below).
 
 ## The workflow
 
@@ -27,7 +27,7 @@ Each run of `build` does this:
 6. On macOS, checks the signatures: `codesign --verify --strict --verbose=2` on the launcher and the prestarter in `dist/`. The `arm64` build is always checked, because an arm64 binary will not run without a signature; the `x86_64` build only when it was signed.
 7. Uploads the files as the workflow artifact `release-<os>-<arch>`.
 
-The `publish` job waits for all `build` jobs and for `build-freebsd`, runs on `ubuntu-22.04`, installs `equil-publisher` from `equilauncher/crates/equil-publisher`, downloads the `release-*` artifacts and calls `publish-launcher` once, with `--build` set to the run number and one `--artifact KIND:OS:ARCH=PATH` for each file. Then it uploads the artifact `prestarter-downloads`.
+The `publish` job waits for all `build` jobs and for `build-freebsd` and runs on `ubuntu-22.04`. It downloads the `release-*` artifacts, each into a folder named after it, and writes `artifacts.txt`: one line `KIND:OS:ARCH=PATH` for each file, the path within the folder of its artifact, such as `launcher:windows:x86_64=release-windows-x86_64/launcher.exe`. When `EQUIL_STORAGE` is set, it installs `equil-publisher` from `equilauncher/crates/equil-publisher` and calls `publish-launcher` once, with `--build` set to the run number and one `--artifact` for each line of `artifacts.txt`. In every run it uploads the artifacts `prestarter-downloads` and `release-artifacts`, which holds `artifacts.txt`.
 
 The names of the programs and the bundle identifier are set in the `env` block at the top of the workflow:
 
@@ -44,7 +44,7 @@ If you rename a binary, change the variable too.
 
 Set them in the settings of the repository (GitHub: Settings, Secrets and variables, Actions; Gitea: Settings, Actions).
 
-Publishing, required:
+Publishing from the workflow. With `EQUIL_STORAGE` unset the workflow publishes nothing and needs none of these (see [Publishing from your own server](#publishing-from-your-own-server)):
 
 | Name | Kind | Meaning |
 | --- | --- | --- |
@@ -147,3 +147,21 @@ A new player installs the project with the prestarter. The workflow artifact `pr
 | `prestarter-linux-x86_64`, `prestarter-linux-arm64` | Linux, the plain binary |
 
 The names follow `PRESTARTER_BIN`. Workflow artifacts do not keep the executable bit, so tell Linux, macOS and FreeBSD players to run `chmod +x` on the AppImage or the plain binary. The `.app.zip` keeps it.
+
+## Publishing from your own server
+
+To keep the signing key and the keys of the storage away from the CI, leave `EQUIL_STORAGE` unset: the workflow then only builds. Every run still uploads the six `release-<os>-<arch>` artifacts, `prestarter-downloads` and `release-artifacts`. A server of yours publishes a run whose jobs all succeeded:
+
+1. It lists the artifacts of the run with the API of your host (on GitHub, `GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`) and downloads them.
+2. It extracts each artifact into a folder named after it, all in one directory, so that the directory holds `release-windows-x86_64/launcher.exe`, `release-artifacts/artifacts.txt` and so on.
+3. In that directory it runs `equil-publisher publish-launcher` with `--build` set to the run number of the run (`run_number` in the API) and one `--artifact` for each line of `release-artifacts/artifacts.txt`. The programs embed the run number as `EQUIL_BUILD`, so the build must be that number.
+
+```sh
+args=()
+while IFS= read -r line; do
+  args+=(--artifact "$line")
+done < release-artifacts/artifacts.txt
+equil-publisher publish-launcher --storage "$EQUIL_STORAGE" --build "$RUN_NUMBER" "${args[@]}"
+```
+
+The publisher needs the signing key there, in `EQUIL_SIGNING_KEY` or with `--key-file <file>`, and for an `s3://` storage the `AWS_*` variables. Use the publisher of the `equilauncher` that the run was built with. Each line of `artifacts.txt` is `KIND:OS:ARCH=FOLDER/FILE`, the value of one `--artifact`; the files are named after `LAUNCHER_BIN` and `PRESTARTER_BIN`. Workflow artifacts expire (on GitHub after 90 days unless the repository sets another retention), so publish soon after the run.

@@ -1,13 +1,14 @@
 //! The release workflows of the launcher template must build and publish
-//! FreeBSD, verify the macOS signatures and check out a private
-//! `equilauncher` with an optional deploy key. This repository's own
-//! `.github/workflows/release.yml` must pin its builds to the lock files and
-//! make a release only on a tag push. Windows builds of both link the C
+//! FreeBSD, verify the macOS signatures, check out a private `equilauncher`
+//! with an optional deploy key, publish only with a storage and list the
+//! release files for a server that publishes a run itself. This repository's
+//! own `.github/workflows/release.yml` must pin its builds to the lock files
+//! and make a release only on a tag push. Windows builds of both link the C
 //! runtime statically. None of them can run here, so the tests read their
 //! structure.
 
 // Tests unwrap on purpose: a failure is the assertion.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
 use std::process::Command;
@@ -42,15 +43,6 @@ fn workflow(relative: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn runs(job: &Value) -> Vec<&str> {
-    job["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|s| s["run"].as_str())
-        .collect()
-}
-
 #[test]
 fn freebsd_is_built_in_its_own_job() {
     for file in WORKFLOWS {
@@ -82,8 +74,28 @@ fn freebsd_is_built_in_its_own_job() {
     assert_eq!(gitea["jobs"]["build-freebsd"]["runs-on"], "freebsd");
 }
 
+/// The step of `job` with this name.
+fn step<'a>(job: &'a Value, name: &str) -> &'a Value {
+    job["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("no step {name:?}"))
+}
+
+/// The lines of the here-document that a script writes to artifacts.txt.
+fn artifact_lines(script: &str) -> Vec<&str> {
+    script
+        .lines()
+        .skip_while(|line| !line.starts_with("cat > artifacts.txt <<EOF"))
+        .skip(1)
+        .take_while(|line| *line != "EOF")
+        .collect()
+}
+
 #[test]
-fn publish_waits_for_freebsd_and_passes_all_sixteen_artifacts() {
+fn publish_waits_for_freebsd_and_lists_all_sixteen_artifacts() {
     for file in WORKFLOWS {
         let wf = workflow(file);
         let publish = &wf["jobs"]["publish"];
@@ -96,12 +108,98 @@ fn publish_waits_for_freebsd_and_passes_all_sixteen_artifacts() {
         assert!(needs.contains(&"build"), "{file}");
         assert!(needs.contains(&"build-freebsd"), "{file}");
 
-        let script = runs(publish).join("\n");
-        assert_eq!(script.matches("--artifact ").count(), 16, "{file}");
-        for kind in ["launcher:bsd:x86_64=", "prestarter:bsd:x86_64="] {
-            assert!(script.contains(kind), "{file}: {kind}");
+        // artifacts.txt is a contract with servers that publish a run
+        // themselves: one `--artifact` value per line, its path within the
+        // folder `release-<os>-<arch>` of the workflow artifact.
+        let lines = artifact_lines(
+            step(publish, "List the release files")["run"]
+                .as_str()
+                .unwrap(),
+        );
+        assert_eq!(lines.len(), 16, "{file}");
+        for line in &lines {
+            let (spec, path) = line.split_once('=').unwrap();
+            let [kind, os, arch] = spec.split(':').collect::<Vec<_>>()[..] else {
+                panic!("{file}: {line}");
+            };
+            let exe = if os == "windows" { ".exe" } else { "" };
+            let name = match kind {
+                "launcher" => format!("$l{exe}"),
+                "prestarter" => format!("$p{exe}"),
+                "launcher_appimage" => "$l.AppImage".to_owned(),
+                "prestarter_appimage" => "$p.AppImage".to_owned(),
+                _ => panic!("{file}: {line}"),
+            };
+            assert_eq!(path, format!("release-{os}-{arch}/{name}"), "{file}");
         }
-        assert!(script.contains("downloads/$p-bsd-x86_64"), "{file}");
+        for line in [
+            "launcher:bsd:x86_64=release-bsd-x86_64/$l",
+            "prestarter:bsd:x86_64=release-bsd-x86_64/$p",
+        ] {
+            assert!(lines.contains(&line), "{file}: {line}");
+        }
+
+        // The publisher takes exactly those lines, in the folder of the
+        // download.
+        let publish_step = step(publish, "Publish the release");
+        let script = publish_step["run"].as_str().unwrap();
+        assert!(script.contains("done < artifacts.txt"), "{file}");
+        assert!(
+            script.contains(r#"args+=(--artifact "${line%%=*}=artifacts/${line#*=}")"#),
+            "{file}"
+        );
+        assert_eq!(script.matches("--artifact").count(), 1, "{file}");
+        let downloads = step(publish, "Collect the prestarter downloads")["run"]
+            .as_str()
+            .unwrap();
+        assert!(downloads.contains("downloads/$p-bsd-x86_64"), "{file}");
+    }
+}
+
+/// Without the variable `EQUIL_STORAGE` the workflow builds and uploads, but
+/// publishes nothing: the steps that need the repository, the publisher or
+/// the keys run only with it, and the artifacts go up in every run.
+#[test]
+fn publish_runs_only_with_a_storage_and_the_artifacts_always_go_up() {
+    let only_with_storage = [
+        "Check out the submodules",
+        "Install rustup",
+        "Install toolchain from rust-toolchain.toml",
+        "Install the publisher",
+        "Publish the release",
+    ];
+    for file in WORKFLOWS {
+        let wf = workflow(file);
+        let publish = &wf["jobs"]["publish"];
+        assert_eq!(
+            publish["env"]["EQUIL_STORAGE"], "${{ vars.EQUIL_STORAGE }}",
+            "{file}"
+        );
+        let mut uploads = Vec::new();
+        for s in publish["steps"].as_array().unwrap() {
+            let uses = s["uses"].as_str().unwrap_or("");
+            let needs_storage = uses.starts_with("actions/checkout@")
+                || only_with_storage.iter().any(|name| s["name"] == *name);
+            if needs_storage {
+                assert_eq!(s["if"], "env.EQUIL_STORAGE != ''", "{file}: {s}");
+            } else {
+                assert!(s.get("if").is_none(), "{file}: {s}");
+            }
+            if uses.starts_with("actions/upload-artifact@") {
+                uploads.push((
+                    s["with"]["name"].as_str().unwrap(),
+                    s["with"]["path"].as_str().unwrap(),
+                ));
+            }
+        }
+        assert_eq!(
+            uploads,
+            [
+                ("prestarter-downloads", "downloads/"),
+                ("release-artifacts", "artifacts.txt")
+            ],
+            "{file}"
+        );
     }
 }
 

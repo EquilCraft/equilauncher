@@ -326,10 +326,13 @@ jobs:
       AWS_REGION: ${{ secrets.AWS_REGION }}
       AWS_ENDPOINT: ${{ secrets.AWS_ENDPOINT }}
     steps:
+      # Only publishing needs the repository: the publisher comes from it.
       - uses: actions/checkout@v5
+        if: env.EQUIL_STORAGE != ''
 
       # A private equilauncher needs the secret EQUILAUNCHER_SSH_KEY: see RELEASE.md.
       - name: Check out the submodules
+        if: env.EQUIL_STORAGE != ''
         env:
           EQUILAUNCHER_SSH_KEY: ${{ secrets.EQUILAUNCHER_SSH_KEY }}
         run: |
@@ -350,9 +353,11 @@ jobs:
           git submodule update --init --recursive
 
       - name: Install toolchain from rust-toolchain.toml
+        if: env.EQUIL_STORAGE != ''
         run: rustup show
 
       - name: Install the publisher
+        if: env.EQUIL_STORAGE != ''
         run: cargo install --locked --path equilauncher/crates/equil-publisher
 
       - uses: actions/download-artifact@v8
@@ -360,30 +365,50 @@ jobs:
           pattern: release-*
           path: artifacts
 
-      - name: Publish the release
+      # One `--artifact` value of publish-launcher per line, the path within
+      # the folder of the workflow artifact. A server that publishes the run
+      # itself reads the same file: see RELEASE.md.
+      - name: List the release files
         run: |
           set -euo pipefail
-          a=artifacts
           l="$LAUNCHER_BIN"
           p="$PRESTARTER_BIN"
+          cat > artifacts.txt <<EOF
+          launcher:windows:x86_64=release-windows-x86_64/$l.exe
+          prestarter:windows:x86_64=release-windows-x86_64/$p.exe
+          launcher:macos:arm64=release-macos-arm64/$l
+          prestarter:macos:arm64=release-macos-arm64/$p
+          launcher:macos:x86_64=release-macos-x86_64/$l
+          prestarter:macos:x86_64=release-macos-x86_64/$p
+          launcher:linux:x86_64=release-linux-x86_64/$l
+          launcher_appimage:linux:x86_64=release-linux-x86_64/$l.AppImage
+          prestarter:linux:x86_64=release-linux-x86_64/$p
+          prestarter_appimage:linux:x86_64=release-linux-x86_64/$p.AppImage
+          launcher:linux:arm64=release-linux-arm64/$l
+          launcher_appimage:linux:arm64=release-linux-arm64/$l.AppImage
+          prestarter:linux:arm64=release-linux-arm64/$p
+          prestarter_appimage:linux:arm64=release-linux-arm64/$p.AppImage
+          launcher:bsd:x86_64=release-bsd-x86_64/$l
+          prestarter:bsd:x86_64=release-bsd-x86_64/$p
+          EOF
+          while IFS= read -r line; do
+            if [ ! -f "artifacts/${line#*=}" ]; then
+              echo "The release file ${line#*=} is missing." >&2
+              exit 1
+            fi
+          done < artifacts.txt
+          cat artifacts.txt
+
+      - name: Publish the release
+        if: env.EQUIL_STORAGE != ''
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r line; do
+            args+=(--artifact "${line%%=*}=artifacts/${line#*=}")
+          done < artifacts.txt
           equil-publisher publish-launcher \
-            --storage "$EQUIL_STORAGE" --build "$EQUIL_BUILD" \
-            --artifact "launcher:windows:x86_64=$a/release-windows-x86_64/$l.exe" \
-            --artifact "prestarter:windows:x86_64=$a/release-windows-x86_64/$p.exe" \
-            --artifact "launcher:macos:arm64=$a/release-macos-arm64/$l" \
-            --artifact "prestarter:macos:arm64=$a/release-macos-arm64/$p" \
-            --artifact "launcher:macos:x86_64=$a/release-macos-x86_64/$l" \
-            --artifact "prestarter:macos:x86_64=$a/release-macos-x86_64/$p" \
-            --artifact "launcher:linux:x86_64=$a/release-linux-x86_64/$l" \
-            --artifact "launcher_appimage:linux:x86_64=$a/release-linux-x86_64/$l.AppImage" \
-            --artifact "prestarter:linux:x86_64=$a/release-linux-x86_64/$p" \
-            --artifact "prestarter_appimage:linux:x86_64=$a/release-linux-x86_64/$p.AppImage" \
-            --artifact "launcher:linux:arm64=$a/release-linux-arm64/$l" \
-            --artifact "launcher_appimage:linux:arm64=$a/release-linux-arm64/$l.AppImage" \
-            --artifact "prestarter:linux:arm64=$a/release-linux-arm64/$p" \
-            --artifact "prestarter_appimage:linux:arm64=$a/release-linux-arm64/$p.AppImage" \
-            --artifact "launcher:bsd:x86_64=$a/release-bsd-x86_64/$l" \
-            --artifact "prestarter:bsd:x86_64=$a/release-bsd-x86_64/$p"
+            --storage "$EQUIL_STORAGE" --build "$EQUIL_BUILD" "${args[@]}"
 
       # The files that players download to install the project.
       - name: Collect the prestarter downloads
@@ -405,4 +430,10 @@ jobs:
         with:
           name: prestarter-downloads
           path: downloads/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts
+          path: artifacts.txt
           if-no-files-found: error

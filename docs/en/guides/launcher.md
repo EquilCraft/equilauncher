@@ -162,7 +162,7 @@ A release is announced by the backend, not by the publisher. In the answer of `G
 
 ### The CI
 
-The template brings the workflows for GitHub and for Gitea. Every push to `main` builds the launcher and the prestarter for each target, packages them, signs them when the signing secrets exist, and publishes the release with `publish-launcher`. The jobs, the runner labels (the Windows runner always needs the MSVC Build Tools with the Windows SDK, and the macOS runner needs Xcode or its command line tools), the secrets and the variables are in [RELEASE.md](../../../templates/launcher/RELEASE.md).
+The template brings the workflows for GitHub and for Gitea. Every push to `main` builds the launcher and the prestarter for each target, packages them, signs them when the signing secrets exist, and publishes the release with `publish-launcher`. Without the variable `EQUIL_STORAGE` it only builds, and a server of yours can publish the run from its artifacts, so the signing key never goes to the CI. The jobs, the runner labels (the Windows runner always needs the MSVC Build Tools with the Windows SDK, and the macOS runner needs Xcode or its command line tools), the secrets and the variables, a private `equilauncher` and publishing from your own server are in [RELEASE.md](../../../templates/launcher/RELEASE.md).
 
 ### Code signing
 
