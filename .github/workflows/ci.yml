@@ -65,7 +65,7 @@ jobs:
       - name: Check in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "14.3"
+          release: "14.5"
           usesh: true
           copyback: false
           envs: "EQUIL_TEST_OS_SECRET_STORE"

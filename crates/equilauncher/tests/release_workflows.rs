@@ -64,7 +64,7 @@ fn freebsd_is_built_in_its_own_job() {
         .iter()
         .find(|s| s["uses"] == "vmactions/freebsd-vm@v1")
         .unwrap();
-    assert_eq!(vm["with"]["release"], "14.3");
+    assert_eq!(vm["with"]["release"], "14.5");
     assert_eq!(
         vm["with"]["envs"],
         "EQUIL_BUILD LAUNCHER_BIN PRESTARTER_BIN"
@@ -415,7 +415,7 @@ fn release_builds_the_five_targets_and_freebsd() {
         .iter()
         .find(|s| s["uses"] == "vmactions/freebsd-vm@v1")
         .unwrap();
-    assert_eq!(freebsd["with"]["release"], "14.3");
+    assert_eq!(freebsd["with"]["release"], "14.5");
     assert_eq!(freebsd["with"]["envs"], "VERSION");
 }
 

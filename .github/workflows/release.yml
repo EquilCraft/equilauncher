@@ -143,7 +143,7 @@ jobs:
       - name: Build in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "14.3"
+          release: "14.5"
           usesh: true
           envs: "VERSION"
           prepare: |

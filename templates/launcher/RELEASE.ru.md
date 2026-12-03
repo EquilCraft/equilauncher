@@ -15,7 +15,7 @@
 | `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
 | `ubuntu-latest` (GitHub), `freebsd` (Gitea) | хостовая цель FreeBSD, `x86_64-unknown-freebsd` | `bsd`/`x86_64` |
 
-На GitHub `build-freebsd` (отображается как `build (bsd-x86_64)`) работает на `ubuntu-latest` и собирает внутри виртуальной машины FreeBSD 14.3 через `vmactions/freebsd-vm`. Он ставит системные библиотеки через `pkg`, а rustup его установщиком, собирает обе программы командой `cargo build --release` для хостовой цели и загружает `release-bsd-x86_64`. Ничего не упаковывается: FreeBSD получает голые бинарники. В Gitea такого действия нет, поэтому то же задание выполняется на вашем раннере с меткой `freebsd`.
+На GitHub `build-freebsd` (отображается как `build (bsd-x86_64)`) работает на `ubuntu-latest` и собирает внутри виртуальной машины FreeBSD 14.5 через `vmactions/freebsd-vm`. Он ставит системные библиотеки через `pkg`, а rustup его установщиком, собирает обе программы командой `cargo build --release` для хостовой цели и загружает `release-bsd-x86_64`. Ничего не упаковывается: FreeBSD получает голые бинарники. В Gitea такого действия нет, поэтому то же задание выполняется на вашем раннере с меткой `freebsd`.
 
 Каждый запуск `build` делает следующее:
 
@@ -106,11 +106,13 @@
 
 GitHub предоставляет все метки из таблицы. Для Gitea зарегистрируйте раннеры (`act_runner`) с метками `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` и `freebsd`. Раннеры Windows, macOS и FreeBSD должны работать на хосте (не в контейнере). Раннеру Windows всегда нужны Git Bash и MSVC Build Tools с Windows SDK: они нужны, чтобы собрать `x86_64-pc-windows-msvc`, а не только для signtool при подписи. Раннеру macOS нужен Xcode, а не только его инструменты командной строки: GPUI компилирует свои шейдеры Metal при сборке инструментом `metal` из Xcode. Xcode 26 и новее ставит этот инструмент отдельным компонентом (`xcodebuild -downloadComponent MetalToolchain`). Задания Gitea устанавливают rustup, если его нет в образе раннера. Gitea должна поддерживать версию 4 действий для артефактов, которую использует её workflow.
 
-Раннер `freebsd`: машина x86_64 с FreeBSD (проверенный релиз 14.3), на которой `act_runner` работает в режиме host. Всё нужное для сборки ставится через `pkg`:
+Раннер `freebsd`: машина x86_64 с FreeBSD (проверенный релиз 14.5), на которой `act_runner` работает в режиме host. Всё нужное для сборки ставится через `pkg`:
 
 ```sh
 pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf vulkan-loader wayland zstd
 ```
+
+Держите раннер на поддерживаемом релизе: `pkg` ставит пакеты, собранные для самого старого поддерживаемого релиза ветки, и в более старой базовой системе может не быть файлов, которых они ждут. На 14.3 `freetype2` запрашивает у pkg-config `bzip2.pc`, который базовая система ставит только начиная с 14.4, поэтому сборка останавливается на `yeslogic-fontconfig-sys`.
 
 Для JavaScript-действий (`actions/checkout`, `actions/upload-artifact`) на раннере нужен `node`, поставьте и его (`pkg install -y node`). Rustup устанавливается workflow, если его нет.
 

@@ -15,7 +15,7 @@ The `build` job runs once per target, on its own runner, and the `build-freebsd`
 | `ubuntu-22.04-arm` | `aarch64-unknown-linux-gnu` | `linux`/`arm64` |
 | `ubuntu-latest` (GitHub), `freebsd` (Gitea) | the host target of FreeBSD, `x86_64-unknown-freebsd` | `bsd`/`x86_64` |
 
-On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-latest` and builds inside a FreeBSD 14.3 virtual machine with `vmactions/freebsd-vm`. It installs the system libraries with `pkg` and rustup with its installer, builds both programs with `cargo build --release` for the host target, and uploads `release-bsd-x86_64`. It does not package anything: FreeBSD gets the plain binaries. On Gitea there is no such action, so the same job runs on your own runner with the label `freebsd`.
+On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-latest` and builds inside a FreeBSD 14.5 virtual machine with `vmactions/freebsd-vm`. It installs the system libraries with `pkg` and rustup with its installer, builds both programs with `cargo build --release` for the host target, and uploads `release-bsd-x86_64`. It does not package anything: FreeBSD gets the plain binaries. On Gitea there is no such action, so the same job runs on your own runner with the label `freebsd`.
 
 Each run of `build` does this:
 
@@ -106,11 +106,13 @@ Every job that needs `equilauncher/` checks the submodules out itself with `git 
 
 GitHub provides all the labels of the table. For Gitea, register runners (`act_runner`) with these labels: `ubuntu-22.04`, `ubuntu-22.04-arm`, `windows-latest`, `macos-latest` and `freebsd`. The Windows, macOS and FreeBSD runners must run on the host (not in a container). The Windows runner always needs Git Bash and the MSVC Build Tools with the Windows SDK: they link `x86_64-pc-windows-msvc`, not only provide signtool when you sign. The macOS runner needs Xcode, not only its command line tools: GPUI compiles its Metal shaders at build time with Xcode's `metal` tool. Xcode 26 and later install that tool as a separate component (`xcodebuild -downloadComponent MetalToolchain`). The Gitea jobs install rustup when the runner image lacks it. Gitea must support the version 4 artifact actions that its workflow uses.
 
-The `freebsd` runner is an x86_64 FreeBSD machine (14.3 is the tested release) that runs `act_runner` in host mode. Install what the build needs with `pkg`:
+The `freebsd` runner is an x86_64 FreeBSD machine (14.5 is the tested release) that runs `act_runner` in host mode. Install what the build needs with `pkg`:
 
 ```sh
 pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 libxcb libxkbcommon pkgconf vulkan-loader wayland zstd
 ```
+
+Keep the runner on a supported release: `pkg` installs packages built for the oldest supported release of the branch, and an older base system can lack files they expect. On 14.3, `freetype2` asks pkg-config for `bzip2.pc`, which the base system ships from 14.4 on, so the build stops in `yeslogic-fontconfig-sys`.
 
 The JavaScript actions (`actions/checkout`, `actions/upload-artifact`) need `node` on the runner, so install it too (`pkg install -y node`). Rustup is installed by the workflow when it is missing.
 
