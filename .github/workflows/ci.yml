@@ -42,17 +42,20 @@ jobs:
       - name: Clippy (root, equil-format embed)
         run: cargo clippy -p equil-format --features embed --all-targets -- -D warnings
       - name: Test (root)
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Format (prestarter)
+        if: ${{ !cancelled() }}
         working-directory: prestarter
         run: cargo fmt --all --check
       - name: Clippy (prestarter)
+        if: ${{ !cancelled() }}
         working-directory: prestarter
         run: cargo clippy --all-targets -- -D warnings
       - name: Test (prestarter)
+        if: ${{ !cancelled() }}
         working-directory: prestarter
-        run: cargo test
+        run: cargo test --no-fail-fast
 
   freebsd:
     name: checks (freebsd)
@@ -77,10 +80,10 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             rustup show
             cargo clippy --workspace --all-targets -- -D warnings
-            cargo test --workspace
+            cargo test --workspace --no-fail-fast
             cd prestarter
             cargo clippy --all-targets -- -D warnings
-            cargo test
+            cargo test --no-fail-fast
 
   filesystems:
     name: filesystems (${{ matrix.os }})
