@@ -220,7 +220,9 @@ async fn a_path_that_is_not_a_file_is_an_error() {
     assert!(!rel.ref_path().exists());
 }
 
-#[cfg(unix)]
+// APFS, the file system of macOS, refuses names that are not UTF-8 (EILSEQ),
+// so such a file cannot be made there.
+#[cfg(all(unix, not(target_vendor = "apple")))]
 #[tokio::test]
 async fn a_non_utf8_file_name_is_an_error() {
     use std::ffi::OsStr;

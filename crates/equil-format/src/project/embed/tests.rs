@@ -623,7 +623,9 @@ fn unusable_files_fail_naming_the_key_and_the_path() {
     );
 }
 
-#[cfg(unix)]
+// APFS, the file system of macOS, refuses names that are not UTF-8 (EILSEQ),
+// so such a file cannot be made there.
+#[cfg(all(unix, not(target_vendor = "apple")))]
 #[test]
 fn a_path_that_is_not_utf8_is_an_error() {
     use std::ffi::OsStr;
