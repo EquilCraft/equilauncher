@@ -28,6 +28,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 - Ctrl+A on a plugin route that no plugin draws selects in the main screen that the route shows, instead of doing nothing.
 - A manual run of the release workflow on a tag no longer creates a draft release; only the push of a tag does.
 - A refresh token that the OS secret store refuses, such as one over the Windows limit of 2560 bytes, no longer fails the login or the refresh: it is kept in `secrets.json` in the data directory and read first.
+- On macOS a second account that starts to play a profile no longer ends the game of the first one as tampered. Its alt copy clones the client on APFS, and macOS reports a file event for the source of a clone as well, which the running game's file watcher took for a change. On macOS the file watchers now stamp the paths they watch when they start (inode, size, mode, links, owner, modification and change time) and count an event only when its path no longer has its stamp; the change time moves with every change, so a change undone before the watcher looks still counts. Alt copies on APFS stay copy-on-write clones.
 
 ## [1.0.0] - 2026-11-26
 

@@ -3,11 +3,11 @@
 //!
 //! Folders listed in `linked` are directory links into the real client, so
 //! they are shared; everything else is cloned (copy-on-write where the file
-//! system supports it) or copied. On macOS it is always copied: an APFS clone
-//! reports an FSEvents event for its source too, and the tamper guard of the
-//! game running in the real client would take that for a change and kill
-//! it. The copy is deleted when the game ends. Deleting never follows a
-//! link: a link is removed as a link.
+//! system supports it) or copied. An APFS clone reports an FSEvents event for
+//! its source too; the watchers of the game running in the real client leave
+//! it out, since the source is unchanged (see [`crate::verify`]). The copy is
+//! deleted when the game ends. Deleting never follows a link: a link is
+//! removed as a link.
 //!
 //! Layout: `alts/<id>-<uuid>/` is the copy and `alts/<id>-<uuid>.lock` is
 //! locked exclusively for as long as the copy is in use, so that a leftover
@@ -22,7 +22,7 @@ use equil_format::paths::{ProfileId, RelPath};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-use crate::copy::{clone_or_copy_file, copy_file};
+use crate::copy::clone_or_copy_file;
 use crate::data_dir::Layout;
 use crate::locks::{FileLock, LockError, try_lock_path};
 
@@ -207,15 +207,10 @@ fn copy_tree(source: &Path, target: &Path, skip: &[PathBuf]) -> Result<(), AltEr
     Ok(())
 }
 
-/// Clones or copies one file; on macOS copies it (see the module docs). A
-/// failure may come from either side, so the error names both paths.
+/// Clones or copies one file. A failure may come from either side, so the
+/// error names both paths.
 fn copy_file_to(from: &Path, to: &Path) -> Result<(), AltError> {
-    let result = if cfg!(target_os = "macos") {
-        copy_file(from, to)
-    } else {
-        clone_or_copy_file(from, to)
-    };
-    result.map_err(|source| AltError::Copy {
+    clone_or_copy_file(from, to).map_err(|source| AltError::Copy {
         from: from.to_owned(),
         to: to.to_owned(),
         source,
