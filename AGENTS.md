@@ -58,6 +58,7 @@ Later, not now: production backend, HTTP/3, Lua.
 - BLAKE3 for files; Ed25519 signatures.
 - Full re-hash on every publish.
 - Verify on Play, selected profile only. No mtime caching; only the file watcher may skip re-hashing.
+  - Exception, macOS only (`crates/equil-core/src/verify/stamp.rs`): a watcher may dismiss an event on a path whose lstat stamp (dev, ino, mode, nlink, owner, size, mtime, ctime) is unchanged since its watch began. Stamps are taken only on the device where a clone works, so never on FAT or exFAT. A stamp only dismisses events: it caches no hash and never makes Play skip hashing. Why: XNU's `clonefile` emits an FSEvents event for the source of an APFS clone, so cloning an alt copy killed the game running in the real client. Removing the stamps brings that back (e2e `a_runtime_used_by_an_alt_copy_is_not_changed`, `one_launcher_runs_several_games`).
 - No server of ours.
 - Our own profile format, not Mojang's version JSON.
 
