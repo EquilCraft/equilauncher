@@ -1,4 +1,5 @@
-//! Alt copies and data moves on every file system of the M9 matrix.
+//! Alt copies, data moves and the tamper guard on every file system of the M9
+//! matrix.
 //!
 //! `EQUIL_FS_DIRS` lists the directories to run in (the OS path-list syntax);
 //! unset or empty means the system temp dir only. The scripts in
@@ -8,9 +9,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use equil_core::alt::{AltWarning, cleanup_leftovers, create, links_supported};
 use equil_core::data_dir::{InstanceLock, Layout, move_data};
+use equil_core::verify::{TamperGuard, WatchSet};
 use equil_format::manifest::Linked;
 use equil_format::paths::{ProfileId, RelPath};
 
@@ -186,6 +189,39 @@ fn assert_content(root: &Path) {
     assert_eq!(fs::read(root.join("run.sh")).unwrap(), b"#!/bin/sh\n");
 }
 
+/// A strict file changed in place and given back its size and modification
+/// time is reported. Where the watchers compare stamps (macOS), FAT and exFAT
+/// keep no change time that would show it.
+fn check_guard_sees_an_undone_change(dir: &Path) {
+    let root = dir.canonicalize().unwrap().join("guard");
+    let jar = root.join("mods/fun.jar");
+    write(&jar, b"fun");
+    let mtime = fs::metadata(&jar).unwrap().modified().unwrap();
+    let set = WatchSet {
+        roots: vec![root.clone()],
+        filters: vec![root.join("mods")],
+    };
+    let (guard, mut rx) = TamperGuard::start(&set).unwrap();
+
+    fs::write(&jar, b"FUN").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&jar)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !seen.contains(&jar) && Instant::now() < deadline {
+        while let Ok(path) = rx.try_recv() {
+            seen.push(path);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(guard);
+    assert!(seen.contains(&jar), "{}: {seen:?}", dir.display());
+}
+
 #[test]
 fn alt_copies_and_data_moves_work_in_every_directory() {
     for dir in fs_dirs() {
@@ -211,5 +247,13 @@ fn alt_copies_and_data_moves_work_in_every_directory() {
             check_cleanup_keeps_link_targets(root);
         }
         check_move_data(root);
+    }
+}
+
+#[test]
+fn the_tamper_guard_sees_an_undone_change_in_every_directory() {
+    for dir in fs_dirs() {
+        let fresh = tempfile::tempdir_in(&dir).unwrap();
+        check_guard_sees_an_undone_change(fresh.path());
     }
 }

@@ -1,14 +1,24 @@
 //! Remembering that a profile was verified, and watching for tampering.
 //!
 //! Both rely on OS file notifications over the strict paths and the Java
-//! runtime, never on file times. The cache lives in memory only: after a
-//! restart the first Play hashes everything again.
+//! runtime, never on file times alone. The cache lives in memory only: after
+//! a restart the first Play hashes everything again.
 //!
 //! On macOS a new FSEvents stream can still report changes made just before
 //! it started: the kernel hands them to `fseventsd` late, and they get event
 //! ids after the stream's "now". A watch started right after a sync would
 //! see the sync's own writes. So there a watcher writes a marker file into
 //! its first root and counts only the events that come after the marker's.
+//!
+//! FSEvents also reports events that change nothing. XNU's `clonefile` adds
+//! an event for the source of an APFS clone as well as for the clone, and an
+//! alt copy clones the client of a running game. So on macOS, when a file can
+//! be cloned in its first root, a watcher stamps every path under its filters
+//! on that device before it starts (see [`stamp`]) and does not count an
+//! event on a path whose stamp is still the same: the change time in a stamp
+//! moves with every change, also one undone since, and no program can set it
+//! back. A rescan event always counts, since it stands for changes under its
+//! path that the path's own stamp cannot show.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -29,9 +39,26 @@ use uuid::Uuid;
 use crate::data_dir::Layout;
 use crate::sync::ModSelection;
 
-/// Whether a new watcher waits for its marker before it counts events: only
-/// FSEvents reports changes from before the watch began.
-const SETTLE: bool = cfg!(target_os = "macos");
+mod stamp;
+
+use stamp::{Snapshot, cloning_device};
+
+/// What a watcher does about the quirks of FSEvents (see the module docs).
+#[derive(Debug, Clone, Copy)]
+struct Quirks {
+    /// Wait for the event of a marker before counting events: only FSEvents
+    /// reports changes from before the watch began.
+    settle: bool,
+    /// Count no event on a path whose stamp is still the same: only FSEvents
+    /// reports events that change nothing.
+    stamps: bool,
+}
+
+/// The quirks of this OS's backend.
+const QUIRKS: Quirks = Quirks {
+    settle: cfg!(target_os = "macos"),
+    stamps: cfg!(target_os = "macos"),
+};
 /// How long a watcher waits for the event of its marker. After that it
 /// counts every event, as a watcher without a marker does.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -61,6 +88,12 @@ impl WatchSet {
     fn counts(&self, path: &Path) -> bool {
         self.filters.iter().any(|f| path.starts_with(f))
     }
+}
+
+/// Whether an event on `path` counts: the path is under a filter, and the
+/// event is a rescan or the path's stamp in `snapshot` no longer holds.
+fn counts(set: &WatchSet, snapshot: Option<&Snapshot>, rescan: bool, path: &Path) -> bool {
+    set.counts(path) && (rescan || !snapshot.is_some_and(|s| s.unchanged(path)))
 }
 
 /// Resolves links in `path`, also when its tail does not exist yet: the
@@ -113,18 +146,26 @@ pub fn watch_set(
 
 /// Starts a watcher over `set.roots`. `on_hit` gets the path of every counted
 /// event, or `None` when the event has no path or the backend reports an
-/// error, since then something may have been missed. With `settle`, events
-/// before the one of the watcher's marker do not count (see the module docs);
-/// the call then blocks until that event has come, at most
-/// [`SETTLE_TIMEOUT`].
+/// error, since then something may have been missed. With `quirks.settle`,
+/// events before the one of the watcher's marker do not count (see the module
+/// docs); the call then blocks until that event has come, at most
+/// [`SETTLE_TIMEOUT`]. With `quirks.stamps`, where a file can be cloned in the
+/// first root, an event on a path that is still as it was when the call began
+/// does not count.
 fn start_watcher(
     set: &WatchSet,
-    settle: bool,
+    quirks: Quirks,
     mut on_hit: impl FnMut(Option<PathBuf>) + Send + 'static,
 ) -> Result<RecommendedWatcher, VerifyError> {
+    // Before the watch: a change after its start must not be in the stamps.
+    let snapshot = quirks
+        .stamps
+        .then(|| set.roots.first().and_then(|root| cloning_device(root)))
+        .flatten()
+        .map(|dev| Snapshot::take(&set.filters, dev));
     let filters = set.clone();
     let marker: OsString = format!("{MARKER_PREFIX}{}", Uuid::new_v4().simple()).into();
-    let armed = Arc::new(AtomicBool::new(!settle));
+    let armed = Arc::new(AtomicBool::new(!quirks.settle));
     let (marker_seen, marker_rx) = std_mpsc::channel();
     let handler_marker = marker.clone();
     let handler_armed = Arc::clone(&armed);
@@ -156,8 +197,9 @@ fn start_watcher(
         if event.paths.is_empty() {
             return on_hit(None);
         }
+        let rescan = event.need_rescan();
         for path in event.paths {
-            if filters.counts(&path) {
+            if counts(&filters, snapshot.as_ref(), rescan, &path) {
                 on_hit(Some(path));
             }
         }
@@ -174,7 +216,7 @@ fn start_watcher(
                 source,
             })?;
     }
-    if settle {
+    if quirks.settle {
         wait_for_marker(set.roots.first(), &marker, &marker_rx);
         armed.store(true, Ordering::SeqCst);
     }
@@ -248,7 +290,7 @@ impl VerifyCache {
     ) -> Result<(), VerifyError> {
         let dirty = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&dirty);
-        let watcher = start_watcher(watch, SETTLE, move |_| {
+        let watcher = start_watcher(watch, QUIRKS, move |_| {
             flag.store(true, Ordering::SeqCst);
         })?;
         let entry = Entry {
@@ -291,7 +333,7 @@ impl TamperGuard {
         let (tx, rx) = mpsc::unbounded_channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let handler_stopped = Arc::clone(&stopped);
-        let watcher = start_watcher(watch, SETTLE, move |path| {
+        let watcher = start_watcher(watch, QUIRKS, move |path| {
             if let Some(path) = path
                 && !handler_stopped.load(Ordering::SeqCst)
             {
@@ -335,7 +377,11 @@ mod tests {
         };
         let (tx, rx) = std_mpsc::channel();
         let started = Instant::now();
-        let watcher = start_watcher(&set, true, move |path| {
+        let quirks = Quirks {
+            settle: true,
+            stamps: false,
+        };
+        let watcher = start_watcher(&set, quirks, move |path| {
             let _ = tx.send(path);
         })
         .unwrap();
@@ -380,28 +426,6 @@ mod tests {
         (watcher, raw)
     }
 
-    #[cfg(unix)]
-    fn describe(meta: &fs::Metadata) -> String {
-        use std::os::unix::fs::MetadataExt;
-        format!(
-            "dev {} ino {} mode {:o} nlink {} size {} mtime {}.{:09} ctime {}.{:09}",
-            meta.dev(),
-            meta.ino(),
-            meta.mode(),
-            meta.nlink(),
-            meta.size(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec()
-        )
-    }
-
-    #[cfg(not(unix))]
-    fn describe(meta: &fs::Metadata) -> String {
-        format!("{meta:?}")
-    }
-
     /// Copying a watched file out of the watch changes nothing and is not
     /// reported, also where the copy is a clone: an alt copy is made from
     /// the client of a running game.
@@ -424,15 +448,13 @@ mod tests {
             filters: vec![libraries.clone(), mods],
         };
         let (tx, rx) = std_mpsc::channel();
-        let watcher = start_watcher(&set, SETTLE, move |path| {
+        let watcher = start_watcher(&set, QUIRKS, move |path| {
             let _ = tx.send(path);
         })
         .unwrap();
         let (raw_watcher, raw) = record_raw(&root);
 
-        let before = describe(&fs::symlink_metadata(&lib).unwrap());
         crate::copy::clone_or_copy_file(&lib, &base.join("clone.jar")).unwrap();
-        let after = describe(&fs::symlink_metadata(&lib).unwrap());
         // Events come in order: once the canary's has come, so has the clone's.
         fs::write(&canary, b"changed").unwrap();
         let mut seen = Vec::new();
@@ -448,7 +470,75 @@ mod tests {
         assert!(seen.contains(&Some(canary.clone())), "{seen:?}");
         assert!(
             !seen.iter().flatten().any(|p| p.starts_with(&libraries)),
-            "{seen:?}\nsource before the clone: {before}\nsource after the clone: {after}\nraw events: {raw:#?}"
+            "{seen:?}\nthe backend reported: {raw:#?}"
         );
+    }
+
+    /// Stamps on the backend of this OS: every change is still reported,
+    /// also a new file.
+    #[test]
+    fn a_watcher_with_stamps_still_reports_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let strict = root.join("mods");
+        fs::create_dir_all(&strict).unwrap();
+        let changed = strict.join("fun.jar");
+        fs::write(&changed, b"fun").unwrap();
+        let set = WatchSet {
+            roots: vec![root.clone()],
+            filters: vec![strict.clone()],
+        };
+        let (tx, rx) = std_mpsc::channel();
+        let quirks = Quirks {
+            settle: QUIRKS.settle,
+            stamps: true,
+        };
+        let watcher = start_watcher(&set, quirks, move |path| {
+            let _ = tx.send(path);
+        })
+        .unwrap();
+
+        fs::write(&changed, b"hacked").unwrap();
+        let added = strict.join("cheat.jar");
+        fs::write(&added, b"cheat").unwrap();
+        let wanted = [Some(changed), Some(added)];
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !wanted.iter().all(|w| seen.contains(w)) && Instant::now() < deadline {
+            if let Ok(path) = rx.recv_timeout(Duration::from_millis(50)) {
+                seen.push(path);
+            }
+        }
+        drop(watcher);
+        assert!(wanted.iter().all(|w| seen.contains(w)), "{seen:?}");
+    }
+
+    /// An event on a path under a filter is left out only when the path's
+    /// stamp still holds and the event is no rescan.
+    #[cfg(unix)]
+    #[test]
+    fn only_an_unchanged_path_outside_a_rescan_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let strict = root.join("libraries");
+        fs::create_dir_all(&strict).unwrap();
+        let lib = strict.join("lib.jar");
+        fs::write(&lib, b"library").unwrap();
+        let outside = root.join("options.txt");
+        fs::write(&outside, b"fov=70").unwrap();
+        let set = WatchSet {
+            roots: vec![root.clone()],
+            filters: vec![strict.clone()],
+        };
+        let dev = std::os::unix::fs::MetadataExt::dev(&fs::metadata(&root).unwrap());
+        let snapshot = Snapshot::take(&set.filters, dev);
+
+        assert!(!counts(&set, Some(&snapshot), false, &lib));
+        assert!(!counts(&set, Some(&snapshot), false, &strict));
+        assert!(counts(&set, Some(&snapshot), true, &lib));
+        assert!(counts(&set, None, false, &lib));
+        assert!(!counts(&set, Some(&snapshot), true, &outside));
+        fs::write(&lib, b"hacked library").unwrap();
+        assert!(counts(&set, Some(&snapshot), false, &lib));
     }
 }
