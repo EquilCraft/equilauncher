@@ -83,6 +83,8 @@ The release is a draft, so nobody sees it yet. Open it on GitHub and check:
 
 - the notes are the section of `CHANGELOG.md`.
 
+The Windows binaries link the C runtime statically (`.cargo/config.toml` in the root), so they run on a Windows without the Visual C++ Redistributable.
+
 Then publish it:
 
 ```sh

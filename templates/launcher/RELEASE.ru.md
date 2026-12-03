@@ -20,7 +20,7 @@
 Каждый запуск `build` делает следующее:
 
 1. Клонирует репозиторий вместе с подмодулями (`equilauncher/`) и ставит тулчейн из `rust-toolchain.toml`.
-2. Собирает лаунчер (`cargo build --release --target <цель>`) и престартер (то же, с `--manifest-path prestarter/Cargo.toml`).
+2. Собирает лаунчер (`cargo build --release --target <цель>`) и престартер (то же, с `--manifest-path prestarter/Cargo.toml`). На Windows обе программы компонуют среду выполнения C статически: см. [Среда выполнения C на Windows](#среда-выполнения-c-на-windows).
 3. На Linux упаковывает обе программы в AppImage (`launcher.AppImage`, `prestarter.AppImage`) через `linuxdeploy`, который кладёт в них несистемные библиотеки. Иконка: `branding/tray.png`.
 4. На macOS кладёт престартер в `prestarter.app` (`Contents/MacOS` и `Info.plist`) и упаковывает его в `prestarter.app.zip`.
 5. Подписывает, как описано ниже, только те шаги, для которых заданы секреты.
@@ -96,6 +96,12 @@ pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 lib
 ```
 
 Для JavaScript-действий (`actions/checkout`, `actions/upload-artifact`) на раннере нужен `node`, поставьте и его (`pkg install -y node`). Rustup устанавливается workflow, если его нет.
+
+## Среда выполнения C на Windows
+
+`.cargo/config.toml` в корне репозитория встраивает среду выполнения C для Windows (среду MSVC и Universal CRT) в `launcher.exe` и `prestarter.exe`: он передаёт `-C target-feature=+crt-static` каждой сборке для `x86_64-pc-windows-msvc`, и тогда крейт `cc` собирает C-код зависимостей тоже под статическую среду (`/MT`). Поэтому программам нужны только DLL, которые есть в самой Windows, и они запускаются на Windows без Visual C++ Redistributable. Важнее всего это для престартера, первой программы, которую запускает новый игрок.
+
+Cargo читает этот файл, когда работает в корне или в папке ниже, поэтому он действует на обе сборки workflow (в том числе на сборку престартера с `--manifest-path prestarter/Cargo.toml`) и на вашу собственную сборку в `prestarter/`. Не удаляйте файл. `RUSTFLAGS` и `CARGO_ENCODED_RUSTFLAGS` заменяют его флаги: если вы задаёте одну из них для сборки под Windows, добавьте в неё `-C target-feature=+crt-static`.
 
 ## Что публикуется и куда
 

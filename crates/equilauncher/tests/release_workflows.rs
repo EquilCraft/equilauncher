@@ -1,8 +1,9 @@
 //! The release workflows of the launcher template must build and publish
 //! FreeBSD and verify the macOS signatures, and this repository's own
 //! `.github/workflows/release.yml` must pin its builds to the lock files and
-//! make a release only on a tag push. None of them can run here, so the tests
-//! read their structure.
+//! make a release only on a tag push. Windows builds of both link the C
+//! runtime statically. None of them can run here, so the tests read their
+//! structure.
 
 // Tests unwrap on purpose: a failure is the assertion.
 #![allow(clippy::unwrap_used)]
@@ -128,6 +129,42 @@ fn ci_workflow_checks_freebsd() {
 }
 
 const RELEASE: &str = ".github/workflows/release.yml";
+
+/// The text of a file; `relative` is from the repository root.
+fn text(relative: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(relative),
+    )
+    .unwrap()
+}
+
+/// The Windows programs link the C runtime statically, so they start without
+/// the Visual C++ Redistributable: `.cargo/config.toml` of the repository and
+/// of the launcher template says so for both workspaces of each. `RUSTFLAGS`
+/// and `CARGO_ENCODED_RUSTFLAGS` would replace those flags, so no release
+/// workflow sets rustflags at all.
+#[test]
+fn windows_builds_link_the_c_runtime_statically() {
+    for config in [
+        ".cargo/config.toml",
+        "templates/launcher/.cargo/config.toml",
+    ] {
+        let config_text = text(config);
+        let (_, section) = config_text
+            .split_once("[target.x86_64-pc-windows-msvc]\n")
+            .unwrap();
+        assert_eq!(
+            section.lines().next(),
+            Some(r#"rustflags = ["-C", "target-feature=+crt-static"]"#),
+            "{config}"
+        );
+    }
+    for file in WORKFLOWS.into_iter().chain([RELEASE]) {
+        assert!(!text(file).contains("RUSTFLAGS"), "{file}");
+    }
+}
 
 /// Every script of a job: its `run` steps and the `run` of a VM action.
 fn scripts(job: &Value) -> String {

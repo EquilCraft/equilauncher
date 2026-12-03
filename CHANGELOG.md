@@ -20,6 +20,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 ### Fixed
 
+- The Windows programs link the C runtime statically (`-C target-feature=+crt-static`, set in `.cargo/config.toml` of the repository and of the launcher template), so they start on a Windows without the Visual C++ Redistributable. Before, `VCRUNTIME140.dll` was missing there and the prestarter, the first program a new player runs, did not start. This covers the launcher and the prestarter of the template and the publisher and the demo of a release. A project made from the launcher template copies `.cargo/config.toml` from the template.
 - The errors of an unreadable stored secret name their store: the file and the cause, the Credential Manager, or the failed probe of the OS store. When the OS store refuses a value and the file fails too, the refusal is logged with the key, the file path and both errors, never the value.
 - On Unix a data path too long for `launcher.sock` no longer puts the fallback socket directly in the runtime directory, where another local user could take its name. The socket now lives in `equilauncher-<tag>/` there, a directory that only the owner can open, and the launcher and the prestarter refuse a directory that is a link, belongs to another user or is open to the group or others.
 - Ctrl+A on a plugin route that no plugin draws selects in the main screen that the route shows, instead of doing nothing.

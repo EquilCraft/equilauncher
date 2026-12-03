@@ -12,6 +12,7 @@ src/main.rs             лаунчер: Launcher::new(..).plugin(..).run()
 plugins/example/        пример плагина (крейт рабочего пространства)
 prestarter/             престартер: отдельное рабочее пространство, читает ../launcher.toml
 rust-toolchain.toml     тулчейн Rust из репозитория лаунчера
+.cargo/config.toml      встраивает среду выполнения C в программы для Windows (RELEASE.ru.md)
 equilauncher/           git-сабмодуль: репозиторий лаунчера
 .github/workflows/      workflow выпуска для GitHub
 .gitea/workflows/       workflow выпуска для Gitea

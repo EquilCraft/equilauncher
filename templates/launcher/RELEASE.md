@@ -20,7 +20,7 @@ On GitHub, `build-freebsd` (shown as `build (bsd-x86_64)`) runs on `ubuntu-lates
 Each run of `build` does this:
 
 1. Checks out the repository with its submodules (`equilauncher/`) and installs the toolchain from `rust-toolchain.toml`.
-2. Builds the launcher (`cargo build --release --target <target>`) and the prestarter (the same, with `--manifest-path prestarter/Cargo.toml`).
+2. Builds the launcher (`cargo build --release --target <target>`) and the prestarter (the same, with `--manifest-path prestarter/Cargo.toml`). On Windows both link the C runtime statically: see [Windows C runtime](#windows-c-runtime).
 3. On Linux, packages both programs as AppImages (`launcher.AppImage`, `prestarter.AppImage`) with `linuxdeploy`, which bundles their non-system libraries. The icon is `branding/tray.png`.
 4. On macOS, wraps the prestarter in `prestarter.app` (`Contents/MacOS` and an `Info.plist`) and zips it as `prestarter.app.zip`.
 5. Signs, as described below, only the steps whose secrets are set.
@@ -96,6 +96,12 @@ pkg install -y alsa-lib bash cmake curl fontconfig freetype2 git glib libX11 lib
 ```
 
 The JavaScript actions (`actions/checkout`, `actions/upload-artifact`) need `node` on the runner, so install it too (`pkg install -y node`). Rustup is installed by the workflow when it is missing.
+
+## Windows C runtime
+
+`.cargo/config.toml` in the root of the repository links the C runtime of Windows (the MSVC runtime and the Universal CRT) into `launcher.exe` and `prestarter.exe`: it gives `-C target-feature=+crt-static` to every build for `x86_64-pc-windows-msvc`, and the `cc` crate then builds the C code of the dependencies for the static runtime too (`/MT`). So the programs need only DLLs that come with Windows and start on a Windows without the Visual C++ Redistributable. That matters most for the prestarter, the first program a new player runs.
+
+Cargo reads the file when it runs in the root or in a folder below it, so it covers both builds of the workflow (the prestarter's `--manifest-path prestarter/Cargo.toml` included) and a build of your own in `prestarter/`. Keep the file. `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` take the place of its flags: if you set either for a Windows build, add `-C target-feature=+crt-static` to it.
 
 ## What is published and where
 

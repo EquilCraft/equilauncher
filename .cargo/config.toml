@@ -1,0 +1,7 @@
+# Windows: link the C runtime (the MSVC CRT and the Universal CRT) into the
+# programs, so they start without the Visual C++ Redistributable. The cc crate
+# then builds the C code of the dependencies for it too (/MT). Cargo reads this
+# file when it runs here or in a directory below, such as prestarter/.
+# RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS take the place of these flags.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

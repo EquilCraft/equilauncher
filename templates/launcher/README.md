@@ -12,6 +12,7 @@ src/main.rs             the launcher: Launcher::new(..).plugin(..).run()
 plugins/example/        an example plugin (a crate of the workspace)
 prestarter/             the prestarter: a workspace of its own, reads ../launcher.toml
 rust-toolchain.toml     the Rust toolchain of the launcher's repository
+.cargo/config.toml      links the C runtime into the Windows programs (RELEASE.md)
 equilauncher/           git submodule: the repository of the launcher
 .github/workflows/      the release workflow for GitHub
 .gitea/workflows/       the release workflow for Gitea
