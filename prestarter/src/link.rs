@@ -516,11 +516,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_launcher_exiting_with_127_is_a_conflict() {
+    async fn a_launcher_exiting_with_127_is_a_conflict_on_linux_only() {
         let dir = tempfile::tempdir().unwrap();
         let script = stub_script(dir.path(), "launcher", "exit 127\n");
         let mut child = launch(&script, false).unwrap();
-        assert!(child.conflict(Duration::from_secs(5)).await);
+        assert_eq!(
+            child.conflict(Duration::from_secs(5)).await,
+            cfg!(target_os = "linux")
+        );
     }
 
     #[tokio::test]
