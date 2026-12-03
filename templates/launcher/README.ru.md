@@ -16,6 +16,7 @@ equilauncher/           git-сабмодуль: репозиторий лаун�
 .github/workflows/      workflow выпуска для GitHub
 .gitea/workflows/       workflow выпуска для Gitea
 RELEASE.ru.md           как устроен workflow выпуска
+server/                 сборка выпуска на Linux-сервере вместо workflow (RELEASE.ru.md)
 ```
 
 Оставьте только папку workflow вашего хостинга. Логотип и цвета из примера придуманы для шаблона: замените их своими.
@@ -117,7 +118,7 @@ RELEASE.ru.md           как устроен workflow выпуска
 
 ## Выпуск из CI
 
-[RELEASE.ru.md](RELEASE.ru.md) описывает workflow, который собирает все цели, подписывает файлы, если заданы секреты, и публикует выпуск. Файлы игры публикуются из репозитория, созданного по [шаблону клиента](equilauncher/templates/client/README.ru.md).
+[RELEASE.ru.md](RELEASE.ru.md) описывает workflow, который собирает все цели, подписывает файлы, если заданы секреты, и публикует выпуск, а также сборку всех целей на одном Linux-сервере вместо него. Файлы игры публикуются из репозитория, созданного по [шаблону клиента](equilauncher/templates/client/README.ru.md).
 
 ## Два файла launcher.toml
 

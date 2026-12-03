@@ -16,6 +16,7 @@ equilauncher/           git submodule: the repository of the launcher
 .github/workflows/      the release workflow for GitHub
 .gitea/workflows/       the release workflow for Gitea
 RELEASE.md              how the release workflow works
+server/                 builds the release on a Linux server instead (RELEASE.md)
 ```
 
 Keep only the workflow folder of your host. The sample logo and colours are made up for the template: replace them with your own.
@@ -117,7 +118,7 @@ A plugin is a Rust crate compiled into the launcher. It implements the trait `eq
 
 ## Releasing from the CI
 
-[RELEASE.md](RELEASE.md) describes the workflow that builds every target, signs the files when you give it the secrets, and publishes the release. The files of the game are published from a repository made from [the client template](equilauncher/templates/client/README.md).
+[RELEASE.md](RELEASE.md) describes the workflow that builds every target, signs the files when you give it the secrets, and publishes the release, and how to build every target on one Linux server instead. The files of the game are published from a repository made from [the client template](equilauncher/templates/client/README.md).
 
 ## Two files named launcher.toml
 

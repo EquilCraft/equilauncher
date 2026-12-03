@@ -8,6 +8,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 - `ProfileInfo` has two optional keys, `maintenance` (boolean, default `false`, omitted when false) and `maintenance_message` (string, omitted when absent), in `docs/openapi.yaml`, `equil_api::wire::ProfileInfo` and the spec and guides in English and Russian.
 - The launcher marks a server under maintenance with an amber "техработы" tag in the list and shows a warning note under its version, with the backend's message or a line of its own.
+- The launcher template can build its release on one x86_64 Arch Linux server instead of the workflows: `server/setup.sh` installs the cross toolchains and sysroots once, and `server/build.sh` (started as root with `launcher-build`, at low priority and within CPU and memory limits) builds the launcher and the prestarter for Linux x86_64 and arm64 with AppImages (with zig, for glibc 2.17 and later), Windows x86_64, FreeBSD x86_64 and, with an Apple SDK that the owner provides, macOS arm64 and x86_64. It checks the programs, keeps each build with its number in a directory of its own and prints the `publish-launcher` command for it. See "Building on a server" in the template's `RELEASE.md`.
 - `cross/gpui-windows` holds GPUI's Windows shaders, compiled with Microsoft's `fxc.exe` under Wine, with the hashes of the sources they come from, for Windows builds on Linux (`GPUI_SHADERS_BYTES`); `cross/gpui-windows/shaders.sh` checks and regenerates them.
 
 ### Changed

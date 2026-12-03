@@ -164,6 +164,8 @@ A release is announced by the backend, not by the publisher. In the answer of `G
 
 The template brings the workflows for GitHub and for Gitea. Every push to `main` builds the launcher and the prestarter for each target, packages them, signs them when the signing secrets exist, and publishes the release with `publish-launcher`. The jobs, the runner labels (the Windows runner always needs the MSVC Build Tools with the Windows SDK, and the macOS runner needs Xcode or its command line tools), the secrets and the variables are in [RELEASE.md](../../../templates/launcher/RELEASE.md).
 
+Instead of the workflows, `server/build.sh` of the template builds all six targets by cross-compiling on one Linux server of yours, and `server/setup.sh` prepares that server. It signs nothing and prints the `publish-launcher` command instead of running it; macOS needs Apple's SDK, which you download yourself. See [Building on a server](../../../templates/launcher/RELEASE.md#building-on-a-server).
+
 ### Code signing
 
 Signing is optional, and it is done by the workflow when you give it the secrets. What it buys the player:

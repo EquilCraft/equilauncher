@@ -87,6 +87,20 @@ linuxdeploy continuous (AppImage, from GitHub releases)
 linuxdeploy-plugin-appimage continuous (AppImage, from GitHub releases)
 ```
 
+Server build of the launcher template (`templates/launcher/server`), set in `setup.sh`:
+```
+rustup-init, current (static.rust-lang.org, checked against its published sha256)
+cargo-xwin 0.24.2 (MSVC CRT and Windows SDK from Microsoft at build time)
+cargo-zigbuild 0.24.1 (Linux x86_64 and arm64, glibc 2.17 set in build.sh)
+zig 0.17.1 (ziglang.org tarball, sha256 pinned)
+apple-codesign 0.29.0 (rcodesign)
+appimagetool 1.9.1 (AppImage/appimagetool releases)
+type2-runtime 20251108 (AppImage/type2-runtime releases, x86_64 and aarch64)
+osxcross 088591f2d9551adb97133a09a37c119eb8ead99d (BUILD_FLAVOR=llvm)
+libxcb, libxkbcommon, libxkbcommon-x11 (Linux link libraries: the host's Arch packages for x86_64; Arch Linux ARM aarch64 packages, with glibc, libgcc, libxau and libxdmcp for the qemu checks, signed by key 68B3537F39A313B3E574D06777193F152BDBE6A6)
+FreeBSD 14.4-RELEASE base.txz and pkg FreeBSD:14:amd64/quarterly (sysroot of bsd-x86_64)
+```
+
 Windows shaders (`cross/gpui-windows/shaders.sh`):
 ```
 Microsoft.Windows.SDK.CPP 10.0.28000.3231 (NuGet; fxc.exe and d3dcompiler_47.dll, run with Wine)

@@ -164,6 +164,8 @@ equil-publisher publish-launcher --storage ./storage --key-file project.key \
 
 Шаблон содержит workflow для GitHub и для Gitea. Каждый push в `main` собирает лаунчер и престартер для каждой цели, упаковывает их, подписывает, если есть секреты подписи, и публикует релиз через `publish-launcher`. Задания, метки раннеров (раннеру Windows всегда нужны MSVC Build Tools с Windows SDK, а раннеру macOS нужны Xcode или его инструменты командной строки), секреты и переменные описаны в [RELEASE.ru.md](../../../templates/launcher/RELEASE.ru.md).
 
+Вместо workflow `server/build.sh` шаблона собирает все шесть целей кросс-компиляцией на одном вашем Linux-сервере, а `server/setup.sh` готовит этот сервер. Сборка ничего не подписывает и печатает команду `publish-launcher` вместо её запуска; для macOS нужен SDK Apple, который вы скачиваете сами. См. [Сборка на сервере](../../../templates/launcher/RELEASE.ru.md#сборка-на-сервере).
+
 ### Подпись кода
 
 Подпись необязательна, и её делает workflow, если дать ему секреты. Что она даёт игроку:

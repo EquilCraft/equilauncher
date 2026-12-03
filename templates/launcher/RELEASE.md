@@ -2,6 +2,8 @@
 
 Every push to `main` (and every manual run, `workflow_dispatch`) builds the launcher and the prestarter for each target, packages them, signs them when signing secrets exist, and publishes the release to your storage with `equil-publisher publish-launcher`. The workflow is `.github/workflows/release.yml` for GitHub and `.gitea/workflows/release.yml` for Gitea. They have the same jobs and steps and differ in the versions of the `actions/*` actions, in one extra Gitea-only step, "Install rustup", which installs rustup when the runner image lacks it, and in how FreeBSD is built (see below).
 
+Instead of the workflows, one Linux server of your own can build all six platforms by cross-compiling: see [Building on a server](#building-on-a-server).
+
 ## The workflow
 
 The `build` job runs once per target, on its own runner, and the `build-freebsd` job builds FreeBSD:
@@ -124,3 +126,98 @@ A new player installs the project with the prestarter. The workflow artifact `pr
 | `prestarter-linux-x86_64`, `prestarter-linux-arm64` | Linux, the plain binary |
 
 The names follow `PRESTARTER_BIN`. Workflow artifacts do not keep the executable bit, so tell Linux, macOS and FreeBSD players to run `chmod +x` on the AppImage or the plain binary. The `.app.zip` keeps it.
+
+## Building on a server
+
+`server/setup.sh` prepares an x86_64 Arch Linux server once, and `server/build.sh` then builds the launcher and the prestarter for all six platforms there: no Windows, macOS or FreeBSD machine and no hosted runner. The files are the same kinds as those of the workflows, and the build prints the `publish-launcher` command for them. It signs nothing and publishes nothing by itself.
+
+| Platform | How it is built |
+| --- | --- |
+| `linux`/`x86_64`, `linux`/`arm64` | `cargo zigbuild`: zig compiles the C code and links against the symbols of glibc 2.17, so the programs run on any glibc from 2.17 on (see [Linux libraries](#linux-libraries)). The AppImages are made with `appimagetool` and the type 2 runtime. |
+| `windows`/`x86_64` | `cargo xwin` (clang-cl, lld-link, and the MSVC CRT and Windows SDK that it downloads from Microsoft). GPUI's shaders come precompiled from `equilauncher/cross/gpui-windows`. |
+| `bsd`/`x86_64` | clang and lld against `base.txz` of FreeBSD 14.4 and the `pkg` packages of the libraries. |
+| `macos`/`arm64`, `macos`/`x86_64` | osxcross (its LLVM flavor, with `ld64.lld`) and Apple's SDK, which you provide. The linker signs the binaries ad hoc, which arm64 needs to run. The launcher compiles its Metal shaders when it starts (on every build of it, not only these), because Xcode's `metal` tool does not run on Linux. |
+
+Every download of the setup is checked: the Arch Linux packages by `pacman`, the Arch Linux ARM packages against the signatures of their build key, whose fingerprint `setup.sh` pins, the FreeBSD packages against their signed catalog, rustup against its published hash, the crates by Cargo, osxcross by its pinned commit, and the rest (zig among them) against a SHA-256 in `setup.sh`.
+
+### Setting up
+
+As root, with a user that builds (`BUILD_USER`, default `launcher`) and a directory for toolchains, sysroots and builds (`BUILD_ROOT`, default `/srv/launcher-build`):
+
+```sh
+useradd --create-home --user-group launcher
+install -d -o launcher -g launcher /srv/launcher-build /srv/launcher-build/src
+su - launcher -c 'git clone --recurse-submodules <your repository> /srv/launcher-build/src/launcher'
+BUILD_ROOT=/srv/launcher-build /srv/launcher-build/src/launcher/server/setup.sh
+```
+
+`setup.sh` runs as root code from the build user's checkout, so read it first. It is safe to run again, and you run it again after an update of the file and after you add the macOS SDK. It:
+
+- installs the system packages it needs with `pacman` (clang, lld, llvm, git, curl, python, libarchive, gnupg, qemu-user-static, wine, libxcb, libxkbcommon, libxkbcommon-x11, cmake and the build tools of osxcross) and keeps Wine from registering itself for all Windows executables: `/etc/binfmt.d/wine.conf` masks the package's registration, and the builds call `wine` by name;
+- installs rustup in `BUILD_ROOT` for the build user, the toolchain of `rust-toolchain.toml`, `cargo-xwin`, `cargo-zigbuild`, zig and `rcodesign`;
+- puts the libraries and the FreeBSD sysroot in `BUILD_ROOT/sysroots`, downloads `appimagetool` and the AppImage runtimes, and checks out osxcross;
+- builds osxcross when an SDK is in `BUILD_ROOT/sdk`;
+- installs `/usr/local/sbin/launcher-build`, the command that starts a build.
+
+Set `BUILD_CPUS` and `BUILD_MEMORY` (GiB) for `setup.sh` to change the limits of a build: by default half of the CPUs and a quarter of the memory.
+
+### The macOS SDK
+
+The SDK comes only from Apple, with an Apple ID, and under the Xcode license: read [its terms](https://www.apple.com/legal/sla/docs/xcode.pdf) before you use it on a machine that is not a Mac. Until an SDK is there, the build skips macOS and says so.
+
+1. Sign in at [developer.apple.com/download/all](https://developer.apple.com/download/all/) and download "Command Line Tools for Xcode" (a `.dmg`) or Xcode (a `.xip`).
+2. Copy the file to `BUILD_ROOT/sdk/` on the server.
+3. Run `setup.sh` again. It packages the SDK with osxcross (`tools/gen_sdk_package_tools_dmg.sh` or `tools/gen_sdk_package_pbzx.sh`) into `MacOSX<version>.sdk.tar.xz` and builds osxcross with it.
+
+On a Mac, osxcross's `tools/gen_sdk_package.sh` makes the same `MacOSX<version>.sdk.tar.xz`; put that file in `BUILD_ROOT/sdk/` instead.
+
+### Building
+
+Update the checkout as the build user, then start the build as root:
+
+```sh
+su - launcher -c 'git -C /srv/launcher-build/src/launcher pull --recurse-submodules'
+launcher-build
+```
+
+`launcher-build` runs `server/build.sh` as the build user in the systemd unit `launcher-build`, with the lowest CPU and I/O priority and within the CPU and memory limits, so the services of the server always come first. Its output is shown and kept in `build.log`. One build runs at a time; stop one with `systemctl stop launcher-build`.
+
+| Option | Meaning |
+| --- | --- |
+| `--only linux-x86_64,windows-x86_64` | Builds only these platforms. The names are `linux-x86_64`, `linux-arm64`, `windows-x86_64`, `bsd-x86_64`, `macos-arm64` and `macos-x86_64`. |
+| `--build N` | The build number, `EQUIL_BUILD`. By default it is the last one plus one, kept in `BUILD_ROOT/build-number`; a number you give must be larger than the last one. If you published from the workflows before, give the first build a number above their last run number. |
+
+`LAUNCHER_BIN`, `PRESTARTER_BIN` and `BUNDLE_ID` are at the top of `server/build.sh`, as in the workflows. Change them in both.
+
+Each build goes to `BUILD_ROOT/builds/<N>/`:
+
+| Path | Content |
+| --- | --- |
+| `release-<os>-<arch>/` | The files of a platform, named as in the workflow artifacts. |
+| `downloads/` | The files for players to download, named as in [Player downloads](#player-downloads). |
+| `publish.sh` | The `publish-launcher` command with an `--artifact` for each file. Nothing runs it. |
+| `equil-publisher` | The publisher of the same `equilauncher`, which `publish.sh` calls. |
+| `BUILD-INFO`, `SHA256SUMS`, `build.log` | The commits and the toolchain, the platforms built, skipped or failed, the hashes of the files, and the output. |
+
+Before a platform counts as built, the build checks its programs. The Linux programs must need no library but glibc and the three of [Linux libraries](#linux-libraries), and no glibc symbol newer than 2.17; they must load with every symbol resolved, and the launcher must start and stop because no prestarter is installed (`x86_64` with the libraries of the server, through its AppImage; `arm64` through `qemu-aarch64-static` with those of Arch Linux ARM). The Windows launcher must do the same under Wine. The macOS signatures must verify with `rcodesign`.
+
+To publish a build, set `EQUIL_STORAGE` and `EQUIL_SIGNING_KEY` as for the workflows (see [Secrets and variables](#secrets-and-variables)), with the `AWS_*` variables for an `s3://` storage, and run `sh BUILD_ROOT/builds/<N>/publish.sh`; the arguments of `publish.sh` go to the publisher, so `--key-file <file>` can stand for `EQUIL_SIGNING_KEY`. Only this command needs the signing key: do not leave it on the server. A release without some platforms leaves their players without that update; the build warns about it.
+
+The server build signs nothing but the ad-hoc signatures of macOS. For signed Windows and macOS files, sign the files of the build before you publish them, or use the workflows.
+
+### Linux libraries
+
+The Linux launcher needs glibc 2.17 or newer and three libraries of the system: `libxcb.so.1`, `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`. It opens the others, such as Wayland, X11, Vulkan and fontconfig, only when it runs. The prestarter needs only glibc. glibc 2.17 is the oldest that Rust supports, so it is also the oldest the programs can target.
+
+The build links the three libraries by soname: on `x86_64` against copies of the server's Arch Linux packages, on `arm64` against the Arch Linux ARM packages. A program linked this way records only the soname, such as `libxkbcommon.so.0`, and a library keeps its soname as long as it keeps its ABI, so any later release works. What the launcher needs of them is old:
+
+- libxkbcommon and libxkbcommon-x11 version their symbols, and the launcher needs only `V_0.5.0`, so release 0.5.0 (2014) or later; the build prints the newest symbol version a program needs of each library;
+- libxcb has no symbol versions; the newest function the launcher calls, `xcb_send_request_with_fds64`, came with release 1.12 (2016).
+
+So the launcher runs on, for example, Debian 9, Ubuntu 18.04, RHEL 8 and everything newer, and so on any desktop of a maintained distribution. The libraries were built for Arch's newer glibc; the link leaves what they need themselves to the system's copies (`--allow-shlib-undefined`), and checks every symbol of the programs. No other library of the server goes into the programs, and the AppImages carry none: Arch's copies would need Arch's glibc.
+
+The release workflows build on Ubuntu 22.04, so their programs need its glibc 2.35, and their AppImages carry `libxkbcommon` and `libxkbcommon-x11`. Programs from the server build run on older systems.
+
+### Windows shaders
+
+GPUI compiles its Windows shaders with `fxc.exe`, which only runs on Windows, so the server build passes GPUI the file `equilauncher/cross/gpui-windows/shaders_bytes.rs`, made from the same shader sources with Microsoft's `fxc.exe` under Wine. A build for Windows stops if the file was made from other sources than those of the GPUI in use; an `equilauncher` release brings the matching file.
