@@ -1,0 +1,2 @@
+# fxc output, kept byte for byte as gpui_windows/build.rs writes it on Windows.
+cross/gpui-windows/shaders_bytes.rs -text

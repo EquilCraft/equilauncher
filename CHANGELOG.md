@@ -8,6 +8,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 - `ProfileInfo` has two optional keys, `maintenance` (boolean, default `false`, omitted when false) and `maintenance_message` (string, omitted when absent), in `docs/openapi.yaml`, `equil_api::wire::ProfileInfo` and the spec and guides in English and Russian.
 - The launcher marks a server under maintenance with an amber "техработы" tag in the list and shows a warning note under its version, with the backend's message or a line of its own.
+- `cross/gpui-windows` holds GPUI's Windows shaders, compiled with Microsoft's `fxc.exe` under Wine, with the hashes of the sources they come from, for Windows builds on Linux (`GPUI_SHADERS_BYTES`); `cross/gpui-windows/shaders.sh` checks and regenerates them.
 
 ### Changed
 

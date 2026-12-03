@@ -8,7 +8,8 @@ Rules:
 - Only well-established crates: high download counts, or a major official maintainer.
 - The Zed crates share one rev. On a bump:
   - re-copy Zed's `[patch.crates-io]` entries for crates that are in our graph, into the root `Cargo.toml` and into `templates/launcher/Cargo.toml`;
-  - keep the toolchain at or above Zed's, in the root `rust-toolchain.toml` and in `templates/launcher/rust-toolchain.toml`.
+  - keep the toolchain at or above Zed's, in the root `rust-toolchain.toml` and in `templates/launcher/rust-toolchain.toml`;
+  - if `gpui_windows`'s `build.rs` or shaders changed, regenerate `cross/gpui-windows` with `cross/gpui-windows/shaders.sh generate` on Linux with Wine (the test `server_build` fails until then).
 - `url` reaches the prestarter through equil-format, so it is not a direct dependency there.
 - The launcher template (`templates/launcher`) takes this repository's crates only by path (`equilauncher/crates/...`); it pins no crate version of its own.
 - The prestarter stays a separate workspace, because GPUI's pins (e.g. `unicode-properties =0.1.3`) conflict with egui.
@@ -84,4 +85,9 @@ Swatinem/rust-cache v2
 vmactions/freebsd-vm v1 (GitHub)
 linuxdeploy continuous (AppImage, from GitHub releases)
 linuxdeploy-plugin-appimage continuous (AppImage, from GitHub releases)
+```
+
+Windows shaders (`cross/gpui-windows/shaders.sh`):
+```
+Microsoft.Windows.SDK.CPP 10.0.28000.3231 (NuGet; fxc.exe and d3dcompiler_47.dll, run with Wine)
 ```

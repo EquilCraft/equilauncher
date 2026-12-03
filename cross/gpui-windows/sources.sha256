@@ -1,0 +1,5 @@
+# The gpui_windows files that shaders_bytes.rs was made from, with fxc.exe
+# and d3dcompiler_47.dll of Microsoft.Windows.SDK.CPP 10.0.28000.3231.
+829097c26f9dca4f5d9cbefb222e5cf2643e221abdcac63433f11b127ade9c63  build.rs
+d37b106f1266b40a0e17478455dfaac1205214f597e23fbd0a26455c49806bf4  src/alpha_correction.hlsl
+fbfce2de66d9f28316e0ee91ea4d7af73055540d242804bab613ef2daa8d1588  src/shaders.hlsl

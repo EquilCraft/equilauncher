@@ -73,6 +73,7 @@ crates/equil-publisher  publish, publish-launcher, keygen, serve --memory
 prestarter/            separate workspace
 docs/openapi.yaml, docs/en/, docs/ru/   spec + third-party guides, mirrored
 templates/             launcher and client repo templates
+cross/                 inputs of cross-builds: precompiled GPUI Windows shaders
 ```
 
 ## Checks
