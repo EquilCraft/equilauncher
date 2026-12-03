@@ -363,4 +363,85 @@ mod tests {
         };
         assert!(!seen.iter().any(marker), "{seen:?}");
     }
+
+    /// What the backend itself reports, for the message of a failed test.
+    fn record_raw(root: &Path) -> (RecommendedWatcher, Arc<Mutex<Vec<String>>>) {
+        let raw = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&raw);
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            sink.lock().unwrap().push(format!("{res:?}"));
+        })
+        .unwrap();
+        watcher.watch(root, RecursiveMode::Recursive).unwrap();
+        (watcher, raw)
+    }
+
+    #[cfg(unix)]
+    fn describe(meta: &fs::Metadata) -> String {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "dev {} ino {} mode {:o} nlink {} size {} mtime {}.{:09} ctime {}.{:09}",
+            meta.dev(),
+            meta.ino(),
+            meta.mode(),
+            meta.nlink(),
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    }
+
+    #[cfg(not(unix))]
+    fn describe(meta: &fs::Metadata) -> String {
+        format!("{meta:?}")
+    }
+
+    /// Copying a watched file out of the watch changes nothing and is not
+    /// reported, also where the copy is a clone: an alt copy is made from
+    /// the client of a running game.
+    #[test]
+    fn a_clone_of_a_watched_file_is_not_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("client");
+        let strict = root.join("libraries");
+        fs::create_dir_all(&strict).unwrap();
+        let lib = strict.join("lib.jar");
+        let canary = strict.join("canary");
+        fs::write(&lib, b"library").unwrap();
+        fs::write(&canary, b"x").unwrap();
+        let set = WatchSet {
+            roots: vec![root.clone()],
+            filters: vec![strict],
+        };
+        let (tx, rx) = std_mpsc::channel();
+        let watcher = start_watcher(&set, SETTLE, move |path| {
+            let _ = tx.send(path);
+        })
+        .unwrap();
+        let (raw_watcher, raw) = record_raw(&root);
+
+        let before = describe(&fs::symlink_metadata(&lib).unwrap());
+        crate::copy::clone_or_copy_file(&lib, &base.join("clone.jar")).unwrap();
+        let after = describe(&fs::symlink_metadata(&lib).unwrap());
+        // Events come in order: once the canary's has come, so has the clone's.
+        fs::write(&canary, b"changed").unwrap();
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !seen.contains(&Some(canary.clone())) && Instant::now() < deadline {
+            if let Ok(path) = rx.recv_timeout(Duration::from_millis(50)) {
+                seen.push(path);
+            }
+        }
+        drop(watcher);
+        drop(raw_watcher);
+        assert!(seen.contains(&Some(canary.clone())), "{seen:?}");
+        assert!(
+            seen.iter().all(|p| p.as_ref() == Some(&canary)),
+            "{seen:?}\nsource before the clone: {before}\nsource after the clone: {after}\nraw events: {:#?}",
+            raw.lock().unwrap()
+        );
+    }
 }
