@@ -9,7 +9,7 @@ use equil_core::data_dir::{
     DataDirError, InstanceLock, Layout, default_root_for, move_data, resolve,
 };
 use equil_core::locks::{
-    FileLock, lock_named, lock_sync, try_lock_play, try_lock_run, try_lock_runtime,
+    FileLock, LockError, lock_named, lock_sync, try_lock_play, try_lock_run, try_lock_runtime,
 };
 use equil_format::paths::{ProfileId, RelPath};
 use equil_format::platform::Os;
@@ -369,13 +369,23 @@ async fn play_lock_is_per_profile_and_account() {
     );
 }
 
-/// Moves `lock` to a thread that drops it after 30 ms, independent of the
-/// test runtime.
-fn release_soon(lock: Option<FileLock>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(30));
-        drop(lock);
-    })
+/// Starts `attempt` while `held` is held, so that its first try fails and it
+/// waits, then lets `held` go: a later try of `attempt` must take the lock.
+/// No clock decides the order, so a slow machine cannot change the outcome.
+async fn taken_after_the_holder_lets_go(
+    held: Option<FileLock>,
+    attempt: impl Future<Output = Result<Option<FileLock>, LockError>>,
+) {
+    assert!(held.is_some());
+    let mut attempt = std::pin::pin!(attempt);
+    // The first poll makes the first try, which fails while `held` is held.
+    tokio::select! {
+        biased;
+        _ = &mut attempt => panic!("the first try must wait for the holder"),
+        () = std::future::ready(()) => {}
+    }
+    drop(held);
+    assert!(attempt.await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -386,25 +396,11 @@ async fn try_locks_wait_briefly_for_a_holder_that_lets_go() {
     let runtime = RelPath::new("runtimes/java17").unwrap();
 
     let held = try_lock_run(&layout, &id("main")).await.unwrap();
-    assert!(held.is_some());
-    let thread = release_soon(held);
-    assert!(try_lock_run(&layout, &id("main")).await.unwrap().is_some());
-    thread.join().unwrap();
+    taken_after_the_holder_lets_go(held, try_lock_run(&layout, &id("main"))).await;
 
     let held = try_lock_play(&layout, &id("main"), account).await.unwrap();
-    assert!(held.is_some());
-    let thread = release_soon(held);
-    assert!(
-        try_lock_play(&layout, &id("main"), account)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    thread.join().unwrap();
+    taken_after_the_holder_lets_go(held, try_lock_play(&layout, &id("main"), account)).await;
 
     let held = try_lock_runtime(&layout, &runtime).await.unwrap();
-    assert!(held.is_some());
-    let thread = release_soon(held);
-    assert!(try_lock_runtime(&layout, &runtime).await.unwrap().is_some());
-    thread.join().unwrap();
+    taken_after_the_holder_lets_go(held, try_lock_runtime(&layout, &runtime)).await;
 }

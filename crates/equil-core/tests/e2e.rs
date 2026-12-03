@@ -620,16 +620,18 @@ async fn play_waits_briefly_for_a_play_lock_being_released() {
     .await
     .unwrap();
     assert!(held.is_some());
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(30));
-        drop(held);
-    });
-    let outcome = instance
-        .play(&steve, request(&profile), events())
-        .await
-        .unwrap();
+    let play = instance.play(&steve, request(&profile), events());
+    let mut play = std::pin::pin!(play);
+    // The first poll gets as far as the first try for the play lock, which
+    // fails while `held` is held. No clock decides the order.
+    tokio::select! {
+        biased;
+        _ = &mut play => panic!("Play must wait for the play lock"),
+        () = std::future::ready(()) => {}
+    }
+    drop(held);
+    let outcome = play.await.unwrap();
     assert_eq!(outcome.exit.code, Some(0));
-    release.join().unwrap();
 }
 
 #[tokio::test]
