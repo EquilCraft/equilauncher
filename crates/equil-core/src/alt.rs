@@ -348,6 +348,10 @@ pub fn cleanup_leftovers(layout: &Layout) -> Result<usize, AltError> {
             }
         } else if entry.file_type().map_err(io_at(&path))?.is_dir()
             && !alts.join(format!("{file_name}{LOCK_SUFFIX}")).exists()
+            // The listing is not a snapshot: when a copy's lock file came
+            // first in it, the branch above has removed the copy already,
+            // and the directory is still listed after it.
+            && fs::symlink_metadata(&path).is_ok()
         {
             remove_tree_no_follow(&path)?;
             removed += 1;
