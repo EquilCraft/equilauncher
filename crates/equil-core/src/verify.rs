@@ -369,7 +369,11 @@ mod tests {
         let raw = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&raw);
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            sink.lock().unwrap().push(format!("{res:?}"));
+            // Windows may still deliver after the drop, also after a failed
+            // assertion poisoned the lock.
+            sink.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(format!("{res:?}"));
         })
         .unwrap();
         watcher.watch(root, RecursiveMode::Recursive).unwrap();
@@ -406,15 +410,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let root = base.join("client");
-        let strict = root.join("libraries");
-        fs::create_dir_all(&strict).unwrap();
-        let lib = strict.join("lib.jar");
-        let canary = strict.join("canary");
+        let libraries = root.join("libraries");
+        let mods = root.join("mods");
+        fs::create_dir_all(&libraries).unwrap();
+        fs::create_dir_all(&mods).unwrap();
+        let lib = libraries.join("lib.jar");
+        // In another folder: Windows also reports the folder of a written file.
+        let canary = mods.join("canary");
         fs::write(&lib, b"library").unwrap();
         fs::write(&canary, b"x").unwrap();
         let set = WatchSet {
             roots: vec![root.clone()],
-            filters: vec![strict],
+            filters: vec![libraries.clone(), mods],
         };
         let (tx, rx) = std_mpsc::channel();
         let watcher = start_watcher(&set, SETTLE, move |path| {
@@ -437,11 +444,11 @@ mod tests {
         }
         drop(watcher);
         drop(raw_watcher);
+        let raw = raw.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert!(seen.contains(&Some(canary.clone())), "{seen:?}");
         assert!(
-            seen.iter().all(|p| p.as_ref() == Some(&canary)),
-            "{seen:?}\nsource before the clone: {before}\nsource after the clone: {after}\nraw events: {:#?}",
-            raw.lock().unwrap()
+            !seen.iter().flatten().any(|p| p.starts_with(&libraries)),
+            "{seen:?}\nsource before the clone: {before}\nsource after the clone: {after}\nraw events: {raw:#?}"
         );
     }
 }
