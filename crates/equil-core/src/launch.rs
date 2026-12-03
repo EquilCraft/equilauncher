@@ -222,6 +222,15 @@ mod tests {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    /// `base` joined with the `/`-separated `rel` as the host joins paths:
+    /// on Windows the added parts are separated by `\`.
+    fn under(base: &str, rel: &str) -> String {
+        rel.split('/')
+            .fold(PathBuf::from(base), |path, part| path.join(part))
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn java() -> JavaRef {
         JavaRef {
             dir: rel("jre/17"),
@@ -299,13 +308,22 @@ mod tests {
             PathBuf::from("/data/java/jre/17-linux-x86_64/bin/java")
         );
         assert_eq!(spec.cwd, PathBuf::from("/data/clients/p"));
+        let natives = format!(
+            "-Djava.library.path={}",
+            under("/data/clients/p", "natives")
+        );
+        let classpath = format!(
+            "{}:{}",
+            under("/data/clients/p", "libraries/a.jar"),
+            under("/data/clients/p", "minecraft.jar")
+        );
         assert_eq!(
             spec.args,
             strings(&[
                 "-Xmx2048M",
-                "-Djava.library.path=/data/clients/p/natives",
+                &natives,
                 "-cp",
-                "/data/clients/p/libraries/a.jar:/data/clients/p/minecraft.jar",
+                &classpath,
                 "net.minecraft.client.main.Main",
                 "--username",
                 "Steve",
@@ -347,15 +365,20 @@ mod tests {
         ctx.assets = Some(assets("/data/assets"));
         let spec = build_command(&launch, &ctx).unwrap();
         assert_eq!(spec.cwd, PathBuf::from("/data/clients/p/run"));
+        let module_path = format!(
+            "{}:{}",
+            under("/data/clients/p", "libraries/m1.jar"),
+            under("/data/clients/p", "libraries/m2.jar")
+        );
         assert_eq!(
             spec.args,
             strings(&[
                 "-p",
-                "/data/clients/p/libraries/m1.jar:/data/clients/p/libraries/m2.jar",
+                &module_path,
                 "--add-modules",
                 "ALL-MODULE-PATH",
                 "-cp",
-                "/data/clients/p/libraries/a.jar",
+                &under("/data/clients/p", "libraries/a.jar"),
                 "cpw.mods.bootstraplauncher.BootstrapLauncher",
                 "--gameDir",
                 "/data/clients/p",

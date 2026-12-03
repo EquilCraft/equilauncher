@@ -307,6 +307,7 @@ async fn revoke(keeper: &SessionKeeper) -> bool {
 mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
+    use std::path::Path;
 
     use equil_api::Secret;
     use equil_format::manifest::{JavaRef, Launch};
@@ -357,9 +358,10 @@ mod tests {
         let spec = spec();
         let command = command(&spec);
         let std = command.as_std();
+        // Compared as paths: on Windows the joined parts are separated by `\`.
         assert_eq!(
-            std.get_program(),
-            OsStr::new("/data/java/jre-linux-x86_64/bin/java")
+            Path::new(std.get_program()),
+            Path::new("/data/java/jre-linux-x86_64/bin/java")
         );
         assert_eq!(
             std.get_current_dir(),
