@@ -18,9 +18,8 @@ use std::rc::{Rc, Weak};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element,
     ElementId, Entity, EntityId, Global, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, WeakEntity,
-    Window, actions,
+    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, WeakEntity, Window, actions,
 };
 
 use self::hit::{Hit, Slot};
@@ -369,14 +368,6 @@ impl SelectableText {
     /// rest keeps the parent's colour.
     pub fn runs(mut self, runs: Vec<(Range<usize>, Hsla)>) -> Self {
         self.colors = runs;
-        self
-    }
-}
-
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
         self
     }
 }

@@ -13,15 +13,15 @@ Rules:
 - The launcher template (`templates/launcher`) takes this repository's crates only by path (`equilauncher/crates/...`); it pins no crate version of its own.
 - The prestarter stays a separate workspace, because GPUI's pins (e.g. `unicode-properties =0.1.3`) conflict with egui.
 
-Rust 1.99.1 (Zed needs ≥1.98.1)
+Rust 1.100.0 (Zed needs ≥1.100.0)
 
-Zed `github.com/zed-industries/zed`, rev `e8bc16acee5ae1937600d571d441c4b5d7b0d288` (v1.28.1): gpui, gpui_platform, gpui_tokio
+Zed `github.com/EquilCraft/zed`, rev `65f07878a6d3f381b36384d7633f833acf2be54f`: gpui, gpui_platform, gpui_tokio. The rev is the fork's branch `equilcraft`: upstream `main` at `0ad6d70f1b` (2026-12-03) plus two commits, each also on a branch of its own for an upstream pull request: `gpui-apple-cross-compile` (`gpui_apple` builds for macOS on a Linux host with `runtime_shaders`) and `gpui-freebsd` (gpui exports the priority queue and the Wayland layer-shell types on FreeBSD, which `gpui_linux` needs to compile there). Go back to `github.com/zed-industries/zed` once upstream has both. The launcher does not use `runtime_shaders`: macOS builds run on macOS and compile the Metal shaders into a metallib with Xcode's `metal` tool, so the first commit changes nothing for them.
 
 gpui's `test-support` feature is an equil-ui dev-dependency only (`#[gpui::test]`, `TestAppContext`); normal and release builds do not enable it. It adds, on every platform, atomic, convert_case 0.11.0 (a second version, next to 0.10.0), fixedbitset, futures-concurrency, pollster 0.2.5 (a second version, next to 0.4.0), postage and proptest (with proptest-macro, quick-error, rand_xorshift, rusty-fork, unarray and wait-timeout). It also adds core_detect everywhere but on x86_64 Linux and x86_64 FreeBSD; bit-set, bit-vec, crossbeam-queue, futures-lite and thiserror 1.0.69 with thiserror-impl (a second version, next to 2.0.21) on Windows and macOS; and static_assertions on macOS. proptest's chacha20, rand 0.10 and rand_core 0.10 are not new: object_store (equil-publisher) brings them on every platform.
 
-Patches, `github.com/zed-industries/<name>`:
+Patches, `github.com/zed-industries/<name>` unless noted:
+- async-task `github.com/smol-rs/async-task` 41fd3359c75e221bd8b187a8ee361aa309c1714c
 - async-process 0b6d6713570af61806e1e5cb40e0f757cb93fd9d
-- async-task 015845a19fc31752c02367567d3b8900a406f9da
 - calloop 3759371fee14c40066d64777e2a36b6ffcc22590
 - khronos-egl 42214b36347b108fd9630ca6254b96dde59e04fe
 
