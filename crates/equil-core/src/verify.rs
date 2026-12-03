@@ -277,21 +277,39 @@ impl VerifyCache {
 pub struct TamperGuard {
     /// Dropping it stops the watching.
     _watcher: RecommendedWatcher,
+    /// Set on drop. Some backends stop after the drop has returned (the
+    /// Windows one does), so the handler checks it before every send.
+    stopped: Arc<AtomicBool>,
 }
 
 impl TamperGuard {
-    /// Every counted event sends its path on the channel.
+    /// Every counted event sends its path on the channel, until the guard is
+    /// dropped.
     pub fn start(
         watch: &WatchSet,
     ) -> Result<(TamperGuard, mpsc::UnboundedReceiver<PathBuf>), VerifyError> {
         let (tx, rx) = mpsc::unbounded_channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let handler_stopped = Arc::clone(&stopped);
         let watcher = start_watcher(watch, SETTLE, move |path| {
-            if let Some(path) = path {
+            if let Some(path) = path
+                && !handler_stopped.load(Ordering::SeqCst)
+            {
                 // The receiver being gone just means nobody listens any more.
                 let _ = tx.send(path);
             }
         })?;
-        Ok((TamperGuard { _watcher: watcher }, rx))
+        let guard = TamperGuard {
+            _watcher: watcher,
+            stopped,
+        };
+        Ok((guard, rx))
+    }
+}
+
+impl Drop for TamperGuard {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
     }
 }
 
