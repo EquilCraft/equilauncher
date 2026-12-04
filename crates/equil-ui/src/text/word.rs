@@ -1,7 +1,8 @@
 //! Words, shared by the text input and the selectable text: the class of a
-//! char, the word a double click selects, and how a drag after a double or
-//! triple click grows by whole units. All offsets are UTF-8 byte offsets;
-//! one inside a char is floored to its start.
+//! char, the word a double click selects, word motion (Ctrl+arrows, Alt on
+//! macOS), and how a drag after a double or triple click grows by whole
+//! units. All offsets are UTF-8 byte offsets; one inside a char is floored
+//! to its start.
 
 use std::ops::Range;
 
@@ -49,6 +50,43 @@ pub fn word_at(text: &str, offset: usize) -> Range<usize> {
         .map(char::len_utf8)
         .sum();
     at - back..at + ahead
+}
+
+/// Where Ctrl+Left goes from `offset`: back over whitespace, then to the
+/// start of the run before it.
+pub fn prev_word_start(text: &str, offset: usize) -> usize {
+    let mut at = floor(text, offset);
+    let mut kind = None;
+    for (i, c) in text[..at].char_indices().rev() {
+        let this = class(c);
+        match kind {
+            None if this == Class::Whitespace => {}
+            None => kind = Some(this),
+            Some(kind) if kind != this => break,
+            Some(_) => {}
+        }
+        at = i;
+    }
+    at
+}
+
+/// Where Ctrl+Right goes from `offset`: on over whitespace, then to the end
+/// of the run after it.
+pub fn next_word_end(text: &str, offset: usize) -> usize {
+    let start = floor(text, offset);
+    let mut at = start;
+    let mut kind = None;
+    for c in text[start..].chars() {
+        let this = class(c);
+        match kind {
+            None if this == Class::Whitespace => {}
+            None => kind = Some(this),
+            Some(kind) if kind != this => break,
+            Some(_) => {}
+        }
+        at += c.len_utf8();
+    }
+    at
 }
 
 /// The anchor and the head of a selection that a drag grows by whole units
@@ -139,6 +177,39 @@ mod tests {
     fn an_empty_text_has_an_empty_word() {
         assert_eq!(word_at("", 0), 0..0);
         assert_eq!(word_at("", 5), 0..0);
+    }
+
+    #[test]
+    fn ctrl_left_steps_back_by_words() {
+        let text = "Ник или почта";
+        assert_eq!(prev_word_start(text, 24), 14);
+        assert_eq!(prev_word_start(text, 14), 7);
+        assert_eq!(prev_word_start(text, 13), 7);
+        assert_eq!(prev_word_start(text, 7), 0);
+        assert_eq!(prev_word_start(text, 0), 0);
+        assert_eq!(prev_word_start("ab  ", 4), 0);
+    }
+
+    #[test]
+    fn ctrl_right_steps_on_by_words() {
+        let text = "Ник или почта";
+        assert_eq!(next_word_end(text, 0), 6);
+        assert_eq!(next_word_end(text, 6), 13);
+        assert_eq!(next_word_end(text, 9), 13);
+        assert_eq!(next_word_end(text, 13), 24);
+        assert_eq!(next_word_end(text, 24), 24);
+        assert_eq!(next_word_end("  ab", 0), 4);
+    }
+
+    #[test]
+    fn word_motion_stops_at_punctuation() {
+        let text = "user@mail.ru";
+        assert_eq!(next_word_end(text, 0), 4);
+        assert_eq!(next_word_end(text, 4), 5);
+        assert_eq!(next_word_end(text, 5), 9);
+        assert_eq!(prev_word_start(text, 12), 10);
+        assert_eq!(prev_word_start(text, 10), 9);
+        assert_eq!(prev_word_start(text, 9), 5);
     }
 
     #[test]

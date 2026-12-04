@@ -27,12 +27,18 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
         Home,
         End,
         SelectHome,
         SelectEnd,
         Backspace,
         Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
         SelectAll,
         Copy,
         Cut,
@@ -60,17 +66,40 @@ const CODE_LINE: Pixels = px(28.0);
 /// Registers the keys of every input. Call once at start-up.
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(KEY_CONTEXT);
+    // Words: Alt (Option) on macOS, Ctrl elsewhere, as in the platform's own
+    // fields.
+    let word = |mac: &'static str, other: &'static str| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
     cx.bind_keys([
         KeyBinding::new("left", Left, ctx),
         KeyBinding::new("right", Right, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
+        KeyBinding::new(word("alt-left", "ctrl-left"), WordLeft, ctx),
+        KeyBinding::new(word("alt-right", "ctrl-right"), WordRight, ctx),
+        KeyBinding::new(
+            word("alt-shift-left", "ctrl-shift-left"),
+            SelectWordLeft,
+            ctx,
+        ),
+        KeyBinding::new(
+            word("alt-shift-right", "ctrl-shift-right"),
+            SelectWordRight,
+            ctx,
+        ),
         KeyBinding::new("home", Home, ctx),
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("shift-home", SelectHome, ctx),
         KeyBinding::new("shift-end", SelectEnd, ctx),
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
+        KeyBinding::new(word("alt-backspace", "ctrl-backspace"), DeleteWordLeft, ctx),
+        KeyBinding::new(word("alt-delete", "ctrl-delete"), DeleteWordRight, ctx),
         KeyBinding::new("enter", Submit, ctx),
         KeyBinding::new("tab", FocusNext, ctx),
         KeyBinding::new("shift-tab", FocusPrev, ctx),
@@ -261,6 +290,32 @@ impl TextInput {
         self.navigate(window, cx, |m| m.right(true));
     }
 
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(window, cx, |m| m.word_left(false));
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(window, cx, |m| m.word_right(false));
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(window, cx, |m| m.word_left(true));
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(window, cx, |m| m.word_right(true));
+    }
+
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(window, cx, |m| m.home(false));
     }
@@ -287,6 +342,24 @@ impl TextInput {
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(window, cx, InputModel::delete);
+    }
+
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(window, cx, InputModel::delete_word_left);
+    }
+
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(window, cx, InputModel::delete_word_right);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -534,6 +607,10 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
@@ -541,6 +618,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -820,6 +899,28 @@ mod tests {
         input.read_with(cx, |input, _| input.model.selection())
     }
 
+    fn text(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
+        input.read_with(cx, |input, _| input.text().to_owned())
+    }
+
+    fn focus(input: &Entity<TextInput>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let handle = input.read(cx).focus_handle.clone();
+            window.focus(&handle, cx);
+        });
+    }
+
+    /// `keys` with the modifier of word motion here: Alt on macOS, else
+    /// Ctrl.
+    fn word_keys(keys: &str) -> String {
+        let modifier = if cfg!(target_os = "macos") {
+            "alt"
+        } else {
+            "ctrl"
+        };
+        format!("{modifier}-{keys}")
+    }
+
     #[gpui::test]
     fn a_double_click_selects_the_word(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, InputKind::Text, "hello world");
@@ -848,6 +949,42 @@ mod tests {
         clicks(cx, secret, 2);
 
         assert_eq!(selection(&input, cx), 0..14);
+    }
+
+    #[gpui::test]
+    fn word_keys_move_select_and_delete_by_words(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "Ник или почта");
+        focus(&input, cx);
+
+        cx.simulate_keystrokes(&word_keys("left"));
+        assert_eq!(selection(&input, cx), 14..14);
+        cx.simulate_keystrokes(&word_keys("shift-left"));
+        assert_eq!(selection(&input, cx), 7..14);
+        cx.simulate_keystrokes(&word_keys("right"));
+        assert_eq!(selection(&input, cx), 13..13);
+        cx.simulate_keystrokes(&word_keys("shift-right"));
+        assert_eq!(selection(&input, cx), 13..24);
+
+        cx.simulate_keystrokes(&word_keys("left"));
+        cx.simulate_keystrokes(&word_keys("left"));
+        cx.simulate_keystrokes(&word_keys("backspace"));
+        assert_eq!(text(&input, cx), "или почта");
+        cx.simulate_keystrokes(&word_keys("delete"));
+        assert_eq!(text(&input, cx), " почта");
+    }
+
+    #[gpui::test]
+    fn word_keys_take_a_password_as_one_word(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Password, "my secret pass");
+        focus(&input, cx);
+
+        cx.simulate_keystrokes(&word_keys("left"));
+        assert_eq!(selection(&input, cx), 0..0);
+        cx.simulate_keystrokes(&word_keys("shift-right"));
+        assert_eq!(selection(&input, cx), 0..14);
+        cx.simulate_keystrokes("left");
+        cx.simulate_keystrokes(&word_keys("delete"));
+        assert_eq!(text(&input, cx), "");
     }
 
     #[gpui::test]

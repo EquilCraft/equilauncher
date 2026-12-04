@@ -126,6 +126,18 @@ impl InputModel {
         self.reversed = false;
     }
 
+    /// Ctrl+Left (Alt on macOS): the caret goes to the start of the word
+    /// before it; with `extend` the selection grows to there.
+    pub fn word_left(&mut self, extend: bool) {
+        self.move_to(self.prev_word_start(self.cursor()), extend);
+    }
+
+    /// Ctrl+Right (Alt on macOS): the caret goes to the end of the word
+    /// after it; with `extend` the selection grows to there.
+    pub fn word_right(&mut self, extend: bool) {
+        self.move_to(self.next_word_end(self.cursor()), extend);
+    }
+
     /// The word around `offset`. A password is one word, so a double click
     /// never shows where its words end.
     pub fn word_at(&self, offset: usize) -> Range<usize> {
@@ -176,6 +188,28 @@ impl InputModel {
         if self.selection.is_empty() {
             let next = self.next_boundary(self.cursor());
             self.selection = self.cursor()..next;
+            self.reversed = false;
+        }
+        self.insert("")
+    }
+
+    /// Ctrl+Backspace (Alt on macOS): removes the selection, else back to
+    /// the start of the word before the caret.
+    pub fn delete_word_left(&mut self) -> bool {
+        if self.selection.is_empty() {
+            let cursor = self.cursor();
+            self.selection = self.prev_word_start(cursor)..cursor;
+            self.reversed = false;
+        }
+        self.insert("")
+    }
+
+    /// Ctrl+Delete (Alt on macOS): removes the selection, else on to the
+    /// end of the word after the caret.
+    pub fn delete_word_right(&mut self) -> bool {
+        if self.selection.is_empty() {
+            let cursor = self.cursor();
+            self.selection = cursor..self.next_word_end(cursor);
             self.reversed = false;
         }
         self.insert("")
@@ -347,6 +381,24 @@ impl InputModel {
             offset -= 1;
         }
         offset
+    }
+
+    /// Word motion never shows where the words of a password end: it is
+    /// one word.
+    fn prev_word_start(&self, offset: usize) -> usize {
+        if self.secret {
+            0
+        } else {
+            word::prev_word_start(&self.text, offset)
+        }
+    }
+
+    fn next_word_end(&self, offset: usize) -> usize {
+        if self.secret {
+            self.text.len()
+        } else {
+            word::next_word_end(&self.text, offset)
+        }
     }
 
     fn prev_boundary(&self, offset: usize) -> usize {
@@ -559,6 +611,57 @@ mod tests {
         assert_eq!(m.cursor(), 0);
         m.select_words_to(&origin, 6);
         assert_eq!(m.selection(), 4..7);
+    }
+
+    #[test]
+    fn word_motion_moves_and_selects_by_words() {
+        let mut m = model("Ник или почта");
+        m.word_left(false);
+        assert_eq!(m.selection(), 14..14);
+        m.word_left(true);
+        assert_eq!(m.selection(), 7..14);
+        assert!(m.is_reversed());
+        m.word_right(false);
+        assert_eq!(m.selection(), 13..13);
+        m.home(false);
+        m.word_right(true);
+        assert_eq!(m.selection(), 0..6);
+        m.word_right(true);
+        assert_eq!(m.selection(), 0..13);
+    }
+
+    #[test]
+    fn word_deletion_removes_to_the_word_edge_or_the_selection() {
+        let mut m = model("user@mail.ru");
+        assert!(m.delete_word_left());
+        assert_eq!(m.text(), "user@mail.");
+        assert!(m.delete_word_left());
+        assert_eq!(m.text(), "user@mail");
+        m.home(false);
+        assert!(m.delete_word_right());
+        assert_eq!(m.text(), "@mail");
+        m.end(false);
+        assert!(!m.delete_word_right());
+        m.move_to(1, false);
+        m.end(true);
+        assert!(m.delete_word_left());
+        assert_eq!(m.text(), "@");
+        assert_eq!(m.selection(), 1..1);
+    }
+
+    #[test]
+    fn word_motion_takes_a_password_as_one_word() {
+        let mut m = InputModel::new(true);
+        m.insert("my secret pass");
+        m.word_left(false);
+        assert_eq!(m.cursor(), 0);
+        m.word_right(true);
+        assert_eq!(m.selection(), 0..14);
+        m.move_to(9, false);
+        assert!(m.delete_word_right());
+        assert_eq!(m.text(), "my secret");
+        assert!(m.delete_word_left());
+        assert_eq!(m.text(), "");
     }
 
     #[test]
