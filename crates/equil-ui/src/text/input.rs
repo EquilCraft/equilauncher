@@ -225,8 +225,8 @@ impl TextInput {
         self.set_text("", cx);
     }
 
-    /// A disabled field takes no edits and no Enter, is dimmed and has no
-    /// caret.
+    /// A disabled field takes no edits, no Enter and no clicks, is dimmed
+    /// and has no caret.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
@@ -436,6 +436,19 @@ impl TextInput {
         self.model.from_display_offset(line.closest_index_for_x(x))
     }
 
+    /// A press of any button on a disabled field: GPUI would focus it next,
+    /// so the press keeps the focus where it is.
+    fn on_any_mouse_down(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if self.disabled {
+            window.prevent_default();
+        }
+    }
+
     /// A left press: one click puts the caret (Shift extends the
     /// selection), two select the word under the pointer, three or more the
     /// whole field.
@@ -445,6 +458,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         let index = self.index_for_mouse_position(event.position);
         let mut drag = Drag::Chars;
         self.navigate(window, cx, |m| match event.click_count {
@@ -474,6 +490,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         let Some(text) = primary::read(cx) else {
             return;
         };
@@ -664,6 +683,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
+            .on_any_mouse_down(cx.listener(Self::on_any_mouse_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1072,6 +1092,29 @@ mod tests {
 
         assert_eq!(text(&input, cx), "hello big world");
         assert_eq!(selection(&input, cx), 10..10);
+    }
+
+    fn is_focused(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| input.read(cx).focus_handle.is_focused(window))
+    }
+
+    #[gpui::test]
+    fn a_disabled_field_takes_no_focus_and_no_caret_from_a_click(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "hello world");
+        input.update(cx, |input, cx| input.set_disabled(true, cx));
+        let at = over(&input, cx, 2);
+
+        clicks(cx, at, 2);
+        cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+
+        assert!(!is_focused(&input, cx));
+        assert_eq!(selection(&input, cx), 11..11);
+
+        input.update(cx, |input, cx| input.set_disabled(false, cx));
+        clicks(cx, at, 1);
+        assert!(is_focused(&input, cx));
+        assert_eq!(selection(&input, cx), 2..2);
     }
 
     #[gpui::test]
