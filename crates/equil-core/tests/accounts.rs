@@ -4,20 +4,25 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::{Json, Router};
 use equil_api::Secret;
-use equil_api::client::ApiClient;
-use equil_api::wire::StepKind;
+use equil_api::client::{ApiClient, ClientError};
+use equil_api::wire::{LoginRequest, StepKind};
 use equil_core::accounts::{
     AccountInfo, Accounts, AccountsError, ActiveAccount, FileStore, LoginProgress, MemoryStore,
     SecretBackend, SecretError, SecretStore, open_secret_store_with,
 };
 use equil_publisher::serve::{ExtraStep, RunningServer};
+use serde_json::json;
 use support::{FixtureRepo, publish_fixture, start_backend};
 use tempfile::TempDir;
+use url::Url;
 use uuid::Uuid;
 
 struct Env {
@@ -166,6 +171,268 @@ async fn submit_before_start_is_an_error() {
     let mut flow = env.accounts(3).begin_login();
     let error = flow.submit(BTreeMap::new()).await.unwrap_err();
     assert!(matches!(error, AccountsError::NotStarted), "{error:?}");
+}
+
+/// A stub backend whose `/auth/login` answers `answer(n, request)`, the status
+/// and body for call number `n` (from 0). It keeps the requests in order.
+struct LoginStub {
+    requests: Arc<Mutex<Vec<LoginRequest>>>,
+    data: TempDir,
+    api: ApiClient,
+}
+
+impl LoginStub {
+    async fn new(
+        answer: impl Fn(usize, &LoginRequest) -> (u16, serde_json::Value) + Send + Sync + 'static,
+    ) -> Self {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        let answer = Arc::new(answer);
+        let app = Router::new().route(
+            "/auth/login",
+            post(move |Json(request): Json<LoginRequest>| {
+                let (seen, answer) = (Arc::clone(&seen), Arc::clone(&answer));
+                async move {
+                    let mut seen = seen.lock().unwrap();
+                    let (status, body) = answer(seen.len(), &request);
+                    seen.push(request);
+                    (StatusCode::from_u16(status).unwrap(), Json(body))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            requests,
+            data: tempfile::tempdir().unwrap(),
+            api: ApiClient::new(url).unwrap(),
+        }
+    }
+
+    fn accounts(&self) -> Accounts {
+        Accounts::new(
+            self.api.clone(),
+            self.data.path().to_owned(),
+            Arc::new(MemoryStore::new()),
+            3,
+        )
+    }
+
+    /// The `flow` of every request so far.
+    fn flows(&self) -> Vec<Option<String>> {
+        let requests = self.requests.lock().unwrap();
+        requests.iter().map(|r| r.flow.clone()).collect()
+    }
+
+    fn values(&self, index: usize) -> BTreeMap<String, String> {
+        self.requests.lock().unwrap()[index].values.clone()
+    }
+}
+
+/// A `step` answer with a form of `fields` (id, type).
+fn form(
+    flow: &str,
+    fields: &[(&str, &str)],
+    poll_interval: Option<f64>,
+) -> (u16, serde_json::Value) {
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(id, kind)| json!({"id": id, "type": kind, "label": id}))
+        .collect();
+    let mut step = json!({"type": "form", "title": "Вход", "fields": fields});
+    if let Some(seconds) = poll_interval {
+        step["poll_interval"] = json!(seconds);
+    }
+    (200, json!({"status": "step", "flow": flow, "step": step}))
+}
+
+fn credentials(flow: &str) -> (u16, serde_json::Value) {
+    form(flow, &[("login", "text"), ("password", "password")], None)
+}
+
+fn expired() -> (u16, serde_json::Value) {
+    let message = "Время на вход истекло. Начните вход заново.";
+    (
+        400,
+        json!({"error": {"code": "invalid_request", "message": message}}),
+    )
+}
+
+fn done(username: &str) -> (u16, serde_json::Value) {
+    let tokens = json!({"access_token": "a", "expires_in": 900, "refresh_token": "r"});
+    let account = json!({"uuid": "8667ba71-b85a-4004-af54-457a9734eed7", "username": username});
+    (
+        200,
+        json!({"status": "done", "tokens": tokens, "account": account}),
+    )
+}
+
+fn steve() -> BTreeMap<String, String> {
+    values(&[("login", "Steve"), ("password", "pw")])
+}
+
+#[tokio::test]
+async fn an_expired_first_form_starts_the_flow_again_and_sends_the_values_again() {
+    // The flow of the first form has expired, as after hours in the tray.
+    let stub = LoginStub::new(|n, request| match request.flow.as_deref() {
+        None => credentials(&format!("f{n}")),
+        Some("f0") => expired(),
+        Some(_) => done(&request.values["login"]),
+    })
+    .await;
+    let accounts = stub.accounts();
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+
+    let LoginProgress::Done(active) = flow.submit(steve()).await.unwrap() else {
+        panic!("expected done");
+    };
+    assert_eq!(active.info().username, "Steve");
+    assert_eq!(
+        stub.flows(),
+        [None, Some("f0".to_owned()), None, Some("f2".to_owned())]
+    );
+    assert_eq!(stub.values(3), steve());
+    assert_eq!(accounts.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_backend_that_always_refuses_the_first_form_is_asked_again_once_per_submit() {
+    let stub = LoginStub::new(|n, request| match request.flow {
+        None => credentials(&format!("f{n}")),
+        Some(_) => expired(),
+    })
+    .await;
+    let mut flow = stub.accounts().begin_login();
+    flow.start().await.unwrap();
+
+    let error = flow.submit(steve()).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            AccountsError::Api(ClientError::Api { status: 400, .. })
+        ),
+        "{error:?}"
+    );
+    // The submit, a new start and the same values on the new flow.
+    assert_eq!(stub.flows().len(), 4);
+    // The next submit goes to the newest flow, and again only once more.
+    flow.submit(steve()).await.unwrap_err();
+    assert_eq!(stub.flows().len(), 7);
+    assert_eq!(stub.flows()[4], Some("f2".to_owned()));
+}
+
+#[tokio::test]
+async fn a_new_first_form_with_other_fields_is_shown_instead() {
+    let stub = LoginStub::new(|n, request| match (n, request.flow.as_deref()) {
+        (0, _) => credentials("f0"),
+        (_, None) => form("f1", &[("email", "text"), ("password", "password")], None),
+        (_, Some(_)) => expired(),
+    })
+    .await;
+    let mut flow = stub.accounts().begin_login();
+    flow.start().await.unwrap();
+
+    let LoginProgress::Step(step) = flow.submit(steve()).await.unwrap() else {
+        panic!("expected the new form");
+    };
+    assert_eq!(step.fields[0].id, "email");
+    // Nothing was sent to the new flow.
+    assert_eq!(stub.flows(), [None, Some("f0".to_owned()), None]);
+}
+
+#[tokio::test]
+async fn a_failed_start_again_keeps_the_refusal_and_the_old_flow() {
+    let stub = LoginStub::new(|n, request| match (n, request.flow.as_deref()) {
+        (0, _) => credentials("f0"),
+        (_, None) => (
+            500,
+            json!({"error": {"code": "internal", "message": "down"}}),
+        ),
+        (_, Some(_)) => expired(),
+    })
+    .await;
+    let mut flow = stub.accounts().begin_login();
+    flow.start().await.unwrap();
+
+    let error = flow.submit(steve()).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Время на вход истекло. Начните вход заново."
+    );
+    flow.submit(steve()).await.unwrap_err();
+    assert_eq!(
+        stub.flows(),
+        [
+            None,
+            Some("f0".to_owned()),
+            None,
+            Some("f0".to_owned()),
+            None
+        ]
+    );
+}
+
+#[tokio::test]
+async fn polls_and_later_steps_never_start_the_flow_again() {
+    // The first form is polled too; its values lead to a code step.
+    let stub = LoginStub::new(|_, request| match &request.flow {
+        None => form(
+            "f0",
+            &[("login", "text"), ("password", "password")],
+            Some(2.0),
+        ),
+        Some(_) if request.values.contains_key("login") => {
+            form("f0", &[("code", "code")], Some(2.0))
+        }
+        Some(_) => expired(),
+    })
+    .await;
+    let mut flow = stub.accounts().begin_login();
+    flow.start().await.unwrap();
+
+    flow.poll().await.unwrap_err();
+    let LoginProgress::Step(step) = flow.submit(steve()).await.unwrap() else {
+        panic!("expected the code step");
+    };
+    assert_eq!(step.fields[0].id, "code");
+    flow.submit(values(&[("code", "123456")]))
+        .await
+        .unwrap_err();
+    flow.poll().await.unwrap_err();
+    let flows = stub.flows();
+    assert_eq!(flows.len(), 5);
+    assert!(flows[1..].iter().all(Option::is_some), "{flows:?}");
+}
+
+#[tokio::test]
+async fn serve_memory_still_refuses_a_blank_username_and_the_flow_goes_on() {
+    let env = Env::new(|_| {}).await;
+    let mut flow = env.accounts(3).begin_login();
+    flow.start().await.unwrap();
+    let error = flow
+        .submit(values(&[("username", " "), ("password", "pw")]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            AccountsError::Api(ClientError::Api { status: 400, .. })
+        ),
+        "{error:?}"
+    );
+    // The flow still works.
+    let LoginProgress::Done(active) = flow
+        .submit(values(&[("username", "Steve"), ("password", "pw")]))
+        .await
+        .unwrap()
+    else {
+        panic!("expected done");
+    };
+    assert_eq!(active.info().username, "Steve");
 }
 
 #[tokio::test]

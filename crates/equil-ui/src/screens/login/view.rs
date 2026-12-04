@@ -167,7 +167,7 @@ fn snapshot(
         busy: state.busy,
         ended: state.ended,
         message: state.message.clone(),
-        start_over: shows_start_over(state.step_number, state.ended),
+        start_over: shows_start_over(state.step_number, state.ended, state.message.is_some()),
         can_cancel: card_can_cancel(model_ref.current.is_some()),
         session_note,
         area: state.area.clone()?,

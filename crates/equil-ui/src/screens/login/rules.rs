@@ -49,10 +49,11 @@ pub fn poll_interval(seconds: Option<f64>) -> Duration {
         .unwrap_or(DEFAULT_POLL)
 }
 
-/// Whether "Начать заново" shows: from the second step on, and whenever the
-/// flow cannot go on by itself.
-pub fn shows_start_over(step_number: usize, ended: bool) -> bool {
-    step_number >= 2 || ended
+/// Whether "Начать заново" shows: from the second step on, whenever the flow
+/// cannot go on by itself, and whenever a refusal or an error is on screen,
+/// which may come from a flow that is gone.
+pub fn shows_start_over(step_number: usize, ended: bool, has_message: bool) -> bool {
+    step_number >= 2 || ended || has_message
 }
 
 /// Whether an `external` step still shows the spinner and "waiting": not once
@@ -229,12 +230,19 @@ mod tests {
 
     #[test]
     fn start_over_shows_from_the_second_step() {
-        assert!(!shows_start_over(0, false));
-        assert!(!shows_start_over(1, false));
-        assert!(shows_start_over(2, false));
-        assert!(shows_start_over(3, false));
+        assert!(!shows_start_over(0, false, false));
+        assert!(!shows_start_over(1, false, false));
+        assert!(shows_start_over(2, false, false));
+        assert!(shows_start_over(3, false, false));
         // A flow that cannot go on offers it at once.
-        assert!(shows_start_over(1, true));
+        assert!(shows_start_over(1, true, false));
+    }
+
+    #[test]
+    fn start_over_shows_with_any_message_on_the_first_step() {
+        // "Время на вход истекло": the first form of a dead flow is not stuck.
+        assert!(shows_start_over(1, false, true));
+        assert!(shows_start_over(0, false, true));
     }
 
     #[test]
@@ -255,7 +263,7 @@ mod tests {
         assert!(!idle.inputs_locked);
         assert!(!idle.main_disabled);
         // The way out stays open.
-        assert!(shows_start_over(1, true));
+        assert!(shows_start_over(1, true, false));
     }
 
     #[test]
@@ -270,7 +278,7 @@ mod tests {
         let card = card_after_use_failure(host, true).unwrap();
         assert!(!card.busy);
         assert!(card.ended);
-        assert!(shows_start_over(1, card.ended));
+        assert!(shows_start_over(1, card.ended, false));
     }
 
     #[test]

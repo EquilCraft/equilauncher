@@ -74,7 +74,7 @@ The backend decides what the player has to do, and the launcher draws it without
 - A `form` step. The launcher shows the `title`, the `message` and one input for each field. A field is `text`, `password` or `code`. The launcher sends the entered values back, keyed by the field `id`. The first step of a plain login is a form with a name and a password; a second step with a `code` field is a two-factor check.
 - An `external` step. The launcher opens `url` in the system browser and calls `POST /auth/login` again with empty `values` every `poll_interval` seconds. While the player has not finished in the browser, the backend answers with the same step and the same `flow`. When the browser part is done, the next answer is `done` or the next step. The page at `url` is the backend's own, for example the start of an OAuth login.
 
-The `flow` names one login attempt: make it unguessable, keep what the backend knows about the attempt under it, and answer `400` `invalid_request` for a `flow` it does not know. A wrong password or a banned account is `403` `forbidden`, with a message that the player can read.
+The `flow` names one login attempt: make it unguessable, keep what the backend knows about the attempt under it, and answer `400` `invalid_request` for a `flow` it does not know. A login form can stay on screen for hours, so when the backend refuses the first form with `400`, the launcher starts a new flow once and sends the typed values to its first form if that form has the same fields. A wrong password or a banned account is `403` `forbidden`, with a message that the player can read.
 
 ```json login-response
 {
