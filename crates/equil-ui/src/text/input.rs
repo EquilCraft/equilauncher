@@ -9,12 +9,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
-    size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, KeyBinding, KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
 
 use crate::theme::{TypeStyle, size as sz, theme};
@@ -373,6 +373,8 @@ impl TextInput {
         self.drag = None;
     }
 
+    /// Any move in the window while the left button pressed on the field is
+    /// down, also outside the field: the field scrolls after the caret.
     fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -382,6 +384,11 @@ impl TextInput {
         let Some(drag) = self.drag.clone() else {
             return;
         };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button went up where the window did not see it.
+            self.drag = None;
+            return;
+        }
         let index = self.index_for_mouse_position(event.position);
         match drag {
             Drag::Chars => self.navigate(window, cx, |m| m.move_to(index, true)),
@@ -542,8 +549,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::focus_prev))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move));
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
         let field = match self.kind {
             InputKind::Text | InputKind::Password => field.text_body(),
             InputKind::Mono => field.text_mono(),
@@ -715,6 +721,14 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        // A drag goes on when the pointer leaves the field, so the window,
+        // not the field, reports the moves.
+        let input = self.input.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && input.read(cx).drag.is_some() {
+                input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
+            }
+        });
         let focused = focus_handle.is_focused(window);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // Only the focused field shows a selection, so it never shows
@@ -834,6 +848,39 @@ mod tests {
         clicks(cx, secret, 2);
 
         assert_eq!(selection(&input, cx), 0..14);
+    }
+
+    #[gpui::test]
+    fn a_drag_past_the_edge_keeps_selecting_and_scrolls(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, &"hello world ".repeat(10));
+        input.update(cx, |input, cx| {
+            input.model.home(false);
+            cx.notify();
+        });
+        let start = over(&input, cx, 0);
+        let (right, edge) = input.read_with(cx, |input, _| {
+            let bounds = input.last_bounds.expect("a painted field");
+            (
+                bounds.right(),
+                input.index_for_mouse_position(point(bounds.right(), bounds.center().y)),
+            )
+        });
+        let none = gpui::Modifiers::none();
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(point(right + px(100.0), start.y), MouseButton::Left, none);
+        let first = selection(&input, cx);
+        assert_eq!(first.start, 0);
+        assert!(first.end > edge, "{first:?} ends past {edge}");
+        assert!(input.read_with(cx, |input, _| input.scroll_x > px(0.0)));
+
+        cx.simulate_mouse_move(point(right + px(150.0), start.y), MouseButton::Left, none);
+        let second = selection(&input, cx);
+        assert!(second.end > first.end, "{second:?} grows past {first:?}");
+
+        cx.simulate_mouse_up(point(right + px(150.0), start.y), MouseButton::Left, none);
+        cx.simulate_mouse_move(point(right + px(200.0), start.y), None, none);
+        assert_eq!(selection(&input, cx), second);
     }
 
     #[gpui::test]
