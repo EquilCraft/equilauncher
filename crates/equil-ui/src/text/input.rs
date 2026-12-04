@@ -138,7 +138,19 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled to the left to keep the caret in view.
     scroll_x: Pixels,
-    is_selecting: bool,
+    /// The drag of the left button pressed on the field, until it goes up.
+    drag: Option<Drag>,
+}
+
+/// How a drag grows the selection of the press that began it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Drag {
+    /// After a single click: char by char.
+    Chars,
+    /// After a double click: by whole words, from the word it selected.
+    Words(Range<usize>),
+    /// After three or more clicks: everything stays selected.
+    All,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -160,7 +172,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             scroll_x: px(0.0),
-            is_selecting: false,
+            drag: None,
         }
     }
 
@@ -188,7 +200,7 @@ impl TextInput {
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
-            self.is_selecting = false;
+            self.drag = None;
             cx.notify();
         }
     }
@@ -335,19 +347,30 @@ impl TextInput {
         self.model.from_display_offset(line.closest_index_for_x(x))
     }
 
+    /// A left press: one click puts the caret (Shift extends the
+    /// selection), two select the word under the pointer, three or more the
+    /// whole field.
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_selecting = true;
         let index = self.index_for_mouse_position(event.position);
-        self.navigate(window, cx, |m| m.move_to(index, event.modifiers.shift));
+        let mut drag = Drag::Chars;
+        self.navigate(window, cx, |m| match event.click_count {
+            0 | 1 => m.move_to(index, event.modifiers.shift),
+            2 => drag = Drag::Words(m.select_word(index)),
+            _ => {
+                m.select_all();
+                drag = Drag::All;
+            }
+        });
+        self.drag = Some(drag);
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+        self.drag = None;
     }
 
     fn on_mouse_move(
@@ -356,9 +379,14 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_selecting {
-            let index = self.index_for_mouse_position(event.position);
-            self.navigate(window, cx, |m| m.move_to(index, true));
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        let index = self.index_for_mouse_position(event.position);
+        match drag {
+            Drag::Chars => self.navigate(window, cx, |m| m.move_to(index, true)),
+            Drag::Words(origin) => self.navigate(window, cx, |m| m.select_words_to(&origin, index)),
+            Drag::All => {}
         }
     }
 }
@@ -720,5 +748,110 @@ impl Element for TextElement {
             input.last_bounds = Some(bounds);
             input.scroll_x = scroll_x;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::text::test_support::clicks;
+    use crate::theme::Theme;
+
+    /// A narrow field in a wide window.
+    struct Host {
+        input: Entity<TextInput>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.0)).child(self.input.clone())
+        }
+    }
+
+    fn field<'a>(
+        cx: &'a mut TestAppContext,
+        kind: InputKind,
+        text: &str,
+    ) -> (Entity<TextInput>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::default());
+            bind_keys(cx);
+        });
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(kind, cx);
+            input.model.set_text(text);
+            input
+        });
+        let host_input = input.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Host { input: host_input });
+        (input, cx)
+    }
+
+    /// A point just right of `offset`, on the field's line.
+    fn over(input: &Entity<TextInput>, cx: &mut VisualTestContext, offset: usize) -> Point<Pixels> {
+        input.read_with(cx, |input, _| {
+            let bounds = input.last_bounds.expect("a painted field");
+            let line = input.last_layout.as_ref().expect("a painted field");
+            let x = line.x_for_index(input.model.to_display_offset(offset));
+            point(
+                bounds.left() + x - input.scroll_x + px(1.0),
+                bounds.center().y,
+            )
+        })
+    }
+
+    fn selection(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Range<usize> {
+        input.read_with(cx, |input, _| input.model.selection())
+    }
+
+    #[gpui::test]
+    fn a_double_click_selects_the_word(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "hello world");
+        let world = over(&input, cx, 8);
+
+        clicks(cx, world, 2);
+
+        assert_eq!(selection(&input, cx), 6..11);
+    }
+
+    #[gpui::test]
+    fn a_triple_click_selects_the_whole_field(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "hello world");
+        let world = over(&input, cx, 8);
+
+        clicks(cx, world, 3);
+
+        assert_eq!(selection(&input, cx), 0..11);
+    }
+
+    #[gpui::test]
+    fn a_double_click_in_a_password_selects_it_all(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Password, "my secret pass");
+        let secret = over(&input, cx, 5);
+
+        clicks(cx, secret, 2);
+
+        assert_eq!(selection(&input, cx), 0..14);
+    }
+
+    #[gpui::test]
+    fn a_drag_after_a_double_click_grows_by_whole_words(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "one two three");
+        let two = over(&input, cx, 5);
+        let thr = over(&input, cx, 10);
+        clicks(cx, two, 1);
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: two,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+
+        cx.simulate_mouse_move(thr, MouseButton::Left, gpui::Modifiers::none());
+
+        assert_eq!(selection(&input, cx), 4..13);
     }
 }

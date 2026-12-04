@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::text::word;
+
 /// What a password field draws for each char.
 pub const BULLET: char = '\u{2022}';
 
@@ -122,6 +124,34 @@ impl InputModel {
     pub fn select_all(&mut self) {
         self.selection = 0..self.text.len();
         self.reversed = false;
+    }
+
+    /// The word around `offset`. A password is one word, so a double click
+    /// never shows where its words end.
+    pub fn word_at(&self, offset: usize) -> Range<usize> {
+        if self.secret {
+            0..self.text.len()
+        } else {
+            word::word_at(&self.text, offset)
+        }
+    }
+
+    /// A double click: selects the word around `offset` and returns it.
+    pub fn select_word(&mut self, offset: usize) -> Range<usize> {
+        let word = self.word_at(offset);
+        self.selection = word.clone();
+        self.reversed = false;
+        word
+    }
+
+    /// A drag after a double click: the selection grows by whole words from
+    /// `origin`, the word the click selected, to the word around `offset`.
+    pub fn select_words_to(&mut self, origin: &Range<usize>, offset: usize) {
+        let offset = self.snap(offset);
+        let (anchor, head) = word::grow(origin, offset, &self.word_at(offset));
+        let (anchor, head) = (self.snap(anchor), self.snap(head));
+        self.selection = anchor.min(head)..anchor.max(head);
+        self.reversed = head < anchor;
     }
 
     // ---- edits; each returns whether the text changed ----
@@ -494,6 +524,41 @@ mod tests {
         m.select_all();
         assert_eq!(m.selection(), 0..12);
         assert_eq!(m.copy().as_deref(), Some("привет"));
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word() {
+        let mut m = model("Ник или почта");
+        assert_eq!(m.select_word(9), 7..13);
+        assert_eq!(m.selection(), 7..13);
+        assert!(!m.is_reversed());
+        assert_eq!(m.copy().as_deref(), Some("или"));
+    }
+
+    #[test]
+    fn a_password_is_one_word() {
+        let mut m = InputModel::new(true);
+        m.insert("my secret pass");
+        assert_eq!(m.word_at(4), 0..14);
+        assert_eq!(m.select_word(4), 0..14);
+        m.select_words_to(&(0..14), 2);
+        assert_eq!(m.selection(), 0..14);
+    }
+
+    #[test]
+    fn a_drag_after_a_double_click_grows_by_whole_words() {
+        let mut m = model("one two three");
+        let origin = m.select_word(5);
+        assert_eq!(origin, 4..7);
+        m.select_words_to(&origin, 10);
+        assert_eq!(m.selection(), 4..13);
+        assert!(!m.is_reversed());
+        m.select_words_to(&origin, 1);
+        assert_eq!(m.selection(), 0..7);
+        assert!(m.is_reversed());
+        assert_eq!(m.cursor(), 0);
+        m.select_words_to(&origin, 6);
+        assert_eq!(m.selection(), 4..7);
     }
 
     #[test]
