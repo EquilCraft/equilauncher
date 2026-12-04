@@ -25,7 +25,7 @@ use gpui::{
 
 use self::hit::{Hit, Slot};
 use self::model::{Caret, Selection};
-use crate::text::word;
+use crate::text::{primary, word};
 use crate::theme::theme;
 
 actions!(selection, [Copy, SelectAll, ClearSelection]);
@@ -191,6 +191,7 @@ impl SelectionArea {
             Some(all) => {
                 claim(cx.weak_entity(), cx.entity_id(), cx);
                 self.selection = Some(all);
+                self.share(cx);
             }
             None => self.selection = None,
         }
@@ -214,6 +215,13 @@ impl SelectionArea {
             .extract(segments.iter().map(|(i, t)| (*i, t.as_str())), |index| {
                 self.is_joined(index)
             })
+    }
+
+    /// Offers the selected text as the PRIMARY selection, where there is one.
+    fn share(&self, cx: &App) {
+        if let Some(text) = self.selected_text(cx) {
+            primary::write(text, cx);
+        }
     }
 
     /// A selection or a press that may still become one (also an empty one).
@@ -394,7 +402,8 @@ impl SelectionArea {
         }
     }
 
-    /// The button went up: a press without a drag selects nothing.
+    /// The button went up: a press without a drag selects nothing, and what
+    /// a drag selected becomes the PRIMARY selection.
     fn finish_drag(&mut self, cx: &mut Context<Self>) {
         if !self.dragging {
             return;
@@ -403,6 +412,8 @@ impl SelectionArea {
         if self.selection.is_some_and(|s| s.is_empty()) {
             self.selection = None;
             refresh(cx);
+        } else {
+            self.share(cx);
         }
     }
 }
@@ -828,6 +839,21 @@ mod tests {
         click(cx, wo, 1, gpui::Modifiers::shift());
 
         assert_eq!(selected(&area, cx), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn a_selection_becomes_the_primary_selection(cx: &mut gpui::TestAppContext) {
+        let (area, cx) = texts(cx, vec![("hello world", false), ("next", false)]);
+        let primary =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.read_from_primary()?.text());
+        let world = over(&area, cx, 0, 8);
+
+        clicks(cx, world, 2);
+        assert_eq!(primary(cx).as_deref(), Some("world"));
+
+        area.update(cx, |area, cx| area.select_all(cx));
+        assert_eq!(primary(cx).as_deref(), Some("hello world\nnext"));
     }
 
     #[gpui::test]

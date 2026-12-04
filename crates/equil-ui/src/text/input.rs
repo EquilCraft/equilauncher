@@ -17,6 +17,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 
+use crate::text::primary;
 use crate::theme::{TypeStyle, size as sz, theme};
 use model::{CopyOutcome, InputModel};
 
@@ -256,6 +257,21 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Grows or moves the selection from the keyboard, and offers what it
+    /// selects as the PRIMARY selection.
+    fn select(&mut self, window: &Window, cx: &mut Context<Self>, f: impl FnOnce(&mut InputModel)) {
+        self.navigate(window, cx, f);
+        self.share_selection(cx);
+    }
+
+    /// Offers the selected text as the PRIMARY selection, where there is
+    /// one. A password never: `copy` gives nothing for it.
+    fn share_selection(&self, cx: &App) {
+        if let Some(text) = self.model.copy() {
+            primary::write(text, cx);
+        }
+    }
+
     /// Edits the text unless the field is disabled.
     fn edit(
         &mut self,
@@ -283,11 +299,11 @@ impl TextInput {
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(window, cx, |m| m.left(true));
+        self.select(window, cx, |m| m.left(true));
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(window, cx, |m| m.right(true));
+        self.select(window, cx, |m| m.right(true));
     }
 
     fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -304,7 +320,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate(window, cx, |m| m.word_left(true));
+        self.select(window, cx, |m| m.word_left(true));
     }
 
     fn select_word_right(
@@ -313,7 +329,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate(window, cx, |m| m.word_right(true));
+        self.select(window, cx, |m| m.word_right(true));
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,15 +341,15 @@ impl TextInput {
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(window, cx, |m| m.home(true));
+        self.select(window, cx, |m| m.home(true));
     }
 
     fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(window, cx, |m| m.end(true));
+        self.select(window, cx, |m| m.end(true));
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(window, cx, InputModel::select_all);
+        self.select(window, cx, InputModel::select_all);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,8 +458,30 @@ impl TextInput {
         self.drag = Some(drag);
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.drag = None;
+    /// The end of a press on the field: what it selected becomes the PRIMARY
+    /// selection.
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.share_selection(cx);
+        }
+    }
+
+    /// A middle click pastes the PRIMARY selection at the pointer, on Linux
+    /// and FreeBSD.
+    fn on_middle_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = primary::read(cx) else {
+            return;
+        };
+        let index = self.index_for_mouse_position(event.position);
+        self.edit(window, cx, |m| {
+            m.move_to(index, false);
+            m.insert(&text)
+        });
     }
 
     /// Any move in the window while the left button pressed on the field is
@@ -627,6 +665,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
         let field = match self.kind {
@@ -985,6 +1024,54 @@ mod tests {
         cx.simulate_keystrokes("left");
         cx.simulate_keystrokes(&word_keys("delete"));
         assert_eq!(text(&input, cx), "");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn primary(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn a_selection_becomes_the_primary_selection(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "hello world");
+        let world = over(&input, cx, 8);
+
+        clicks(cx, world, 2);
+        assert_eq!(primary(cx).as_deref(), Some("world"));
+
+        focus(&input, cx);
+        cx.simulate_keystrokes("shift-home");
+        assert_eq!(primary(cx).as_deref(), Some("hello "));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn a_password_never_reaches_the_primary_selection(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Password, "my secret pass");
+        let secret = over(&input, cx, 5);
+
+        clicks(cx, secret, 2);
+        assert_eq!(selection(&input, cx), 0..14);
+        focus(&input, cx);
+        cx.simulate_keystrokes("shift-home");
+        cx.simulate_keystrokes(&word_keys("shift-right"));
+
+        assert_eq!(primary(cx), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn a_middle_click_pastes_the_primary_selection_at_the_pointer(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, InputKind::Text, "hello world");
+        cx.update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("big ".to_owned())));
+        let at = over(&input, cx, 6);
+
+        cx.simulate_mouse_down(at, MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Middle, gpui::Modifiers::none());
+
+        assert_eq!(text(&input, cx), "hello big world");
+        assert_eq!(selection(&input, cx), 10..10);
     }
 
     #[gpui::test]
