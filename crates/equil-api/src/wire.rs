@@ -91,7 +91,8 @@ pub struct Step {
     /// The URL to open in the browser; for `external`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<Url>,
-    /// Seconds between polls; for `external`.
+    /// Seconds between polls; for `external`, and for a `form` step that the
+    /// player can also complete outside the launcher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_interval: Option<f64>,
 }

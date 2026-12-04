@@ -308,6 +308,7 @@ impl LauncherModel {
             self.hidden_for_game = false;
             self.window = None;
             window.remove_window();
+            self.login_follow_poll(cx);
         } else {
             self.request_quit(cx);
         }
@@ -440,6 +441,7 @@ impl LauncherModel {
                 .update(cx, |_, window, _| window.remove_window())
                 .ok();
             self.hidden_for_game = true;
+            self.login_follow_poll(cx);
         }
     }
 

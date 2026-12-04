@@ -187,7 +187,11 @@ pub fn open_main_window(
             cx.new(|cx| Root::new(model, window, cx))
         }
     })?;
-    model.update(cx, |model, _| model.window = Some(handle));
+    model.update(cx, |model, cx| {
+        model.window = Some(handle);
+        // A login step that was polled before the window hid is polled again.
+        model.login_follow_poll(cx);
+    });
     Ok(handle)
 }
 

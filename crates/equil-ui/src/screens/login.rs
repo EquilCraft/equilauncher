@@ -48,7 +48,7 @@ pub struct LoginState {
     /// A start, a submit or the final account call is in flight: the inputs are
     /// locked and the button spins.
     busy: bool,
-    /// A poll of an `external` step is in flight.
+    /// A poll is in flight; the next one waits for its answer.
     polling: bool,
     /// The flow cannot go on by itself: only "Начать заново" is left.
     ended: bool,
@@ -56,6 +56,9 @@ pub struct LoginState {
     message: Option<SharedString>,
     /// Answers of an earlier flow are ignored: this grows with every flow.
     generation: u64,
+    /// Grows when a step is shown, a submit starts and the flow is done: the
+    /// answer of a poll sent before is stale and ignored.
+    turn: u64,
     poll_task: Option<Task<()>>,
     area: Option<Entity<SelectionArea>>,
     /// The field to focus when it is next drawn.

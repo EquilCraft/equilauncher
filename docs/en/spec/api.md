@@ -130,10 +130,20 @@ There are two types of steps. The launcher renders each of them generically.
 
 | Step `type` | What the launcher shows | What it sends back |
 | --- | --- | --- |
-| `form` | The `title`, the `message` and one input for every entry of `fields`. | `values` with one entry for every field, keyed by the field `id`. |
+| `form` | The `title`, the `message` and one input for every entry of `fields`. | `values` with one entry for every field, keyed by the field `id`. With `poll_interval`, also empty `values` every `poll_interval` seconds while the step is on screen. |
 | `external` | A request to continue in the browser. The launcher opens `url` in the system browser. | Empty `values`, repeated every `poll_interval` seconds, until the backend answers `done` or another step. |
 
 While an `external` step is pending, the backend answers the poll with the same step again. The `flow` stays the same.
+
+A `form` step can carry `poll_interval` when the player can also complete it outside the launcher, for example by approving the login with a button in a chat message that carries the code too. While such a step is on screen, the launcher polls it as it polls an `external` step, except while the values the player sent are on their way. The backend answers a poll in one of three ways:
+
+- `done`, once the step is completed elsewhere;
+- the step it answered last, unchanged and `message` included, while nothing has happened;
+- `403` `forbidden` with a message for the player, when the login was refused elsewhere or is over.
+
+The launcher does not draw an unchanged step again, so what the player is typing stays. After a `403` it shows the message, and the login is over. The values that the player sends meanwhile are answered as for any `form` step.
+
+The launcher polls nothing while its window is hidden in the tray, and polls again once the window is shown.
 
 A field has a `type` that tells the launcher what kind of input to draw. The `password` fields are hidden while the player types, and the `code` fields are short codes such as the one from an authenticator app.
 
@@ -152,7 +162,7 @@ Request fields:
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `flow` | string | none | The `flow` of the previous step. Left out on the first call. |
-| `values` | object of strings | required | The entered values, keyed by field id. Empty when polling an `external` step. |
+| `values` | object of strings | required | The entered values, keyed by field id. Empty when polling a step. |
 
 The answer has a `status` key that tells the two kinds apart.
 
@@ -166,7 +176,7 @@ The answer has a `status` key that tells the two kinds apart.
 | `step.message` | string | none | Text shown with the step. |
 | `step.fields` | array of fields | empty | The fields to fill in. Empty or missing for `external`. |
 | `step.url` | string | none | The URL to open in the browser. For `external`. |
-| `step.poll_interval` | number | none | Seconds between polls. For `external`. |
+| `step.poll_interval` | number | none | Seconds between polls. For `external`, and for a `form` step that the player can also complete outside the launcher. |
 
 | Key of a `done` answer | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -179,7 +189,7 @@ Errors:
 | Code | When |
 | --- | --- |
 | `400` `invalid_request` | The body is malformed, or `flow` is not known to the backend, or a field that the step asks for is missing. |
-| `403` `forbidden` | The login is refused: a wrong password, a banned account. The message is shown to the player. |
+| `403` `forbidden` | The login is refused: a wrong password, a banned account. The message is shown to the player. Given as the answer to a poll, it ends the login. |
 
 The first request below is the first call, with the credentials of the player. The first response is a `form` step.
 
@@ -218,6 +228,28 @@ The next call answers that step. It carries the `flow` and the value of the fiel
   "flow": "f-81b2",
   "values": {
     "code": "123456"
+  }
+}
+```
+
+A `form` step that the player can also approve in a chat message carries `poll_interval`. The launcher polls it with an empty `values` every 2 seconds, and sends the code when the player enters one.
+
+```json login-response
+{
+  "status": "step",
+  "flow": "f-81b2",
+  "step": {
+    "type": "form",
+    "title": "Two-factor authentication",
+    "message": "Approve the login in the chat message, or enter the code from it.",
+    "fields": [
+      {
+        "id": "code",
+        "type": "code",
+        "label": "Code"
+      }
+    ],
+    "poll_interval": 2
   }
 }
 ```

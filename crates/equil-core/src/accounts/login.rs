@@ -12,8 +12,9 @@ use super::{AccountInfo, AccountsError, ActiveAccount, Shared, refresh_key, stor
 /// What the backend wants next.
 #[derive(Debug)]
 pub enum LoginProgress {
-    /// Show this step, then call [`LoginFlow::submit`] (or, for an external
-    /// step, [`LoginFlow::poll`] every `poll_interval`).
+    /// Show this step, then call [`LoginFlow::submit`]. While it is on screen,
+    /// also call [`LoginFlow::poll`] every `poll_interval` when it is an
+    /// `external` step or a `form` step that carries one.
     Step(Box<Step>),
     Done(ActiveAccount),
 }
@@ -73,8 +74,9 @@ impl LoginFlow {
         }
     }
 
-    /// Asks again for an `external` step: the same call with no values. A poll
-    /// never starts the flow again.
+    /// Asks again for the step on screen: the same call with no values. Used
+    /// for an `external` step and for a `form` step that carries a
+    /// `poll_interval`. A poll never starts the flow again.
     pub async fn poll(&mut self) -> Result<LoginProgress, AccountsError> {
         let flow = self.flow.clone().ok_or(AccountsError::NotStarted)?;
         self.call(Some(flow), BTreeMap::new()).await

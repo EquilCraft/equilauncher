@@ -409,6 +409,38 @@ async fn polls_and_later_steps_never_start_the_flow_again() {
 }
 
 #[tokio::test]
+async fn a_form_step_with_a_poll_interval_is_polled_until_approved() {
+    // The code also went to a chat message with «Да, это я»; the third call
+    // is the first poll, and «Да» is pressed before the second one.
+    let stub = LoginStub::new(|n, request| match (n, &request.flow) {
+        (_, None) => credentials("f0"),
+        (0..=2, Some(_)) => form("f0", &[("code", "code")], Some(2.0)),
+        (_, Some(_)) => done("Steve"),
+    })
+    .await;
+    let accounts = stub.accounts();
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+    let LoginProgress::Step(step) = flow.submit(steve()).await.unwrap() else {
+        panic!("expected the code step");
+    };
+    assert_eq!(step.poll_interval, Some(2.0));
+
+    let LoginProgress::Step(same) = flow.poll().await.unwrap() else {
+        panic!("expected the same step");
+    };
+    assert_eq!(same, step);
+    let LoginProgress::Done(active) = flow.poll().await.unwrap() else {
+        panic!("expected done");
+    };
+    assert_eq!(active.info().username, "Steve");
+    let flows = stub.flows();
+    assert_eq!(flows.len(), 4);
+    assert!(flows[2..].iter().all(|f| f.as_deref() == Some("f0")));
+    assert!(stub.values(2).is_empty() && stub.values(3).is_empty());
+}
+
+#[tokio::test]
 async fn serve_memory_still_refuses_a_blank_username_and_the_flow_goes_on() {
     let env = Env::new(|_| {}).await;
     let mut flow = env.accounts(3).begin_login();

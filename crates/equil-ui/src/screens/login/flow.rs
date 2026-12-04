@@ -1,5 +1,6 @@
-//! The login flow on the model: starting it, answering the steps, polling an
-//! external step and finishing with an account.
+//! The login flow on the model: starting it, answering the steps, polling a
+//! step that waits for something outside the launcher, and finishing with an
+//! account.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -12,7 +13,7 @@ use gpui_tokio::Tokio;
 
 use super::rules::{
     Failure, card_after_use_failure, card_locks, clears_after_refusal, field_values, focus_target,
-    is_still_waiting, poll_interval,
+    is_still_waiting, poll_every, polls_speak,
 };
 use super::{FieldInput, Host, LoginState};
 use crate::app::{LauncherModel, Overlay, Route, StartError, joined};
@@ -43,6 +44,14 @@ impl Call {
             Self::Poll => Kind::Poll,
         }
     }
+}
+
+/// What an answer is checked against: the flow and the turn it was sent in.
+#[derive(Clone, Copy)]
+struct Ticket {
+    generation: u64,
+    turn: u64,
+    kind: Kind,
 }
 
 impl LauncherModel {
@@ -119,6 +128,8 @@ impl LauncherModel {
             .collect();
         let values = field_values(texts.iter().map(|(id, text)| (id.as_str(), text.as_str())));
         self.login.busy = true;
+        // A poll on its way now answers a step that is being left.
+        self.login.turn += 1;
         self.login.message = None;
         self.lock_inputs(true, cx);
         self.login_call(Call::Submit(values), cx);
@@ -154,7 +165,7 @@ impl LauncherModel {
         let Some(flow) = self.login.flow.clone() else {
             return;
         };
-        let (generation, kind) = (self.login.generation, call.kind());
+        let ticket = self.login_ticket(call.kind());
         let task = Tokio::spawn(cx, async move {
             let mut flow = flow.lock().await;
             match call {
@@ -166,21 +177,29 @@ impl LauncherModel {
         cx.spawn(async move |this, cx| {
             let result = joined(task.await);
             this.update(cx, |model, cx| {
-                model.login_progress(generation, kind, result, cx);
+                model.login_progress(ticket, result, cx);
             })
             .ok();
         })
         .detach();
     }
 
+    /// The ticket of a call of `kind` sent now.
+    fn login_ticket(&self, kind: Kind) -> Ticket {
+        Ticket {
+            generation: self.login.generation,
+            turn: self.login.turn,
+            kind,
+        }
+    }
+
     fn login_progress(
         &mut self,
-        generation: u64,
-        kind: Kind,
+        ticket: Ticket,
         result: Result<LoginProgress, AccountsError>,
         cx: &mut Context<Self>,
     ) {
-        let live = generation == self.login.generation
+        let live = ticket.generation == self.login.generation
             && self.login.host.is_some_and(|host| self.login_visible(host));
         if !live {
             if matches!(result, Ok(LoginProgress::Done(_))) {
@@ -189,27 +208,37 @@ impl LauncherModel {
             }
             return;
         }
-        if kind == Kind::Poll {
+        if ticket.kind == Kind::Poll {
             self.login.polling = false;
         }
         match result {
+            // The backend has used the flow up and the account is stored:
+            // whatever started meanwhile, the login is done.
+            Ok(LoginProgress::Done(account)) => self.login_done(account, cx),
+            // A poll sent before the step changed or a submit started; a
+            // submit's answer once the flow is done.
+            _ if ticket.turn != self.login.turn => {}
             Ok(LoginProgress::Step(step)) => {
-                if kind == Kind::Poll && is_still_waiting(self.login.step.as_ref(), &step) {
-                    self.login.message = None;
+                if ticket.kind == Kind::Poll && is_still_waiting(self.login.step.as_ref(), &step) {
+                    // Nothing happened: the card stays as it is.
+                    if polls_speak(step.kind) {
+                        self.login.message = None;
+                    }
                 } else {
                     self.login_show(*step, cx);
                 }
             }
-            Ok(LoginProgress::Done(account)) => self.login_done(account, cx),
-            Err(error) => self.login_failed(kind, &error, cx),
+            Err(error) => self.login_failed(ticket.kind, &error, cx),
         }
         cx.notify();
     }
 
     /// Puts `step` on screen with an input per field.
     fn login_show(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.login.turn += 1;
+        // A poll still on its way keeps `polling` until its answer, which is
+        // stale by now: one poll at a time.
         self.login.poll_task = None;
-        self.login.polling = false;
         self.login.busy = false;
         self.login.message = None;
         self.login.step_number += 1;
@@ -239,16 +268,35 @@ impl LauncherModel {
             })
             .collect();
         self.login.focus = (!self.login.inputs.is_empty()).then_some(0);
-        if step.kind == StepKind::External {
-            if let Some(url) = &step.url {
-                open_in_browser(url);
-            }
-            self.login_poll_every(poll_interval(step.poll_interval), cx);
+        if step.kind == StepKind::External
+            && let Some(url) = &step.url
+        {
+            open_in_browser(url);
         }
         self.login.step = Some(step);
+        self.login_follow_poll(cx);
     }
 
-    /// Polls the external step on a timer until the step is left.
+    /// Starts or stops the polling of the step on screen, as [`poll_every`]
+    /// says. Called when the step, the end of the flow or the window changes:
+    /// nothing is polled while the window is hidden in the tray, and the
+    /// polling goes on once it is back.
+    pub(crate) fn login_follow_poll(&mut self, cx: &mut Context<Self>) {
+        let every = poll_every(
+            self.login.step.as_ref(),
+            self.login.ended,
+            self.window.is_some(),
+        );
+        match every {
+            Some(interval) if self.login.poll_task.is_none() => {
+                self.login_poll_every(interval, cx);
+            }
+            Some(_) => {}
+            None => self.login.poll_task = None,
+        }
+    }
+
+    /// Polls the step on screen on a timer until the step is left.
     fn login_poll_every(&mut self, interval: std::time::Duration, cx: &mut Context<Self>) {
         let generation = self.login.generation;
         self.login.poll_task = Some(cx.spawn(async move |this, cx| {
@@ -270,7 +318,8 @@ impl LauncherModel {
         if !live {
             return false;
         }
-        if !self.login.polling && !self.login.busy {
+        // A submit in flight goes first, and nothing is polled in the tray.
+        if !self.login.polling && !self.login.busy && self.window.is_some() {
             self.login.polling = true;
             self.login_call(Call::Poll, cx);
         }
@@ -279,6 +328,8 @@ impl LauncherModel {
 
     /// The flow is done: the account is saved. Close the modal, then use it.
     fn login_done(&mut self, account: ActiveAccount, cx: &mut Context<Self>) {
+        // Answers still on their way are for a flow that is over.
+        self.login.turn += 1;
         self.login.poll_task = None;
         // The card stays, locked, until the main screen replaces it.
         self.login.busy = true;
@@ -342,12 +393,19 @@ impl LauncherModel {
                 self.login.message = Some(text);
             }
             Kind::Poll => {
+                let speaks = self
+                    .login
+                    .step
+                    .as_ref()
+                    .is_some_and(|step| polls_speak(step.kind));
                 if failure.ends_flow(true) {
                     self.login.poll_task = None;
                     self.login.ended = true;
                     self.sync_input_locks(cx);
+                    self.login.message = Some(text);
+                } else if speaks {
+                    self.login.message = Some(text);
                 }
-                self.login.message = Some(text);
             }
         }
     }
@@ -382,12 +440,15 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use equil_api::client::ApiClient;
+    use equil_api::client::{ApiClient, ClientError};
+    use equil_api::wire::{Field, FieldKind};
     use equil_core::accounts::{Accounts, MemoryStore};
     use equil_publisher::serve::{ServeOptions, spawn};
+    use gpui::{Entity, TestAppContext};
 
     use super::*;
-    use crate::app::test_support::{self, Recorder, lines};
+    use crate::app::test_support::{self, Log, Recorder, lines};
+    use crate::app::{LoginReason, Root};
 
     /// Signs "Steve" in through `serve --memory`'s form step, on a MemoryStore.
     /// The runtime keeps the backend alive until it is dropped.
@@ -447,5 +508,255 @@ mod tests {
                 format!("second login {uuid}")
             ]
         );
+    }
+
+    const HOST: Host = Host::Route(LoginReason::NoAccount);
+
+    /// A code step that a chat message with buttons can approve meanwhile.
+    fn code_step(message: &str) -> Step {
+        Step {
+            kind: StepKind::Form,
+            title: Some("Двухфакторная проверка".to_owned()),
+            message: Some(message.to_owned()),
+            fields: vec![Field {
+                id: "code".to_owned(),
+                kind: FieldKind::Code,
+                label: "Код".to_owned(),
+            }],
+            url: None,
+            poll_interval: Some(2.0),
+        }
+    }
+
+    fn refusal(message: &str) -> AccountsError {
+        AccountsError::Api(ClientError::Api {
+            status: 403,
+            code: "forbidden".to_owned(),
+            message: message.to_owned(),
+        })
+    }
+
+    /// The login card with `step` on it, as if the backend had sent it. The
+    /// model has no core, so no call goes out: each test hands the answers
+    /// in itself, with the ticket the call would have had.
+    fn card(
+        cx: &mut TestAppContext,
+        step: Step,
+    ) -> (tempfile::TempDir, Entity<LauncherModel>, Log) {
+        let (plugins, log) = Recorder::plugins(&["plugin"]);
+        let (dir, model) = test_support::model(cx, plugins);
+        model.update(cx, |model, cx| {
+            model.set_route(Route::Login(LoginReason::NoAccount), cx);
+            model.login_begin(HOST, cx);
+            model.login_show(step, cx);
+        });
+        cx.run_until_parked();
+        (dir, model, log)
+    }
+
+    fn code_input(model: &Entity<LauncherModel>, cx: &mut TestAppContext) -> Entity<TextInput> {
+        model.read_with(cx, |model, _| model.login.inputs[0].input.clone())
+    }
+
+    fn type_code(input: &Entity<TextInput>, code: &str, cx: &mut TestAppContext) {
+        input.update(cx, |input, cx| input.set_text(code, cx));
+    }
+
+    fn poll_ticket(model: &Entity<LauncherModel>, cx: &mut TestAppContext) -> Ticket {
+        model.update(cx, |model, _| {
+            model.login.polling = true;
+            model.login_ticket(Kind::Poll)
+        })
+    }
+
+    fn answer(
+        model: &Entity<LauncherModel>,
+        ticket: Ticket,
+        result: Result<LoginProgress, AccountsError>,
+        cx: &mut TestAppContext,
+    ) {
+        model.update(cx, |model, cx| model.login_progress(ticket, result, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_poll_answering_the_same_step_keeps_what_was_typed(cx: &mut TestAppContext) {
+        let step = code_step("Нажмите «Да, это я» в сообщении бота или введите код из него.");
+        let (_dir, model, _) = card(cx, step.clone());
+        let input = code_input(&model, cx);
+        type_code(&input, "12", cx);
+        model.update(cx, |model, _| {
+            // The card has taken the focus; the last code did not get through.
+            model.login.focus = None;
+            model.login.message = Some("Нет соединения с сервером.".into());
+        });
+
+        let ticket = poll_ticket(&model, cx);
+        answer(&model, ticket, Ok(LoginProgress::Step(Box::new(step))), cx);
+
+        model.read_with(cx, |model, cx| {
+            let login = &model.login;
+            assert_eq!(login.inputs[0].input, input, "the input is the same");
+            assert_eq!(input.read(cx).text(), "12");
+            assert_eq!(login.step_number, 1);
+            assert_eq!(login.focus, None, "the focus is not moved");
+            assert!(login.message.is_some(), "a poll leaves a form's message");
+            assert!(!login.polling && !login.ended && !login.busy);
+        });
+    }
+
+    #[gpui::test]
+    fn a_poll_answered_done_logs_in(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let account = steve(&runtime);
+        let uuid = account.info().uuid;
+        let (_dir, model, log) = card(cx, code_step("Нажмите «Да, это я»."));
+
+        let ticket = poll_ticket(&model, cx);
+        answer(&model, ticket, Ok(LoginProgress::Done(account)), cx);
+
+        assert_eq!(lines(&log), [format!("plugin login {uuid}")]);
+        model.read_with(cx, |model, _| assert!(model.login.poll_task.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_poll_refused_ends_the_flow_with_the_message(cx: &mut TestAppContext) {
+        let (_dir, model, _) = card(cx, code_step("Нажмите «Да, это я»."));
+        let input = code_input(&model, cx);
+        type_code(&input, "12", cx);
+        let denied = "Вход отклонён кнопкой «Нет» в сообщении бота. Начните вход заново.";
+
+        let ticket = poll_ticket(&model, cx);
+        answer(&model, ticket, Err(refusal(denied)), cx);
+
+        model.read_with(cx, |model, cx| {
+            let login = &model.login;
+            assert!(login.ended);
+            assert_eq!(login.message.as_ref().map(|m| m.as_ref()), Some(denied));
+            assert!(login.poll_task.is_none());
+            assert!(input.read(cx).is_disabled());
+        });
+    }
+
+    #[gpui::test]
+    fn a_poll_answer_after_a_submit_started_or_the_step_changed_is_ignored(
+        cx: &mut TestAppContext,
+    ) {
+        let step = code_step("Нажмите «Да, это я».");
+        let (_dir, model, log) = card(cx, step.clone());
+        let input = code_input(&model, cx);
+        let ticket = poll_ticket(&model, cx);
+
+        // The player sends a code while the poll is on its way.
+        type_code(&input, "123456", cx);
+        let submit = model.update(cx, |model, cx| {
+            model.login_submit(cx);
+            model.login_ticket(Kind::Submit)
+        });
+        let other = code_step("Другой шаг.");
+        answer(&model, ticket, Ok(LoginProgress::Step(Box::new(other))), cx);
+        answer(&model, ticket, Err(refusal("Код истёк.")), cx);
+        model.read_with(cx, |model, _| {
+            let login = &model.login;
+            assert_eq!(login.step.as_ref(), Some(&step), "the step stays");
+            assert_eq!(login.step_number, 1);
+            assert!(login.busy, "the submit is still on its way");
+            assert!(!login.ended && login.message.is_none());
+            assert!(!login.polling, "the next poll may go");
+        });
+
+        // The submit's own answer counts: a wrong code shows the step again.
+        let wrong = code_step("Неверный код. Попробуйте ещё раз.");
+        answer(
+            &model,
+            submit,
+            Ok(LoginProgress::Step(Box::new(wrong.clone()))),
+            cx,
+        );
+        // A poll sent before that step was shown is stale too.
+        answer(&model, ticket, Err(refusal("Код истёк.")), cx);
+        model.read_with(cx, |model, _| {
+            let login = &model.login;
+            assert_eq!(login.step.as_ref(), Some(&wrong));
+            assert_eq!(login.step_number, 2);
+            assert!(!login.busy && !login.ended && login.message.is_none());
+        });
+        assert!(lines(&log).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_poll_answered_done_after_a_submit_started_still_logs_in(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let account = steve(&runtime);
+        let uuid = account.info().uuid;
+        let (_dir, model, log) = card(cx, code_step("Нажмите «Да, это я»."));
+        let input = code_input(&model, cx);
+        let ticket = poll_ticket(&model, cx);
+        type_code(&input, "123456", cx);
+        let submit = model.update(cx, |model, cx| {
+            model.login_submit(cx);
+            model.login_ticket(Kind::Submit)
+        });
+
+        // «Да» was pressed before the code came: the backend has used the
+        // flow up, so the code finds no flow.
+        answer(&model, ticket, Ok(LoginProgress::Done(account)), cx);
+        answer(&model, submit, Err(AccountsError::NotStarted), cx);
+
+        assert_eq!(lines(&log), [format!("plugin login {uuid}")]);
+        model.read_with(cx, |model, _| {
+            assert!(model.login.message.is_none(), "the late answer is not told");
+            assert!(!model.login.ended);
+        });
+    }
+
+    #[gpui::test]
+    fn nothing_is_polled_while_the_window_is_hidden(cx: &mut TestAppContext) {
+        // No window: the launcher is in the tray.
+        let (_dir, model, _) = card(cx, code_step("Нажмите «Да, это я»."));
+        let polling = |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.login.polling);
+        let timer = |cx: &mut TestAppContext| {
+            model.read_with(cx, |model, _| model.login.poll_task.is_some())
+        };
+        assert!(!timer(cx));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        assert!(!polling(cx));
+        // A timer left over would not poll either.
+        model.update(cx, |model, cx| {
+            let generation = model.login.generation;
+            assert!(model.login_poll(generation, cx));
+        });
+        assert!(!polling(cx));
+
+        // The window is shown: now the step is polled.
+        let window = cx.add_window(|window, cx| Root::new(model.clone(), window, cx));
+        model.update(cx, |model, cx| {
+            model.window = Some(window);
+            model.login_follow_poll(cx);
+        });
+        assert!(timer(cx));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(polling(cx), "a poll went out");
+
+        // Hidden again: the timer stops.
+        model.update(cx, |model, cx| {
+            model.login.polling = false;
+            model.window = None;
+            model.login_follow_poll(cx);
+        });
+        assert!(!timer(cx));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        assert!(!polling(cx));
     }
 }

@@ -38,6 +38,19 @@ info:
        then repeats the call with that `flow` and empty `values` every
        `poll_interval` seconds, until the backend answers `done` or another
        step.
+    5. A `form` step may carry `poll_interval` too, when the player can also
+       complete it outside the launcher, for example by approving the login
+       with a button in a chat message. While the step is on screen and no
+       values of the player are on their way, the launcher repeats the call
+       with that `flow` and empty `values` every `poll_interval` seconds.
+       The backend answers such a poll with `done` once the step is
+       completed elsewhere, with the step it answered last, unchanged and
+       `message` included, while nothing has happened, and with `forbidden`
+       when the login was refused elsewhere or is over. The launcher does not
+       draw an unchanged step again, so what the player is typing stays.
+
+    The launcher polls nothing while its window is hidden in the tray, and
+    polls again once the window is shown.
 
     ## Tokens
 
@@ -130,11 +143,15 @@ paths:
         Starts or continues a login flow. The first call has no `flow`. The
         backend answers `done`, or `step` with one more step to complete.
         Repeat the call with the returned `flow` and the entered `values`.
-        For an `external` step, repeat it with empty `values` every
-        `poll_interval` seconds, until `done` or another step.
+        For an `external` step, and for a `form` step that carries
+        `poll_interval`, also repeat it with empty `values` every
+        `poll_interval` seconds while the step is on screen. A poll is
+        answered with `done`, with another step, or with the same step,
+        unchanged, while nothing has happened.
 
         A refused login (wrong password, banned account, ...) is answered
-        with `forbidden`; the message is shown to the player.
+        with `forbidden`; the message is shown to the player. A `forbidden`
+        answer to a poll ends the login.
       tags: [auth]
       security: []
       parameters:
@@ -181,6 +198,22 @@ paths:
                         - id: code
                           type: code
                           label: Code
+                approvable:
+                  summary: A code field, or an approval elsewhere
+                  value:
+                    status: step
+                    flow: f-81b2
+                    step:
+                      type: form
+                      title: Two-factor authentication
+                      message: >-
+                        Approve the login in the chat message, or enter the
+                        code from it.
+                      fields:
+                        - id: code
+                          type: code
+                          label: Code
+                      poll_interval: 2
                 external:
                   summary: Continue in the browser
                   value:
@@ -824,8 +857,8 @@ components:
         values:
           type: object
           description: |
-            Entered field values keyed by field id. Empty when polling an
-            `external` step.
+            Entered field values keyed by field id. Empty when polling a
+            step.
           additionalProperties:
             type: string
     LoginResponse:
@@ -873,7 +906,9 @@ components:
       description: |
         A login step. The launcher renders it generically.
 
-        - `form`: show `fields`.
+        - `form`: show `fields`. With `poll_interval`, also repeat the login
+          call with empty `values` every `poll_interval` seconds while the
+          step is on screen.
         - `external`: open `url` in the system browser, then repeat the login
           call with empty `values` every `poll_interval` seconds.
       required: [type]
@@ -899,7 +934,9 @@ components:
           description: The URL to open in the browser; for `external`.
         poll_interval:
           type: number
-          description: Seconds between polls; for `external`.
+          description: |
+            Seconds between polls. For `external`, and for a `form` step that
+            the player can also complete outside the launcher.
     Field:
       type: object
       description: One input of a form.

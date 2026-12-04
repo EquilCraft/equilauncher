@@ -1,17 +1,17 @@
-//! The pure rules of the login steps: what is sent, what is cleared, how
-//! often an external step is polled and what a failure means. No GPUI here,
-//! so every rule sits under a plain unit test.
+//! The pure rules of the login steps: what is sent, what is cleared, which
+//! step is polled and how often, and what a failure means. No GPUI here, so
+//! every rule sits under a plain unit test.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use equil_api::client::ClientError;
-use equil_api::wire::{FieldKind, Step};
+use equil_api::wire::{FieldKind, Step, StepKind};
 use equil_core::accounts::AccountsError;
 
 use super::Host;
 
-/// How often an `external` step is polled when the backend names no interval.
+/// How often a step is polled when the backend names no usable interval.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(2);
 
 /// The values to submit: the entered text by field id.
@@ -39,14 +39,37 @@ pub fn focus_target(kinds: &[FieldKind], after_refusal: bool) -> usize {
     0
 }
 
-/// The time between two polls of an `external` step: the backend's interval in
-/// seconds, else [`DEFAULT_POLL`]. An interval that is not a positive finite
-/// number would spin or panic, so it counts as absent.
+/// The time between two polls of a step: the backend's interval in seconds,
+/// else [`DEFAULT_POLL`]. An interval that is not a positive finite number
+/// would spin or panic, so it counts as absent.
 pub fn poll_interval(seconds: Option<f64>) -> Duration {
     seconds
         .filter(|s| *s > 0.0)
         .and_then(|s| Duration::try_from_secs_f64(s).ok())
         .unwrap_or(DEFAULT_POLL)
+}
+
+/// How often the step on screen is polled, or `None` when it is not. An
+/// `external` step is polled until it is left. A `form` step is polled only
+/// when it names a `poll_interval`: a code step whose code also went to a
+/// chat message that the player can approve with a button. Nothing is polled
+/// once the flow has ended, nor while the window is hidden in the tray.
+pub fn poll_every(step: Option<&Step>, ended: bool, window_shown: bool) -> Option<Duration> {
+    let step = step.filter(|_| !ended && window_shown)?;
+    let polled = match step.kind {
+        StepKind::External => true,
+        StepKind::Form => step.poll_interval.is_some(),
+    };
+    polled.then(|| poll_interval(step.poll_interval))
+}
+
+/// Whether the polls of a step of `kind` speak on the card: tell a failure
+/// that may pass, and take it back once a poll gets through. An `external`
+/// step has nothing else to tell how the wait goes. On a `form` the message
+/// answers what the player sent, so a poll leaves it alone. A poll that ends
+/// the flow always tells why.
+pub fn polls_speak(kind: StepKind) -> bool {
+    kind == StepKind::External
 }
 
 /// Whether "Начать заново" shows: from the second step on, whenever the flow
@@ -112,7 +135,8 @@ pub fn card_after_use_failure(host: Option<Host>, visible: bool) -> Option<CardA
 }
 
 /// Whether a poll's answer is the step already on screen: the backend is
-/// still waiting, so nothing changes and the browser is not opened again.
+/// still waiting, so nothing changes. The inputs keep what was typed, the
+/// focus and the caret, and the browser is not opened again.
 pub fn is_still_waiting(current: Option<&Step>, next: &Step) -> bool {
     current == Some(next)
 }
@@ -172,7 +196,7 @@ mod tests {
 
     fn step(url: &str) -> Step {
         Step {
-            kind: equil_api::wire::StepKind::External,
+            kind: StepKind::External,
             title: None,
             message: None,
             fields: Vec::new(),
@@ -226,6 +250,53 @@ mod tests {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e30] {
             assert_eq!(poll_interval(Some(bad)), DEFAULT_POLL, "{bad}");
         }
+    }
+
+    fn code_step(poll_interval: Option<f64>) -> Step {
+        Step {
+            kind: StepKind::Form,
+            title: None,
+            message: None,
+            fields: vec![equil_api::wire::Field {
+                id: "code".to_owned(),
+                kind: FieldKind::Code,
+                label: "Код".to_owned(),
+            }],
+            url: None,
+            poll_interval,
+        }
+    }
+
+    #[test]
+    fn an_external_step_is_always_polled_and_a_form_only_with_an_interval() {
+        let external = step("https://example.org/login");
+        assert_eq!(poll_every(Some(&external), false, true), Some(DEFAULT_POLL));
+        let approvable = code_step(Some(3.0));
+        assert_eq!(
+            poll_every(Some(&approvable), false, true),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(poll_every(Some(&code_step(None)), false, true), None);
+        // An interval that cannot be used still asks for polls.
+        assert_eq!(
+            poll_every(Some(&code_step(Some(0.0))), false, true),
+            Some(DEFAULT_POLL)
+        );
+        assert_eq!(poll_every(None, false, true), None);
+    }
+
+    #[test]
+    fn nothing_is_polled_after_the_end_or_in_the_tray() {
+        for polled in [step("https://example.org/login"), code_step(Some(2.0))] {
+            assert_eq!(poll_every(Some(&polled), true, true), None);
+            assert_eq!(poll_every(Some(&polled), false, false), None);
+        }
+    }
+
+    #[test]
+    fn only_the_polls_of_an_external_step_speak() {
+        assert!(polls_speak(StepKind::External));
+        assert!(!polls_speak(StepKind::Form));
     }
 
     #[test]
