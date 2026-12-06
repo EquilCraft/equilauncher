@@ -35,9 +35,10 @@ ram_cap_gb = 16
 # physical memory. The smaller of the two bounds applies. Default: 60.
 ram_share_percent = 60
 
-# Whether the launcher hides to the tray while a game runs and when its window
-# is closed. The player can change it in the settings; this is the value for a
-# new installation. Default: true.
+# Whether the launcher hides to the tray while a game runs: when a game starts,
+# and when its window is closed during a game. With no game running, the close
+# button quits. The player can change it in the settings; this is the value for
+# a new installation. Default: true.
 hide_to_tray = true
 
 # The language of the interface: "en" or "ru". It wins over `default_language`.

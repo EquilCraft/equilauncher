@@ -17,6 +17,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 ### Changed
 
+- The window's close button and Alt+F4 hide the launcher to the tray only while a game runs. With no game running they quit the launcher, also with "Сворачивать в трей" on, and a Play that has not started the game yet is stopped first. A launcher whose window was closed during a game stays in the tray after the game ends, and hiding when a game starts is unchanged. The setting now reads "Пока запущена игра" ("While a game runs").
 - The spec no longer requires `POST /sessions` to answer `403` for a test profile to a player who may not test: the backend either refuses or leaves joining to the game server.
 - On Windows the refresh token is stored in the Credential Manager as a 2-byte marker plus UTF-8 instead of UTF-16, so up to 2558 bytes of UTF-8 fit, twice as many ASCII characters as before; values written by 1.0.0 still read and are rewritten at the next refresh.
 - The probe of the OS secret store is recorded: a working store with no `secret_store` key now writes `secret_store = "os"` to `launcher.toml`, and any failed probe writes `"file"`, also over `"os"` or an invalid value, so the machine uses `secrets.json` for good and the player writes `"os"` by hand to try the OS store again. A `launcher.toml` that cannot be read or is not TOML is never rewritten. Accounts whose refresh token was only in the OS store ask for a new login after the switch.

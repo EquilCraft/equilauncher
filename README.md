@@ -157,10 +157,11 @@ relative to it. Keep one shell for `serve` and another for the launcher.
       `--tester` login;
    3. press Play and wait for the check and the download; Cancel stops it;
    4. the game starts. By default the launcher hides to the tray while a game
-      runs and when its window is closed; the tray menu opens the launcher
-      window again, switches accounts and quits. Starting the launcher a
-      second time shows the running one and exits. Turn on Debug mode in the
-      settings to see the live console of each running game;
+      runs, also when its window is closed during a game; with no game running
+      the close button quits. The tray menu opens the launcher window again,
+      switches accounts and quits. Starting the launcher a second time shows
+      the running one and exits. Turn on Debug mode in the settings to see
+      the live console of each running game;
    5. exit the game, and the launcher window comes back if it was hidden for
       the game. Quitting the launcher while a game runs asks first and stops
       the games.
