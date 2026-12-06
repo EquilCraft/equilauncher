@@ -156,12 +156,13 @@ relative to it. Keep one shell for `serve` and another for the launcher.
    2. choose a server in the list; test servers are on their own tab for a
       `--tester` login;
    3. press Play and wait for the check and the download; Cancel stops it;
-   4. the game starts. By default the launcher hides to the tray while a game
-      runs, also when its window is closed during a game; with no game running
-      the close button quits. The tray menu opens the launcher window again,
-      switches accounts and quits. Starting the launcher a second time shows
-      the running one and exits. Turn on Debug mode in the settings to see
-      the live console of each running game;
+   4. the game starts. With Hide to tray on in the settings (off by default)
+      the launcher hides to the tray while a game runs, also when its window
+      is closed during a game; with no game running the close button quits.
+      The tray menu opens the launcher window again, switches accounts and
+      quits. Starting the launcher a second time shows the running one and
+      exits. Turn on Debug mode in the settings to see the live console of
+      each running game;
    5. exit the game, and the launcher window comes back if it was hidden for
       the game. Quitting the launcher while a game runs asks first and stops
       the games.
@@ -285,11 +286,11 @@ M6 asks for the launcher's idle cost in tray mode with a game running: no
 window, near idle, no polling. Measure it on each OS:
 
 1. Start the demo backend and the launcher as in the demo above, log in and press Play.
-2. When the game runs, the launcher hides to the tray by default (Hide to tray
-   in the settings must be on). Do not touch the launcher window. On Linux
-   this needs a StatusNotifierItem host (KDE, or GNOME with the AppIndicator
-   extension); without one the window never hides and the close button quits,
-   so there is no tray mode to measure.
+2. Turn on Hide to tray in the settings (it is off by default). When the game
+   runs, the launcher hides to the tray. Do not touch the launcher window. On
+   Linux this needs a StatusNotifierItem host (KDE, or GNOME with the
+   AppIndicator extension); without one the window never hides and the close
+   button quits, so there is no tray mode to measure.
 3. Find the launcher's process id (`pgrep -x equilauncher` on Linux and macOS,
    `Get-Process equilauncher` on Windows) and read CPU and memory for a
    minute:

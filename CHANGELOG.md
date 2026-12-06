@@ -18,6 +18,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 
 ### Changed
 
+- Hiding to the tray is off by default: `hide_to_tray` in `launcher.toml` defaults to `false`, the launcher template sets `false` and the demo launcher starts with it off. A player's saved setting stays as it is, and a project whose `launcher.toml` sets `hide_to_tray = true` keeps hiding on for new installations.
 - The window's close button and Alt+F4 hide the launcher to the tray only while a game runs. With no game running they quit the launcher, also with "Сворачивать в трей" on, and a Play that has not started the game yet is stopped first. A launcher whose window was closed during a game stays in the tray after the game ends, and hiding when a game starts is unchanged. The setting now reads "Пока запущена игра" ("While a game runs").
 - The spec no longer requires `POST /sessions` to answer `403` for a test profile to a player who may not test: the backend either refuses or leaves joining to the game server.
 - On Windows the refresh token is stored in the Credential Manager as a 2-byte marker plus UTF-8 instead of UTF-16, so up to 2558 bytes of UTF-8 fit, twice as many ASCII characters as before; values written by 1.0.0 still read and are rewritten at the next refresh.

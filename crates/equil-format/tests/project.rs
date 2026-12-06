@@ -31,7 +31,7 @@ fn only_the_backend_url_gives_every_default() {
     assert_eq!(toml.parallel_downloads, 10);
     assert_eq!(toml.ram_cap_gb, 16);
     assert_eq!(toml.ram_share_percent, 60);
-    assert!(toml.hide_to_tray);
+    assert!(!toml.hide_to_tray);
     assert_eq!(toml.language, None);
     assert_eq!(toml.default_language, Language::En);
     assert_eq!(toml.ui_language(), Language::En);
@@ -55,7 +55,7 @@ max_accounts = 5
 parallel_downloads = 32
 ram_cap_gb = 32
 ram_share_percent = 75
-hide_to_tray = false
+hide_to_tray = true
 language = "ru"
 default_language = "ru"
 
@@ -79,7 +79,7 @@ mono = ["fonts/Mono-Regular.ttf", "fonts/Mono-Bold.otf"]
     assert_eq!(toml.parallel_downloads, 32);
     assert_eq!(toml.ram_cap_gb, 32);
     assert_eq!(toml.ram_share_percent, 75);
-    assert!(!toml.hide_to_tray);
+    assert!(toml.hide_to_tray);
     assert_eq!(toml.language, Some(Language::Ru));
     assert_eq!(toml.default_language, Language::Ru);
     assert_eq!(toml.branding.name.as_deref(), Some("My Project"));

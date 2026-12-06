@@ -38,8 +38,8 @@ ram_share_percent = 60
 # Whether the launcher hides to the tray while a game runs: when a game starts,
 # and when its window is closed during a game. With no game running, the close
 # button quits. The player can change it in the settings; this is the value for
-# a new installation. Default: true.
-hide_to_tray = true
+# a new installation. Default: false.
+hide_to_tray = false
 
 # The language of the interface: "en" or "ru". It wins over `default_language`.
 # The launcher never follows the language of the OS and the player cannot

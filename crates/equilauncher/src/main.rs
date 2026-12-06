@@ -61,7 +61,7 @@ fn main() -> ExitCode {
         language: Lang::En,
         ram_cap_mib: RAM_CAP_MIB,
         ram_share_percent: RAM_SHARE_PERCENT,
-        hide_to_tray_default: true,
+        hide_to_tray_default: false,
         run_log,
         utc_offset_secs,
         prestarter: None,

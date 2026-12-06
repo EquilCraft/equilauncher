@@ -137,7 +137,7 @@ impl ProjectToml {
             parallel_downloads: root.count("parallel_downloads", 10, u64::from(u32::MAX))? as usize,
             ram_cap_gb: root.count("ram_cap_gb", 16, u64::from(MAX_RAM_CAP_GB))? as u32,
             ram_share_percent: root.range("ram_share_percent", 60, 1, 100)? as u32,
-            hide_to_tray: root.flag("hide_to_tray", true)?,
+            hide_to_tray: root.flag("hide_to_tray", false)?,
             language: root.language("language")?,
             default_language: root.language("default_language")?.unwrap_or(Language::En),
             branding: BrandingToml {
