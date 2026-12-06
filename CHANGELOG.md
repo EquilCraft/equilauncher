@@ -40,6 +40,7 @@ All notable changes to equilauncher are in this file. The format follows [Keep a
 - On macOS a second account that starts to play a profile no longer ends the game of the first one as tampered. Its alt copy clones the client on APFS, and macOS reports a file event for the source of a clone as well, which the running game's file watcher took for a change. On macOS the file watchers now stamp the paths they watch when they start (inode, size, mode, links, owner, modification and change time) and count an event only when its path no longer has its stamp; the change time moves with every change, so a change undone before the watcher looks still counts. Alt copies on APFS stay copy-on-write clones.
 - A drag that selects text in a text field goes on when the pointer leaves the field: the selection keeps growing and a long text scrolls after it. Before, the field stopped selecting at its edge.
 - A click on a disabled text field no longer focuses it or moves its caret, whatever the button.
+- On Windows the game starts without a console window. A launcher built for the GUI subsystem has no console, so Windows opened a new one for `java.exe` next to the game. The game is now spawned with `CREATE_NO_WINDOW`; its output still goes to the launcher through pipes.
 
 ## [1.0.0] - 2026-11-26
 

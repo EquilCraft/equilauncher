@@ -108,9 +108,14 @@ pub struct GameExit {
     pub session_ok: bool,
 }
 
+/// `CREATE_NO_WINDOW` of the Win32 process creation flags.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// The process to spawn: the working directory, the removed environment
 /// variables, then the added ones in order (so an added variable survives a
 /// removal of the same name), piped output and no stdin. The game dies with the handle.
+/// On Windows it gets no console window.
 pub fn command(spec: &CommandSpec) -> Command {
     let mut command = Command::new(&spec.program);
     command
@@ -120,6 +125,10 @@ pub fn command(spec: &CommandSpec) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A launcher built for the GUI subsystem has no console, so Windows would
+    // open a new console window for `java.exe`. The output is piped anyway.
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     for name in &spec.env_remove {
         command.env_remove(name);
     }
