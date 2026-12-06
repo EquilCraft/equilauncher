@@ -6,11 +6,13 @@ mod controls;
 mod csd;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Decorations, Pixels, SharedString, Size, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
+use image::RgbaImage;
 
 use crate::theme::size as dims;
 
@@ -94,16 +96,35 @@ pub(crate) fn frame_resize(
 /// `is_resizable` (the pinned GPUI sets only the minimum there), so the
 /// minimum is the size, there are no resize edges, and a window manager that
 /// still gives more room gets the content at the top left.
-pub fn window_options(title: SharedString, app_id: String, cx: &App) -> WindowOptions {
+pub fn window_options(
+    title: SharedString,
+    app_id: String,
+    icon: Option<Arc<RgbaImage>>,
+    cx: &App,
+) -> WindowOptions {
     let style = platform_style();
     let bounds = Bounds::centered(None, window_size(style), cx);
-    options_for(bounds, title, app_id, style)
+    options_for(bounds, title, app_id, icon, style)
+}
+
+/// The window icon from the app icon `png`, decoded only on Linux and
+/// FreeBSD: GPUI sets it on X11 alone. A PNG that does not decode leaves the
+/// window without one, with a warning.
+pub fn window_icon(png: Option<&[u8]>) -> Option<Arc<RgbaImage>> {
+    if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        return None;
+    }
+    let decoded = image::load_from_memory_with_format(png?, image::ImageFormat::Png)
+        .map_err(|error| tracing::warn!("cannot decode the app icon: {error}"))
+        .ok()?;
+    Some(Arc::new(decoded.into_rgba8()))
 }
 
 fn options_for(
     bounds: Bounds<Pixels>,
     title: SharedString,
     app_id: String,
+    icon: Option<Arc<RgbaImage>>,
     style: PlatformStyle,
 ) -> WindowOptions {
     WindowOptions {
@@ -125,6 +146,7 @@ fn options_for(
             WindowBackgroundAppearance::Opaque
         },
         app_id: Some(app_id),
+        icon,
         ..WindowOptions::default()
     }
 }
@@ -148,7 +170,46 @@ mod tests {
     }
 
     fn options(style: PlatformStyle) -> WindowOptions {
-        options_for(bounds(), "Launcher".into(), "app.id".to_owned(), style)
+        options_for(
+            bounds(),
+            "Launcher".into(),
+            "app.id".to_owned(),
+            None,
+            style,
+        )
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = RgbaImage::from_pixel(width, height, image::Rgba([1, 2, 3, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn the_window_icon_is_decoded_only_where_gpui_sets_it() {
+        let icon = window_icon(Some(&png(3, 2)));
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            assert_eq!(icon.unwrap().dimensions(), (3, 2));
+        } else {
+            assert!(icon.is_none());
+        }
+        assert!(window_icon(Some(b"not a png")).is_none());
+        assert!(window_icon(None).is_none());
+    }
+
+    #[test]
+    fn options_carry_the_window_icon() {
+        let icon = Arc::new(RgbaImage::new(1, 1));
+        let o = options_for(
+            bounds(),
+            "Launcher".into(),
+            "app.id".to_owned(),
+            Some(icon.clone()),
+            PlatformStyle::Linux,
+        );
+        assert!(o.icon.is_some_and(|set| Arc::ptr_eq(&set, &icon)));
+        assert!(options(PlatformStyle::Linux).icon.is_none());
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! The build-script side of `launcher.toml`: checks the file and the files it
-//! names, scales the backlight and writes the Rust expression that compiles
-//! them in. A project's whole `build.rs` is `build_script`, or
-//! `prestarter_build_script` for its prestarter, which compiles in only what
-//! it draws.
+//! names, scales the backlight, draws the app icon and writes the Rust
+//! expression that compiles them in. A project's whole `build.rs` is
+//! `build_script`, or `prestarter_build_script` for its prestarter, which
+//! compiles in only what it draws and the icon.
 
 mod backlight;
 mod font;
 mod generate;
+mod icon;
 mod svg;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use super::{
 use generate::{Backlight, Font, Logo, Parts};
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const LOGO_KEY: &str = "branding.logo";
 
 #[derive(Debug, thiserror::Error)]
 pub enum EmbedError {
@@ -51,6 +53,8 @@ pub enum EmbedError {
     MissingEnv(&'static str),
     #[error("the environment variable {0} is not valid UTF-8")]
     NonUnicodeEnv(&'static str),
+    #[error("cannot make the app icon: {0}")]
+    Icon(String),
 }
 
 /// What `embed` read and what it found worth a warning.
@@ -62,7 +66,7 @@ pub struct EmbedReport {
 }
 
 /// What an embedding is for: the launcher compiles in every part of
-/// `launcher.toml`, the prestarter only what it draws.
+/// `launcher.toml`, the prestarter only what it draws and the app icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbedFor {
     Launcher,
@@ -70,13 +74,14 @@ pub enum EmbedFor {
 }
 
 /// The whole `build.rs` of a project's launcher: embeds `toml` into `$OUT_DIR`
-/// and tells Cargo what to rerun on and what to warn about.
+/// and tells Cargo what to rerun on, what to warn about and, for Windows, to
+/// link the app icon into the `.exe`.
 pub fn build_script(toml: &Path) -> Result<(), EmbedError> {
     build_script_for(EmbedFor::Launcher, toml)
 }
 
 /// The whole `build.rs` of a project's prestarter: like `build_script`, but
-/// compiles in only the toml, the build number and `fonts.ui`.
+/// compiles in only the toml, the build number, `fonts.ui` and the app icon.
 pub fn prestarter_build_script(toml: &Path) -> Result<(), EmbedError> {
     build_script_for(EmbedFor::Prestarter, toml)
 }
@@ -88,7 +93,8 @@ fn build_script_for(what: EmbedFor, toml: &Path) -> Result<(), EmbedError> {
         Err(env::VarError::NotPresent) => None,
         Err(env::VarError::NotUnicode(_)) => return Err(EmbedError::NonUnicodeEnv(BUILD_ENV)),
     };
-    let report = embed_for(what, toml, Path::new(&out_dir), build.as_deref())?;
+    let out_dir = Path::new(&out_dir);
+    let report = embed_for(what, toml, out_dir, build.as_deref())?;
     for input in &report.inputs {
         println!("cargo:rerun-if-changed={}", input.display());
     }
@@ -96,18 +102,45 @@ fn build_script_for(what: EmbedFor, toml: &Path) -> Result<(), EmbedError> {
     for warning in &report.warnings {
         println!("cargo:warning={warning}");
     }
+    let target_os = env::var("CARGO_CFG_TARGET_OS").ok();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").ok();
+    for line in icon_link_lines(
+        target_os.as_deref(),
+        target_env.as_deref(),
+        &out_dir.join(icon::RES_FILE),
+    ) {
+        println!("{line}");
+    }
     Ok(())
 }
 
-/// Checks `toml` and the files it names, then writes `GENERATED_FILE` and the
-/// scaled backlights into `out_dir`. `build` is the text of `EQUIL_BUILD`.
+/// The Cargo lines that link the resource file `res` into the binaries.
+/// MSVC's linker takes a `.res` as it is; the GNU one needs it converted
+/// first, so a GNU build for Windows gets a warning instead.
+fn icon_link_lines(target_os: Option<&str>, target_env: Option<&str>, res: &Path) -> Vec<String> {
+    match (target_os, target_env) {
+        (Some("windows"), Some("msvc")) => {
+            vec![format!("cargo:rustc-link-arg-bins={}", res.display())]
+        }
+        (Some("windows"), env) => vec![format!(
+            "cargo:warning=the app icon is linked only by MSVC; this {} build for Windows has none",
+            env.unwrap_or("unknown")
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// Checks `toml` and the files it names, then writes `GENERATED_FILE`, the
+/// scaled backlights and the app icon into `out_dir`. `build` is the text of
+/// `EQUIL_BUILD`.
 pub fn embed(toml: &Path, out_dir: &Path, build: Option<&str>) -> Result<EmbedReport, EmbedError> {
     embed_for(EmbedFor::Launcher, toml, out_dir, build)
 }
 
-/// `embed` for `what`. The prestarter never reads `branding.logo`,
-/// `branding.backlight`, `branding.tray_icon` or `fonts.mono`: they are not
-/// inputs, no backlight is written and their parts of the output are empty.
+/// `embed` for `what`. The prestarter reads `branding.logo` only for the app
+/// icon and never reads `branding.backlight`, `branding.tray_icon` or
+/// `fonts.mono`: they are not inputs, no backlight is written and their parts
+/// of the output, and the logo's, are empty.
 pub fn embed_for(
     what: EmbedFor,
     toml: &Path,
@@ -141,9 +174,11 @@ pub fn embed_for(
         warnings: &mut warnings,
     };
 
+    let logo = ctx.logo(config.branding.logo.as_deref())?;
+    let icon_png = ctx.icon(logo.as_ref(), &out_dir)?;
     let (logo, backlights, tray_icon, mono_font) = match what {
         EmbedFor::Launcher => {
-            let logo = ctx.logo(config.branding.logo.as_deref())?;
+            let logo = logo.map(|(logo, _)| logo);
             let backlights = ctx.backlights(
                 config.branding.backlight.as_deref(),
                 logo.is_some(),
@@ -163,6 +198,7 @@ pub fn embed_for(
         logo,
         backlights,
         tray_icon,
+        icon_png,
         ui_font,
         mono_font,
     };
@@ -215,24 +251,66 @@ impl Context<'_> {
         Ok((path, bytes))
     }
 
-    fn logo(&mut self, relative: Option<&str>) -> Result<Option<Logo>, EmbedError> {
+    /// The logo and its text.
+    fn logo(&mut self, relative: Option<&str>) -> Result<Option<(Logo, String)>, EmbedError> {
         let Some(relative) = relative else {
             return Ok(None);
         };
-        let key = "branding.logo";
         let (path, bytes) = self.load(relative)?;
         let asset = |reason: String| EmbedError::Asset {
-            key: key.to_owned(),
+            key: LOGO_KEY.to_owned(),
             path: path.clone(),
             reason,
         };
-        let text = std::str::from_utf8(&bytes).map_err(|_| asset("not UTF-8 text".into()))?;
-        let (width, height) = svg::size(text).map_err(asset)?;
-        Ok(Some(Logo {
-            path,
-            width,
-            height,
-        }))
+        let text = String::from_utf8(bytes).map_err(|_| asset("not UTF-8 text".into()))?;
+        let (width, height) = svg::size(&text).map_err(asset)?;
+        Ok(Some((
+            Logo {
+                path,
+                width,
+                height,
+            },
+            text,
+        )))
+    }
+
+    /// Draws the app icon from `logo`, else the built-in one, and writes the
+    /// resource file and the window icon PNG; returns the PNG's path.
+    fn icon(
+        &mut self,
+        logo: Option<&(Logo, String)>,
+        out_dir: &Path,
+    ) -> Result<PathBuf, EmbedError> {
+        let source = match logo {
+            Some((logo, text)) => {
+                if icon::has_undrawn_parts(text) {
+                    self.warnings.push(format!(
+                        "launcher.toml: `{LOGO_KEY}` has text or raster images, which the app \
+                         icon leaves out; convert the text to paths"
+                    ));
+                }
+                icon::Source::logo(text.as_bytes()).map_err(|reason| EmbedError::Asset {
+                    key: LOGO_KEY.to_owned(),
+                    path: logo.path.clone(),
+                    reason,
+                })?
+            }
+            None => icon::Source::builtin().map_err(EmbedError::Icon)?,
+        };
+        let images = icon::RES_SIDES
+            .into_iter()
+            .map(|side| source.render(side))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(EmbedError::Icon)?;
+        let res = icon::res(&images).map_err(EmbedError::Icon)?;
+        write(&out_dir.join(icon::RES_FILE), &res)?;
+        let window = source
+            .render(icon::WINDOW_SIDE)
+            .and_then(|image| backlight::encode(&image))
+            .map_err(EmbedError::Icon)?;
+        let png = out_dir.join(icon::WINDOW_PNG_FILE);
+        write(&png, &window)?;
+        Ok(png)
     }
 
     fn backlights(

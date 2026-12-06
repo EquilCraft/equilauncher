@@ -152,6 +152,7 @@ fn a_full_project_embeds_every_part() {
         assert_eq!(decoded.dimensions(), (side, side));
     }
     assert!(text.contains("tray_icon_png: Some(include_bytes!("));
+    assert_icon(&project, &text);
     assert!(text.contains("family: \"Inter\""));
     assert_eq!(text.matches("weight: 400").count(), 2); // Inter Regular, JetBrains Mono
     assert!(text.contains("weight: 500"));
@@ -183,7 +184,7 @@ fn inputs_list_every_file() {
 }
 
 #[test]
-fn the_prestarter_embeds_only_the_toml_the_build_and_the_ui_font() {
+fn the_prestarter_embeds_only_the_toml_the_build_the_ui_font_and_the_icon() {
     let project = Project::full();
     let report = embed_for(
         EmbedFor::Prestarter,
@@ -195,6 +196,7 @@ fn the_prestarter_embeds_only_the_toml_the_build_and_the_ui_font() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     let expected: BTreeSet<PathBuf> = [
         "launcher.toml",
+        "branding/logo.svg",
         "fonts/Inter-Regular.ttf",
         "fonts/Inter-Medium.ttf",
     ]
@@ -219,6 +221,7 @@ fn the_prestarter_embeds_only_the_toml_the_build_and_the_ui_font() {
     assert!(text.contains("logo: None"));
     assert!(text.contains("backlights: &[\n    ]"));
     assert!(text.contains("tray_icon_png: None"));
+    assert_icon(&project, &text);
     assert!(text.contains("mono_font: None"));
     assert!(!text.contains("JetBrains"));
     assert!(text.contains("family: \"Inter\""));
@@ -242,14 +245,14 @@ fn embed_is_embed_for_the_launcher() {
 }
 
 #[test]
-fn a_missing_logo_fails_the_launcher_and_not_the_prestarter() {
+fn a_missing_logo_fails_both() {
     let project =
         Project::with_toml("backend_url = \"https://e.com\"\n[branding]\nlogo = \"nope.svg\"\n");
     let toml = project.path("launcher.toml");
-    let message = error(project.embed(None));
-    assert!(message.contains("nope.svg"), "{message}");
-    let report = embed_for(EmbedFor::Prestarter, &toml, project.out.path(), None).unwrap();
-    assert_eq!(report.inputs, vec![toml]);
+    for what in [EmbedFor::Launcher, EmbedFor::Prestarter] {
+        let message = error(embed_for(what, &toml, project.out.path(), None));
+        assert!(message.contains("nope.svg"), "{message}");
+    }
 }
 
 #[test]
@@ -301,6 +304,12 @@ fn a_minimal_project_embeds_nothing_optional() {
     assert!(text.contains("tray_icon_png: None"));
     assert!(text.contains("ui_font: None"));
     assert!(text.contains("mono_font: None"));
+    assert_icon(&project, &text);
+    let builtin = icon::Source::builtin().unwrap();
+    assert_eq!(
+        decode_png(&fs::read(project.out.path().join(icon::WINDOW_PNG_FILE)).unwrap()),
+        builtin.render(icon::WINDOW_SIDE).unwrap()
+    );
 }
 
 #[test]
@@ -647,9 +656,222 @@ fn the_generated_text_escapes_paths() {
         logo: None,
         backlights: Vec::new(),
         tray_icon: None,
+        icon_png: PathBuf::from("icon.png"),
         ui_font: None,
         mono_font: None,
     };
     let text = generate::generate(&parts).unwrap();
     assert!(text.contains(r#"include_str!("C:\\dir with \"quote\"\\launcher.toml")"#));
+}
+
+fn decode_png(bytes: &[u8]) -> RgbaImage {
+    backlight::decode(bytes).unwrap()
+}
+
+/// The icon files are in the output and the generated text names the PNG.
+fn assert_icon(project: &Project, text: &str) {
+    let png = project.out.path().join(icon::WINDOW_PNG_FILE);
+    assert!(text.contains(&format!(
+        "icon_png: Some(include_bytes!({:?}))",
+        png.to_str().unwrap()
+    )));
+    let side = icon::WINDOW_SIDE;
+    assert_eq!(
+        decode_png(&fs::read(png).unwrap()).dimensions(),
+        (side, side)
+    );
+    let res = fs::read(project.out.path().join(icon::RES_FILE)).unwrap();
+    assert_eq!(res_entries(&res).len(), icon::RES_SIDES.len() + 2);
+}
+
+fn le_u16(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+/// The entries of a `.res` file as (type, name, data). Every entry has a
+/// 32-byte header with numeric type and name and starts on a DWORD.
+fn res_entries(bytes: &[u8]) -> Vec<(u16, u16, Vec<u8>)> {
+    let mut entries = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        assert_eq!(at % 4, 0);
+        let size = le_u32(bytes, at) as usize;
+        assert_eq!(le_u32(bytes, at + 4), 32, "header size");
+        assert_eq!(le_u16(bytes, at + 8), 0xffff, "numeric type");
+        assert_eq!(le_u16(bytes, at + 12), 0xffff, "numeric name");
+        assert_eq!(le_u16(bytes, at + 22), 0, "language neutral");
+        let data = bytes[at + 32..at + 32 + size].to_vec();
+        entries.push((le_u16(bytes, at + 10), le_u16(bytes, at + 14), data));
+        at += 32 + size.next_multiple_of(4);
+    }
+    assert_eq!(at, bytes.len());
+    entries
+}
+
+const RED_BAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><rect width="120" height="40" fill="#ff0000"/></svg>"##;
+
+#[test]
+fn the_logo_is_drawn_whole_and_centred_on_a_transparent_square() {
+    let image = icon::Source::logo(RED_BAR).unwrap().render(48).unwrap();
+    assert_eq!(image.dimensions(), (48, 48));
+    // 120 x 40 fits as 48 x 16, rows 16 to 31.
+    for (x, y) in [(0, 16), (47, 16), (0, 31), (47, 31), (24, 24)] {
+        assert_eq!(image.get_pixel(x, y).0, [255, 0, 0, 255], "{x},{y}");
+    }
+    for (x, y) in [(24, 15), (24, 32), (0, 0), (47, 47)] {
+        assert_eq!(image.get_pixel(x, y).0[3], 0, "{x},{y}");
+    }
+
+    let tall = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect width="10" height="20" fill="#00ff00"/></svg>"##;
+    let image = icon::Source::logo(tall).unwrap().render(20).unwrap();
+    assert_eq!(image.get_pixel(5, 0).0, [0, 255, 0, 255]);
+    assert_eq!(image.get_pixel(14, 19).0, [0, 255, 0, 255]);
+    assert_eq!(image.get_pixel(4, 10).0[3], 0);
+    assert_eq!(image.get_pixel(15, 10).0[3], 0);
+}
+
+#[test]
+fn the_builtin_icon_is_the_eq_tile_at_every_size() {
+    let builtin = icon::Source::builtin().unwrap();
+    let full = builtin.render(256).unwrap();
+    assert_eq!(
+        full,
+        decode_png(include_bytes!("../../../assets/icon/default.png"))
+    );
+    for side in icon::RES_SIDES {
+        let image = builtin.render(side).unwrap();
+        assert_eq!(image.dimensions(), (side, side));
+        // The tile's fill, opaque, in the middle of the left edge.
+        let [r, g, b, a] = image.get_pixel(1, side / 2).0;
+        assert_eq!(a, 255, "{side}");
+        assert!(r < 0x30 && g < 0x30 && b < 0x30, "{side}");
+    }
+}
+
+#[test]
+fn a_dib_is_bottom_up_bgra_with_the_transparent_pixels_masked() {
+    let image = RgbaImage::from_fn(2, 2, |x, y| match (x, y) {
+        (0, 0) => Rgba([255, 0, 0, 255]),
+        (1, 0) => Rgba([9, 9, 9, 0]),
+        (0, 1) => Rgba([0, 255, 0, 255]),
+        _ => Rgba([0, 0, 255, 128]),
+    });
+    let dib = icon::dib(&image);
+    let mut header = Vec::new();
+    header.extend(40u32.to_le_bytes());
+    header.extend(2i32.to_le_bytes());
+    header.extend(4i32.to_le_bytes()); // the colours and the mask
+    header.extend(1u16.to_le_bytes());
+    header.extend(32u16.to_le_bytes());
+    header.extend(0u32.to_le_bytes()); // BI_RGB
+    header.extend(24u32.to_le_bytes()); // 16 bytes of colour, 8 of mask
+    header.extend([0; 16]);
+    let colours = [
+        [0, 255, 0, 255], // the bottom row first
+        [255, 0, 0, 128],
+        [0, 0, 255, 255],
+        [9, 9, 9, 0],
+    ]
+    .concat();
+    // One bit a pixel, set where it is transparent, rows padded to 4 bytes.
+    let mask = [0, 0, 0, 0, 0x40, 0, 0, 0];
+    assert_eq!(dib, [header, colours, mask.to_vec()].concat());
+}
+
+#[test]
+fn the_windows_resource_holds_icon_group_1_with_every_size() {
+    let source = icon::Source::logo(RED_BAR).unwrap();
+    let images: Vec<RgbaImage> = icon::RES_SIDES
+        .iter()
+        .map(|&side| source.render(side).unwrap())
+        .collect();
+    let entries = res_entries(&icon::res(&images).unwrap());
+    // A 32-bit .res starts with an empty entry.
+    assert_eq!(entries[0], (0, 0, Vec::new()));
+    assert_eq!(entries.len(), icon::RES_SIDES.len() + 2);
+
+    let groups: Vec<_> = entries.iter().filter(|e| e.0 == 14).collect();
+    assert_eq!(groups.len(), 1);
+    let (_, name, dir) = groups[0];
+    assert_eq!(*name, 1, "GPUI loads icon 1");
+    let count = icon::RES_SIDES.len();
+    assert_eq!(dir.len(), 6 + 14 * count);
+    assert_eq!(le_u16(dir, 0), 0);
+    assert_eq!(le_u16(dir, 2), 1, "an icon, not a cursor");
+    assert_eq!(usize::from(le_u16(dir, 4)), count);
+
+    let icons: Vec<_> = entries.iter().filter(|e| e.0 == 3).collect();
+    assert_eq!(icons.len(), count);
+    for (i, (side, image)) in icon::RES_SIDES.iter().zip(&images).enumerate() {
+        let entry = &dir[6 + 14 * i..6 + 14 * (i + 1)];
+        let byte = if *side == 256 { 0 } else { *side as u8 };
+        assert_eq!(entry[..4], [byte, byte, 0, 0], "{side}");
+        assert_eq!(le_u16(entry, 4), 1, "planes");
+        assert_eq!(le_u16(entry, 6), 32, "bits");
+        let id = le_u16(entry, 12);
+        let (_, _, data) = icons.iter().find(|e| e.1 == id).unwrap();
+        assert_eq!(le_u32(entry, 8) as usize, data.len(), "{side}");
+        if *side == 256 {
+            assert_eq!(&decode_png(data), image);
+        } else {
+            assert_eq!(*data, icon::dib(image), "{side}");
+        }
+    }
+}
+
+#[test]
+fn a_logo_that_does_not_parse_fails_naming_the_key() {
+    // The root tag gives a size, the rest is not XML.
+    let message = broken(
+        "[branding]\nlogo = \"l.svg\"\n",
+        "l.svg",
+        br#"<svg viewBox="0 0 10 10"><rect></svg>"#,
+    );
+    assert!(
+        message.contains("`branding.logo`") && message.contains("l.svg"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_logo_with_text_or_images_warns_that_the_icon_leaves_them_out() {
+    for body in [
+        "<text>Name</text>",
+        "<image href=\"data:image/png;base64,AA==\"/>",
+    ] {
+        let project = Project::with_toml(&format!(
+            "backend_url = \"https://e.com\"\npublic_keys = [\"{}\"]\n[branding]\nlogo = \"l.svg\"\n",
+            key()
+        ));
+        let svg =
+            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">{body}</svg>");
+        project.put("l.svg", svg.as_bytes());
+        let report = project.embed(None).unwrap();
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert_eq!(warnings_with(&report, "`branding.logo`"), 1, "{body}");
+    }
+}
+
+#[test]
+fn only_an_msvc_build_for_windows_links_the_resource() {
+    let res = Path::new("/out/icon.res");
+    assert_eq!(
+        icon_link_lines(Some("windows"), Some("msvc"), res),
+        vec!["cargo:rustc-link-arg-bins=/out/icon.res".to_owned()]
+    );
+    let gnu = icon_link_lines(Some("windows"), Some("gnu"), res);
+    assert_eq!(gnu.len(), 1);
+    assert!(gnu[0].starts_with("cargo:warning="), "{gnu:?}");
+    for (os, env) in [
+        (Some("linux"), Some("gnu")),
+        (Some("macos"), Some("")),
+        (Some("freebsd"), Some("")),
+        (None, None),
+    ] {
+        assert!(icon_link_lines(os, env, res).is_empty(), "{os:?}");
+    }
 }

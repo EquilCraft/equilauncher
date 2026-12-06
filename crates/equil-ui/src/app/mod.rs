@@ -166,14 +166,15 @@ pub fn open_main_window(
     model: &gpui::Entity<LauncherModel>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Root>> {
-    let (title, app_id) = {
+    let (title, app_id, icon) = {
         let model = model.read(cx);
         (
             root::window_title_of(model),
             model.config.project_name.clone(),
+            crate::frame::window_icon(model.config.branding.icon_png.as_deref()),
         )
     };
-    let options = crate::frame::window_options(title, app_id, cx);
+    let options = crate::frame::window_options(title, app_id, icon, cx);
     let started = model.read(cx).config.started;
     let handle = cx.open_window(options, {
         let model = model.clone();

@@ -28,6 +28,8 @@ pub struct Parts {
     pub logo: Option<Logo>,
     pub backlights: Vec<Backlight>,
     pub tray_icon: Option<PathBuf>,
+    /// The window icon PNG.
+    pub icon_png: PathBuf,
     pub ui_font: Option<Font>,
     pub mono_font: Option<Font>,
 }
@@ -96,11 +98,13 @@ pub fn generate(parts: &Parts) -> Result<String, EmbedError> {
          \x20   logo: {logo},\n\
          \x20   backlights: &[\n{backlights}    ],\n\
          \x20   tray_icon_png: {tray_icon},\n\
+         \x20   icon_png: Some({}),\n\
          \x20   ui_font: {},\n\
          \x20   mono_font: {},\n\
          }}\n",
         literal(&parts.toml)?,
         parts.build,
+        bytes(&parts.icon_png)?,
         font(&parts.ui_font)?,
         font(&parts.mono_font)?,
     ))

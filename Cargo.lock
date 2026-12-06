@@ -1893,6 +1893,7 @@ dependencies = [
  "image",
  "insta",
  "rayon",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",

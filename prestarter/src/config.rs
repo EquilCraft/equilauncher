@@ -19,6 +19,8 @@ pub struct Branding {
     pub name: Option<String>,
     pub gold: Option<[u8; 3]>,
     pub ui_font: Option<EmbeddedFont>,
+    /// The app icon, a PNG, for the window.
+    pub icon_png: Option<&'static [u8]>,
 }
 
 /// What the build of this project fixed at compile time.
@@ -43,6 +45,7 @@ impl Config {
                 name: toml.branding.name,
                 gold: toml.branding.gold,
                 ui_font: project.ui_font,
+                icon_png: project.icon_png,
             },
             project_name: toml.project_name,
             backend_url: toml.backend_url,
@@ -67,6 +70,7 @@ mod tests {
             logo: None,
             backlights: &[],
             tray_icon_png: None,
+            icon_png: None,
             ui_font: None,
             mono_font: None,
         }
@@ -86,6 +90,7 @@ mod tests {
         assert_eq!(c.branding.name, None);
         assert_eq!(c.branding.gold, None);
         assert!(c.branding.ui_font.is_none());
+        assert!(c.branding.icon_png.is_none());
     }
 
     #[test]
@@ -110,6 +115,7 @@ mod tests {
             family: "Demo Sans",
             files: &FILES,
         });
+        project.icon_png = Some(b"icon");
         let c = Config::from_embedded(&project).unwrap();
         assert_eq!(c.project_name, "demo");
         assert_eq!(c.backend_url.as_str(), "https://api.example.org/base");
@@ -120,6 +126,7 @@ mod tests {
         let font = c.branding.ui_font.unwrap();
         assert_eq!(font.family, "Demo Sans");
         assert_eq!(font.files.len(), 1);
+        assert_eq!(c.branding.icon_png, Some(b"icon".as_slice()));
     }
 
     #[test]

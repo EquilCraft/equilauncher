@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # The build-script side of `project`: checks the files of a launcher.toml.
-embed = ["dep:image"]
+embed = ["dep:image", "dep:resvg"]
 
 [dependencies]
 base64.workspace = true
@@ -20,6 +20,7 @@ ed25519-dalek.workspace = true
 getrandom.workspace = true
 image = { workspace = true, optional = true }
 rayon.workspace = true
+resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -28,5 +29,6 @@ url.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+resvg.workspace = true
 insta.workspace = true
 tempfile.workspace = true

@@ -102,6 +102,9 @@ pub struct Branding {
     /// Shows the permanent "Demo" badge.
     pub demo: bool,
     pub tray_icon_png: Option<Arc<[u8]>>,
+    /// The app icon, a PNG. GPUI takes a window icon only on X11; elsewhere
+    /// the system finds the icon in the program.
+    pub icon_png: Option<Arc<[u8]>>,
     pub fonts: BrandFonts,
 }
 
@@ -286,6 +289,7 @@ mod tests {
         assert!(b.demo);
         assert!(b.logo.is_none());
         assert!(b.name.is_none() && b.gold.is_none() && b.tray_icon_png.is_none());
+        assert!(b.icon_png.is_none());
         assert_eq!(b.fonts, BrandFonts::default());
     }
 }

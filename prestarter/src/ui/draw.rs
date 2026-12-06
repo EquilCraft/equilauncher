@@ -51,6 +51,8 @@ const SEMIBOLD: &str = "inter-semibold";
 pub struct Look {
     pub name: String,
     pub ui_font: Option<EmbeddedFont>,
+    /// The app icon, a PNG; none keeps eframe's own.
+    pub icon_png: Option<&'static [u8]>,
     gold: Color32,
     gold_text: Color32,
     gold_fill: Color32,
@@ -72,6 +74,7 @@ impl Look {
                 .clone()
                 .unwrap_or_else(|| project_name.to_owned()),
             ui_font: branding.ui_font,
+            icon_png: branding.icon_png,
             gold: Color32::from_rgb(r, g, b),
             gold_text: Color32::from_rgb(towards_white(r), towards_white(g), towards_white(b)),
             gold_fill: Color32::from_rgba_unmultiplied(r, g, b, GOLD_FILL_ALPHA),
@@ -571,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn the_look_takes_the_name_and_the_gold() {
+    fn the_look_takes_the_name_the_gold_and_the_icon() {
         let plain = look();
         assert_eq!(plain.name, "EquilCraft");
         assert_eq!(plain.gold, Color32::from_rgb(0xf0, 0xbb, 0x3b));
@@ -582,8 +585,11 @@ mod tests {
                 name: Some("Demo".to_owned()),
                 gold: Some([0x10, 0x20, 0x30]),
                 ui_font: None,
+                icon_png: Some(b"icon"),
             },
         );
+        assert!(plain.icon_png.is_none());
+        assert_eq!(branded.icon_png, Some(b"icon".as_slice()));
         assert_eq!(branded.name, "Demo");
         assert_eq!(branded.gold, Color32::from_rgb(0x10, 0x20, 0x30));
         assert_ne!(branded.gold_text, plain.gold_text);

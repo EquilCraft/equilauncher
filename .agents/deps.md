@@ -47,6 +47,7 @@ open 5.4.5
 rayon 1.12.0
 reflink-copy 0.1.33
 reqwest 0.13.5 P
+resvg 0.49.0 (equil-format `embed`, no default features: the app icon from the logo; GPUI has the same version)
 serde 1.0.229
 serde_json 1.0.154
 sysinfo 0.40.4

@@ -397,6 +397,9 @@ pub struct Embedded {
     pub logo: Option<EmbeddedLogo>,
     pub backlights: &'static [EmbeddedBacklight],
     pub tray_icon_png: Option<&'static [u8]>,
+    /// The app icon for the windows: a 128 px square PNG of the logo, or of
+    /// the built-in tile. None: the toolkit's default.
+    pub icon_png: Option<&'static [u8]>,
     pub ui_font: Option<EmbeddedFont>,
     pub mono_font: Option<EmbeddedFont>,
 }

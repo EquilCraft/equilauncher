@@ -56,8 +56,9 @@ name = "My Project"
 # The accent colour, "#rrggbb". Default: "#f0bb3b" (gold).
 gold = "#2fb7a5"
 
-# The logo, an SVG file with a viewBox (or a numeric width and height).
-# Default: the launcher shows the name only.
+# The logo, an SVG file with a viewBox (or a numeric width and height). It is
+# also the app icon of the launcher and the prestarter. Default: the launcher
+# shows the name only and has its own icon.
 logo = "branding/logo.svg"
 
 # The glow behind the logo: a PNG, square, at least 400 px, better 800 px. The

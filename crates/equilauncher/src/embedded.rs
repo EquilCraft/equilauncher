@@ -51,6 +51,7 @@ pub fn try_project_config(embedded: &Embedded) -> Result<ProjectConfig, Embedded
         }),
         demo: false,
         tray_icon_png: embedded.tray_icon_png.map(Arc::from),
+        icon_png: embedded.icon_png.map(Arc::from),
         fonts: BrandFonts {
             ui: embedded.ui_font.map(font),
             mono: embedded.mono_font.map(font),
@@ -168,6 +169,7 @@ mod tests {
             logo: None,
             backlights: &[],
             tray_icon_png: None,
+            icon_png: None,
             ui_font: None,
             mono_font: None,
         }
@@ -193,6 +195,7 @@ mod tests {
         assert!(branding.name.is_none() && branding.logo.is_none() && branding.gold.is_none());
         assert!(!branding.demo);
         assert!(branding.tray_icon_png.is_none());
+        assert!(branding.icon_png.is_none());
         assert_eq!(branding.fonts, BrandFonts::default());
     }
 
@@ -228,6 +231,7 @@ gold = "#336699"
             }),
             backlights: &BACKLIGHTS,
             tray_icon_png: Some(b"tray"),
+            icon_png: Some(b"icon"),
             ui_font: Some(EmbeddedFont {
                 family: "Ui Family",
                 files: &UI_FILES,
@@ -257,6 +261,7 @@ gold = "#336699"
         assert!(close(gold.r, 0x33) && close(gold.g, 0x66) && close(gold.b, 0x99));
         assert_eq!(gold.a, 1.0);
         assert_eq!(branding.tray_icon_png.as_deref(), Some(b"tray".as_slice()));
+        assert_eq!(branding.icon_png.as_deref(), Some(b"icon".as_slice()));
         let logo = branding.logo.unwrap();
         assert_eq!(logo.aspect, 2.0);
         let sizes: Vec<_> = logo

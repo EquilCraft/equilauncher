@@ -147,12 +147,16 @@ pub fn run_window(look: Look, lang: Lang, link: UiLink) -> Result<(), UiError> {
     if link.closed() {
         return Ok(());
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(&look.name)
+        .with_inner_size(draw::WINDOW_SIZE)
+        .with_resizable(false)
+        .with_maximize_button(false);
+    if let Some(icon) = window_icon(look.icon_png) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(&look.name)
-            .with_inner_size(draw::WINDOW_SIZE)
-            .with_resizable(false)
-            .with_maximize_button(false),
+        viewport,
         ..eframe::NativeOptions::default()
     };
     let title = look.name.clone();
@@ -218,11 +222,34 @@ impl eframe::App for App {
     }
 }
 
+/// The window icon from the app icon `png`: the taskbar and Alt+Tab on
+/// Windows, the Dock on macOS, the window on X11. A PNG that does not decode
+/// keeps eframe's own icon, with a warning.
+fn window_icon(png: Option<&[u8]>) -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(png?)
+        .map_err(|error| tracing::warn!("cannot decode the app icon: {error}"))
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Branding;
     use crate::model::Failure;
+    use eframe::icon_data::IconDataExt;
+
+    #[test]
+    fn the_window_icon_is_the_decoded_png() {
+        let icon = egui::IconData {
+            rgba: [[1, 2, 3, 255], [4, 5, 6, 0]].concat(),
+            width: 2,
+            height: 1,
+        };
+        let png = icon.to_png_bytes().unwrap();
+        assert_eq!(window_icon(Some(&png)), Some(icon));
+        assert_eq!(window_icon(Some(b"not a png")), None);
+        assert_eq!(window_icon(None), None);
+    }
 
     #[test]
     fn a_screen_shown_before_the_window_exists_is_kept() {

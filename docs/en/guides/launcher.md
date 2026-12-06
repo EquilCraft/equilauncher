@@ -45,7 +45,7 @@ The walkthrough in [the template README](../../../templates/launcher/README.md) 
 | --- | --- | --- | --- |
 | `name` | string | unset | The name of the project in the window title and on the login screen. Unset, the launcher shows the `project.name` of the backend, and before the backend answers, `project_name`. |
 | `gold` | string | `"#f0bb3b"` | The accent colour, written as `"#rrggbb"` (six hex digits). |
-| `logo` | string | unset | The path of the logo, an SVG file. Unset, the launcher shows the name only. |
+| `logo` | string | unset | The path of the logo, an SVG file. It is also the app icon. Unset, the launcher shows the name only, and the app icon is the launcher's own. |
 | `backlight` | string | unset | The path of the glow behind the logo, a PNG file. It is used only with a `logo`. |
 | `tray_icon` | string | the launcher's own | The path of the icon of the tray, a PNG file. |
 
@@ -94,9 +94,10 @@ The build tells a bad file from an odd one:
 
 - A key that this version does not know is a warning (`unknown key`), and the build goes on. It is usually a typo, so read the warnings of the build. The key is named with its table, for example `fonts.body`.
 - A value that is not allowed stops the build, and the message names the key and the reason, for example `` `ram_share_percent`: must be from 1 to 100, not 0 ``. A missing required key, a wrong type, a wrong colour and a language other than `en` or `ru` are all of this kind.
-- A file that the toml names and that cannot be read or used stops the build too: the message names the key and the path. This covers a logo with no usable size, a backlight or a tray icon that is not a PNG, and a font that is not a TTF or OTF file.
+- A file that the toml names and that cannot be read or used stops the build too: the message names the key and the path. This covers a logo with no usable size or that is not a valid SVG, a backlight or a tray icon that is not a PNG, and a font that is not a TTF or OTF file.
 - An empty `public_keys` is a warning, because the launcher built from it trusts nothing.
 - A `backlight` without a `logo` is a warning, and the backlight is not embedded.
+- A logo with text or raster images is a warning: the app icon leaves them out.
 
 The launcher and the prestarter check the compiled-in text again at start. A build that came out of the build script passes, so this matters only if somebody replaced the embedded text.
 
@@ -111,6 +112,16 @@ Branding is a few values and files in `launcher.toml`. All of them are optional.
 ### Logo
 
 The logo is an SVG file. The build needs its size, and takes it from the `viewBox` of the root `<svg>` element, for example `viewBox="0 0 240 64"`. Without a `viewBox` it takes a numeric `width` and `height` (a `px` unit is allowed). If the file has neither, the build stops. The launcher draws the logo at fixed heights, so the size only fixes its proportions.
+
+### App icon
+
+The build draws the logo as the app icon of the launcher and of the prestarter. The whole logo is centred on a transparent square, so a wide logo gets empty space above and below it, and a square logo makes the best icon. The icon is drawn without fonts and without raster pictures: the text and the `<image>` elements of the logo are left out of it, and the build warns. Convert text to paths. Without a `logo` the app icon is the launcher's own "eq" tile.
+
+Where the icon shows:
+
+- Windows: the build puts it into both `.exe` files, so it shows in the taskbar, in Alt+Tab, in Explorer and on shortcuts. Only an MSVC build does this, and the template builds Windows with MSVC. A GNU build for Windows warns and has no icon.
+- Linux on X11: the icon of both windows, for the taskbar and the window switcher. Under Wayland the desktop takes the icon from the application's `.desktop` file, which the launcher cannot set.
+- macOS: the icon of the prestarter in the Dock. The launcher on macOS has the system's default icon.
 
 ### Backlight
 
