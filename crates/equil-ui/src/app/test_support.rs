@@ -28,7 +28,6 @@ pub(crate) fn config(plugins: Vec<Arc<dyn Plugin>>) -> AppConfig {
         language: Lang::En,
         ram_cap_mib: 4096,
         ram_share_percent: 50,
-        hide_to_tray_default: false,
         run_log: Default::default(),
         utc_offset_secs: 0,
         prestarter: None,

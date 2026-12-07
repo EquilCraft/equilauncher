@@ -33,7 +33,6 @@ The walkthrough in [the template README](../../../templates/launcher/README.md) 
 | `parallel_downloads` | integer | `10` | How many files download at the same time. From 1 to 4294967295. |
 | `ram_cap_gb` | integer | `16` | The upper bound of the memory slider in the settings, in GB. From 1 to 4194303. |
 | `ram_share_percent` | integer | `60` | The slider is also bounded by this share of the physical memory of the computer. From 1 to 100. The smaller of the two bounds applies. |
-| `hide_to_tray` | boolean | `false` | Whether the launcher hides to the tray while a game runs: when a game starts, and when its window is closed during a game. With no game running, the close button quits. The player can change it in the settings, so this is the value for a new installation. |
 | `language` | string | unset | The language of the interface, `"en"` or `"ru"`. It wins over `default_language`. |
 | `default_language` | string | `"en"` | The language of the interface when `language` is unset, `"en"` or `"ru"`. |
 | `branding` | table | empty | The name, the colour and the pictures of the project, see below. |
@@ -70,7 +69,6 @@ max_accounts = 3
 parallel_downloads = 10
 ram_cap_gb = 16
 ram_share_percent = 60
-hide_to_tray = true
 language = "ru"
 default_language = "en"
 
@@ -229,7 +227,9 @@ A single refresh token that the secret store of the operating system refuses is 
 
 ### One launcher process
 
-Only one launcher runs for a data directory. A second start does not open a second launcher: it asks the running one to show its window and exits. Switching accounts never affects the games that run. The launcher in the tray stays idle and does not poll.
+Only one launcher runs for a data directory. A second start does not open a second launcher: it asks the running one to show its window and exits. Switching accounts never affects the games that run.
+
+While a game runs, the launcher hides to the tray: when a game starts, and when its window is closed during a game. With no game running, the close button quits. With debug mode on in the settings the launcher stays on screen, so the player sees the game logs, and the close button quits. Without a tray host (on Linux, a StatusNotifierItem host) the window never hides. The launcher in the tray stays idle and does not poll.
 
 ## Updating the submodule
 

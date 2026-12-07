@@ -1,4 +1,4 @@
-//! The player's own settings: RAM, tray, debug and the remembered account,
+//! The player's own settings: RAM, debug and the remembered account,
 //! profile and mod choices. They live in `<data>/settings.json`.
 
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ pub enum SettingsError {
 pub struct Settings {
     /// Memory for the game, in MiB.
     pub ram_mib: u32,
-    pub hide_to_tray: bool,
+    /// Shows the game logs, and keeps the launcher on screen while a game runs.
     pub debug: bool,
     /// The account used last.
     pub account: Option<Uuid>,
@@ -44,11 +44,10 @@ pub struct Settings {
     pub mods: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
-impl Settings {
-    pub fn defaults(hide_to_tray: bool) -> Self {
+impl Default for Settings {
+    fn default() -> Self {
         Self {
             ram_mib: DEFAULT_RAM_MIB,
-            hide_to_tray,
             debug: false,
             account: None,
             profile: None,
@@ -57,20 +56,15 @@ impl Settings {
     }
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self::defaults(false)
-    }
-}
-
 fn settings_path(layout: &Layout) -> PathBuf {
     layout.root().join(SETTINGS_FILE)
 }
 
-/// Reads the settings. A field missing from the file takes its value from
-/// `defaults`; a missing or unreadable file gives `defaults` (the latter with
-/// a warning).
-pub fn load(layout: &Layout, defaults: Settings) -> Settings {
+/// Reads the settings. A field missing from the file takes its default; a
+/// missing or unreadable file gives the defaults (the latter with a warning).
+/// Fields the launcher no longer has are ignored.
+pub fn load(layout: &Layout) -> Settings {
+    let defaults = Settings::default();
     let path = settings_path(layout);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -219,55 +213,64 @@ mod tests {
 
     #[test]
     fn defaults_are_4_gib_without_debug() {
-        let s = Settings::defaults(true);
+        let s = Settings::default();
         assert_eq!(s.ram_mib, 4096);
-        assert!(s.hide_to_tray);
         assert!(!s.debug);
     }
 
     #[test]
     fn round_trip() {
         let (_dir, layout) = layout();
-        let mut s = Settings::defaults(false);
-        s.ram_mib = 6144;
-        s.debug = true;
-        s.account = Some(Uuid::from_u128(7));
-        s.profile = Some("main".into());
+        let mut s = Settings {
+            ram_mib: 6144,
+            debug: true,
+            account: Some(Uuid::from_u128(7)),
+            profile: Some("main".into()),
+            ..Settings::default()
+        };
         s.mods
             .entry("main".into())
             .or_default()
             .insert("sodium".into(), false);
         save(&layout, &s).unwrap();
-        assert_eq!(load(&layout, Settings::defaults(true)), s);
+        assert_eq!(load(&layout), s);
     }
 
     #[test]
     fn missing_file_gives_the_defaults() {
         let (_dir, layout) = layout();
-        let d = Settings::defaults(true);
-        assert_eq!(load(&layout, d.clone()), d);
+        assert_eq!(load(&layout), Settings::default());
     }
 
     #[test]
     fn broken_file_gives_the_defaults() {
         let (dir, layout) = layout();
-        let d = Settings::defaults(true);
+        let d = Settings::default();
         fs::write(dir.path().join("settings.json"), "{ not json").unwrap();
-        assert_eq!(load(&layout, d.clone()), d);
+        assert_eq!(load(&layout), d);
         fs::write(dir.path().join("settings.json"), r#"{"ram_mib":"lots"}"#).unwrap();
-        assert_eq!(load(&layout, d.clone()), d);
+        assert_eq!(load(&layout), d);
         fs::write(dir.path().join("settings.json"), "[]").unwrap();
-        assert_eq!(load(&layout, d.clone()), d);
+        assert_eq!(load(&layout), d);
     }
 
     #[test]
-    fn missing_fields_take_the_callers_defaults() {
+    fn missing_fields_take_the_defaults() {
         let (dir, layout) = layout();
         fs::write(dir.path().join("settings.json"), r#"{"debug":true}"#).unwrap();
-        let s = load(&layout, Settings::defaults(true));
+        let s = load(&layout);
         assert!(s.debug);
-        assert!(s.hide_to_tray);
         assert_eq!(s.ram_mib, 4096);
+    }
+
+    #[test]
+    fn the_dropped_tray_setting_is_ignored() {
+        let (dir, layout) = layout();
+        let text = r#"{"ram_mib":6144,"hide_to_tray":true,"debug":true}"#;
+        fs::write(dir.path().join("settings.json"), text).unwrap();
+        let s = load(&layout);
+        assert_eq!(s.ram_mib, 6144);
+        assert!(s.debug);
     }
 
     #[test]

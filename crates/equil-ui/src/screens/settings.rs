@@ -176,24 +176,13 @@ pub fn render(model: &Entity<LauncherModel>, _window: &mut Window, cx: &mut App)
                 });
             })
         };
-    let tray = row()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(name(3, "settings-tray-name"))
-                .child(desc(4, "settings-tray-desc")),
-        )
-        .child(toggle("settings-tray", settings.hide_to_tray, |s, on| {
-            s.hide_to_tray = on
-        }));
     let debug = row()
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(name(5, "settings-debug-name"))
-                .child(desc(6, "settings-debug-desc")),
+                .child(name(3, "settings-debug-name"))
+                .child(desc(4, "settings-debug-desc")),
         )
         .child(toggle("settings-debug", settings.debug, |s, on| {
             s.debug = on
@@ -228,11 +217,11 @@ pub fn render(model: &Entity<LauncherModel>, _window: &mut Window, cx: &mut App)
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
-        .child(selectable(&area, 9, SharedString::from(path)));
+        .child(selectable(&area, 7, SharedString::from(path)));
     let data = column()
-        .child(name(7, "settings-data-name"))
+        .child(name(5, "settings-data-name"))
         .child(desc(
-            8,
+            6,
             if limit.data_locked {
                 "settings-data-locked"
             } else {
@@ -304,7 +293,6 @@ pub fn render(model: &Entity<LauncherModel>, _window: &mut Window, cx: &mut App)
                 .px(size::DIALOG_PAD)
                 .pb(px(6.0))
                 .child(memory)
-                .child(tray)
                 .child(debug)
                 .child(data),
         )

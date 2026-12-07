@@ -240,11 +240,10 @@ logo with a backlight PNG.
 - Window: one fixed size, the M5 frame of 960×600 (min = max, so tiling
   window managers float it), with minimise and close only; no adaptive
   layout, a project that wants another layout writes its own front end.
-- Tray: one icon. With hiding on, the launcher hides to the tray while a
-  game runs, also when its window is closed during a game; with no game
-  running the close button quits. In tray mode it keeps no window and stays
-  near idle. Hiding is a setting, off by default (`hide_to_tray` in
-  `launcher.toml` sets the default). «Открыть лаунчер» always shows
+- Tray: one icon. The launcher hides to the tray while a game runs, also
+  when its window is closed during a game; with no game running the close
+  button quits. In tray mode it keeps no window and stays near idle. With
+  debug mode on it never hides, so the game logs stay on screen. «Открыть лаунчер» always shows
   the launcher window, also while games run; the launcher never brings a
   game window forward.
 - One launcher process: a second start shows the running launcher's window

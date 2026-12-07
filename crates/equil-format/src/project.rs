@@ -39,7 +39,7 @@ const DEFAULT_PROJECT_NAME: &str = "equilauncher";
 /// A larger cap overflows MiB in a `u32`.
 const MAX_RAM_CAP_GB: u32 = u32::MAX / 1024;
 
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 11] = [
     "backend_url",
     "project_name",
     "public_keys",
@@ -47,7 +47,6 @@ const KEYS: [&str; 12] = [
     "parallel_downloads",
     "ram_cap_gb",
     "ram_share_percent",
-    "hide_to_tray",
     "language",
     "default_language",
     "branding",
@@ -111,7 +110,6 @@ pub struct ProjectToml {
     pub parallel_downloads: usize,
     pub ram_cap_gb: u32,
     pub ram_share_percent: u32,
-    pub hide_to_tray: bool,
     pub language: Option<Language>,
     pub default_language: Language,
     pub branding: BrandingToml,
@@ -137,7 +135,6 @@ impl ProjectToml {
             parallel_downloads: root.count("parallel_downloads", 10, u64::from(u32::MAX))? as usize,
             ram_cap_gb: root.count("ram_cap_gb", 16, u64::from(MAX_RAM_CAP_GB))? as u32,
             ram_share_percent: root.range("ram_share_percent", 60, 1, 100)? as u32,
-            hide_to_tray: root.flag("hide_to_tray", false)?,
             language: root.language("language")?,
             default_language: root.language("default_language")?.unwrap_or(Language::En),
             branding: BrandingToml {
@@ -268,14 +265,6 @@ impl<'a> Section<'a> {
                 &self.name(key),
                 "expected a path or an array of paths",
             )),
-        }
-    }
-
-    fn flag(&self, key: &str, default: bool) -> Result<bool, ProjectTomlError> {
-        match self.table.get(key) {
-            None => Ok(default),
-            Some(Value::Boolean(b)) => Ok(*b),
-            Some(_) => Err(invalid(&self.name(key), "expected true or false")),
         }
     }
 

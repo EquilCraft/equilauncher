@@ -59,8 +59,6 @@ pub struct AppConfig {
     pub ram_cap_mib: u32,
     /// The upper bound is at most this share of physical RAM.
     pub ram_share_percent: u32,
-    /// The default of the "hide to tray" setting.
-    pub hide_to_tray_default: bool,
     /// This run's own log, shown and copied with error dialogs.
     pub run_log: GameLog,
     /// The local UTC offset, read before any thread started.

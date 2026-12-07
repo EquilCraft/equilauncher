@@ -678,7 +678,6 @@ max_accounts = 3
 parallel_downloads = 10
 ram_cap_gb = 16
 ram_share_percent = 60
-hide_to_tray = true
 language = "ru"
 default_language = "en"
 

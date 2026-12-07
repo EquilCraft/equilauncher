@@ -108,7 +108,7 @@ enum WindowStep {
 }
 
 /// `started`: a game reached Running just now. `any_running`: a game runs
-/// now. `hide_on`: the setting is on and the tray exists. `hidden_for_game`:
+/// now. `hide_on`: the launcher can hide (see `can_hide`). `hidden_for_game`:
 /// the window is hidden because a game started.
 fn window_step(
     started: bool,
@@ -125,18 +125,18 @@ fn window_step(
     }
 }
 
-/// Whether the launcher can hide to the tray: the setting is on and a host
-/// shows the icon. `tray_host`: `None` without a tray, else whether a host
-/// shows its icon.
-fn can_hide(hide_to_tray: bool, tray_host: Option<bool>) -> bool {
-    hide_to_tray && tray_host == Some(true)
+/// Whether the launcher can hide to the tray: debug mode, which shows the
+/// game logs, is off and a host shows the icon. `tray_host`: `None` without
+/// a tray, else whether a host shows its icon.
+fn can_hide(debug: bool, tray_host: Option<bool>) -> bool {
+    !debug && tray_host == Some(true)
 }
 
 /// Whether the close button hides the window instead of quitting: only while
 /// a game process runs, which the launcher stays for. With none it quits; a
 /// Play under way is stopped.
-fn closes_to_tray(hide_to_tray: bool, tray_host: Option<bool>, game_runs: bool) -> bool {
-    game_runs && can_hide(hide_to_tray, tray_host)
+fn closes_to_tray(debug: bool, tray_host: Option<bool>, game_runs: bool) -> bool {
+    game_runs && can_hide(debug, tray_host)
 }
 
 /// Whether a tray host shows the icon after `event`.
@@ -309,11 +309,11 @@ fn menu_text(cx: &App) -> MenuText {
 
 impl LauncherModel {
     /// The player closed the window: while a game runs it hides to the tray
-    /// when that is on and a tray host shows the icon, else the launcher
-    /// quits.
+    /// unless debug mode is on, when a tray host shows the icon; else the
+    /// launcher quits.
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let game_runs = self.games.iter().any(is_running);
-        if closes_to_tray(self.settings.hide_to_tray, self.tray_host(), game_runs) {
+        if closes_to_tray(self.settings.debug, self.tray_host(), game_runs) {
             // The player's own close: nothing brings the window back by itself.
             self.hidden_for_game = false;
             self.window = None;
@@ -441,7 +441,7 @@ impl LauncherModel {
 
     /// Whether a game starting hides the window.
     fn hides_to_tray(&self) -> bool {
-        can_hide(self.settings.hide_to_tray, self.tray_host())
+        can_hide(self.settings.debug, self.tray_host())
     }
 
     /// Hides the window because a game started, if it is on screen.
@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_starting_hides_the_window_only_when_hiding_is_on() {
+    fn a_game_starting_hides_the_window_only_when_it_can_hide() {
         assert_eq!(
             window_step(true, true, true, false),
             WindowStep::HideForGame
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(window_step(false, true, true, true), WindowStep::Keep);
         // The player closed the window themselves: it stays closed.
         assert_eq!(window_step(false, false, true, false), WindowStep::Keep);
-        // It comes back even if the setting was switched off meanwhile.
+        // It comes back even if debug mode was switched on meanwhile.
         assert_eq!(window_step(false, false, false, true), WindowStep::ShowBack);
     }
 
@@ -706,24 +706,28 @@ mod tests {
     }
 
     #[test]
-    fn hiding_needs_the_setting_and_a_tray_with_a_host() {
-        assert!(can_hide(true, Some(true)));
-        assert!(!can_hide(true, Some(false)));
-        assert!(!can_hide(true, None));
-        assert!(!can_hide(false, Some(true)));
+    fn hiding_needs_a_tray_with_a_host() {
+        assert!(can_hide(false, Some(true)));
+        assert!(!can_hide(false, Some(false)));
+        assert!(!can_hide(false, None));
+    }
+
+    #[test]
+    fn debug_mode_keeps_the_launcher_on_screen() {
+        assert!(!can_hide(true, Some(true)));
+        assert!(!closes_to_tray(true, Some(true), true));
     }
 
     #[test]
     fn closing_hides_only_while_a_game_runs() {
-        assert!(closes_to_tray(true, Some(true), true));
-        assert!(!closes_to_tray(true, Some(false), true));
-        assert!(!closes_to_tray(true, None, true));
-        assert!(!closes_to_tray(false, Some(true), true));
+        assert!(closes_to_tray(false, Some(true), true));
+        assert!(!closes_to_tray(false, Some(false), true));
+        assert!(!closes_to_tray(false, None, true));
     }
 
     #[test]
     fn closing_with_no_game_running_quits() {
-        assert!(!closes_to_tray(true, Some(true), false));
+        assert!(!closes_to_tray(false, Some(true), false));
     }
 
     #[test]
@@ -737,11 +741,11 @@ mod tests {
         ] {
             let games = [game("survival", "Выживание", "Steve", phase, false)];
             let game_runs = games.iter().any(is_running);
-            assert!(!closes_to_tray(true, Some(true), game_runs), "{phase:?}");
+            assert!(!closes_to_tray(false, Some(true), game_runs), "{phase:?}");
         }
         let games = [running("survival", "Выживание", "Steve")];
         assert!(closes_to_tray(
-            true,
+            false,
             Some(true),
             games.iter().any(is_running)
         ));
@@ -753,14 +757,14 @@ mod tests {
         let mut host = true;
         host = host_after(host, TrayEvent::Gone);
         assert!(!host);
-        assert!(!can_hide(true, Some(host)));
+        assert!(!can_hide(false, Some(host)));
         // Clicks do not bring the host back.
         for event in [TrayEvent::Open, TrayEvent::Switch(uuid), TrayEvent::Quit] {
             assert!(!host_after(host, event));
         }
         host = host_after(host, TrayEvent::Back);
         assert!(host);
-        assert!(can_hide(true, Some(host)));
+        assert!(can_hide(false, Some(host)));
         assert!(host_after(true, TrayEvent::Open));
     }
 

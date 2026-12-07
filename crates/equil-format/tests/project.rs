@@ -31,7 +31,6 @@ fn only_the_backend_url_gives_every_default() {
     assert_eq!(toml.parallel_downloads, 10);
     assert_eq!(toml.ram_cap_gb, 16);
     assert_eq!(toml.ram_share_percent, 60);
-    assert!(!toml.hide_to_tray);
     assert_eq!(toml.language, None);
     assert_eq!(toml.default_language, Language::En);
     assert_eq!(toml.ui_language(), Language::En);
@@ -55,7 +54,6 @@ max_accounts = 5
 parallel_downloads = 32
 ram_cap_gb = 32
 ram_share_percent = 75
-hide_to_tray = true
 language = "ru"
 default_language = "ru"
 
@@ -79,7 +77,6 @@ mono = ["fonts/Mono-Regular.ttf", "fonts/Mono-Bold.otf"]
     assert_eq!(toml.parallel_downloads, 32);
     assert_eq!(toml.ram_cap_gb, 32);
     assert_eq!(toml.ram_share_percent, 75);
-    assert!(toml.hide_to_tray);
     assert_eq!(toml.language, Some(Language::Ru));
     assert_eq!(toml.default_language, Language::Ru);
     assert_eq!(toml.branding.name.as_deref(), Some("My Project"));
@@ -134,7 +131,6 @@ fn each_bad_value_fails_naming_its_key() {
         ("ram_cap_gb = 4194304", "ram_cap_gb"),
         ("ram_share_percent = 0", "ram_share_percent"),
         ("ram_share_percent = 101", "ram_share_percent"),
-        ("hide_to_tray = \"yes\"", "hide_to_tray"),
         ("language = \"de\"", "language"),
         ("language = 1", "language"),
         ("default_language = \"fr\"", "default_language"),
@@ -196,7 +192,16 @@ fn unknown_keys_are_listed_dotted() {
     );
     let mut keys = unknown_keys(&text);
     keys.sort();
-    assert_eq!(keys, ["branding.logoo", "colour", "extra", "fonts.body"]);
+    assert_eq!(
+        keys,
+        [
+            "branding.logoo",
+            "colour",
+            "extra",
+            "fonts.body",
+            "hide_to_tray"
+        ]
+    );
     // Parsing still succeeds: unknown keys are only a build warning.
     assert!(ProjectToml::parse(&text).is_ok());
     assert!(unknown_keys(MINIMAL).is_empty());

@@ -367,7 +367,7 @@ impl LauncherModel {
                 profiles: Vec::new(),
                 selected: None,
                 games: Vec::new(),
-                settings: Settings::defaults(config.hide_to_tray_default),
+                settings: Settings::default(),
                 // Replaced by the machine's real bounds once connected.
                 ram: settings::ram_bounds(0, config.ram_cap_mib, config.ram_share_percent),
                 update_ready: true,
@@ -549,8 +549,7 @@ impl LauncherModel {
 
     /// Reads the settings of the data directory and the RAM bounds of the machine.
     pub(super) fn load_settings(&mut self) {
-        let defaults = Settings::defaults(self.config.hide_to_tray_default);
-        self.settings = settings::load(&self.layout, defaults);
+        self.settings = settings::load(&self.layout);
         self.ram = settings::ram_bounds(
             settings::physical_ram_bytes(),
             self.config.ram_cap_mib,

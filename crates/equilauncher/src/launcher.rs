@@ -76,7 +76,6 @@ mod tests {
             branding: Branding::default(),
             ram_cap_mib: 1024,
             ram_share_percent: 60,
-            hide_to_tray_default: true,
         }
     }
 

@@ -32,7 +32,6 @@ pub struct ProjectConfig {
     pub branding: Branding,
     pub ram_cap_mib: u32,
     pub ram_share_percent: u32,
-    pub hide_to_tray_default: bool,
 }
 
 /// The launcher's arguments; anything else is ignored.
@@ -115,7 +114,6 @@ pub fn run(config: ProjectConfig, plugins: Vec<Arc<dyn Plugin>>) -> ExitCode {
         language: config.language,
         ram_cap_mib: config.ram_cap_mib,
         ram_share_percent: config.ram_share_percent,
-        hide_to_tray_default: config.hide_to_tray_default,
         run_log,
         utc_offset_secs,
         prestarter: Some(prestarter),

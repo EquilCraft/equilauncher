@@ -69,7 +69,6 @@ pub fn try_project_config(embedded: &Embedded) -> Result<ProjectConfig, Embedded
         // `parse` keeps the cap below the overflow of MiB in a `u32`.
         ram_cap_mib: toml.ram_cap_gb.saturating_mul(MIB_PER_GB),
         ram_share_percent: toml.ram_share_percent,
-        hide_to_tray_default: toml.hide_to_tray,
     })
 }
 
@@ -190,7 +189,6 @@ mod tests {
         assert_eq!(config.language, Lang::En);
         assert_eq!(config.ram_cap_mib, 16 * 1024);
         assert_eq!(config.ram_share_percent, 60);
-        assert!(!config.hide_to_tray_default);
         let branding = config.branding;
         assert!(branding.name.is_none() && branding.logo.is_none() && branding.gold.is_none());
         assert!(!branding.demo);
@@ -212,7 +210,6 @@ max_accounts = 4
 parallel_downloads = 7
 ram_cap_gb = 8
 ram_share_percent = 50
-hide_to_tray = true
 default_language = "ru"
 [branding]
 name = "Proj"
@@ -252,7 +249,6 @@ gold = "#336699"
         assert_eq!(config.language, Lang::Ru);
         assert_eq!(config.ram_cap_mib, 8 * 1024);
         assert_eq!(config.ram_share_percent, 50);
-        assert!(config.hide_to_tray_default);
 
         let branding = config.branding;
         assert_eq!(branding.name.as_deref(), Some("Proj"));
