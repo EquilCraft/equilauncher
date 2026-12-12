@@ -1,11 +1,12 @@
 //! The brand: what a project supplies (name, logo, gold, tray icon, fonts) and
 //! the mark drawn from it, on its backlight (§3.5).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, FontWeight, Image, IntoElement, ParentElement, Pixels, RenderOnce, Rgba,
-    SharedString, Styled, Window, div, img, px,
+    AnyElement, App, DevicePixels, FontWeight, Global, Image, IntoElement, ParentElement, Pixels,
+    RenderImage, RenderOnce, Rgba, SharedString, Styled, SvgSize, Window, div, img, px,
 };
 
 use crate::components::tag::{TagKind, tag};
@@ -132,6 +133,51 @@ pub fn mark_width(height: f32, aspect: f32) -> f32 {
     height * aspect
 }
 
+/// The size in device pixels of a mark `width` x `height` at `scale_factor`,
+/// at least 1 x 1.
+fn device_size(width: f32, height: f32, scale_factor: f32) -> (u32, u32) {
+    // A mark is at most a few hundred pixels: the casts cannot overflow.
+    let side = |v: f32| (v * scale_factor).round().max(1.0) as u32;
+    (side(width), side(height))
+}
+
+/// The marks drawn so far, by the SVG's image id and the size in device
+/// pixels; `None` for a mark that cannot be drawn.
+#[derive(Default)]
+struct MarkRasters(HashMap<(u64, u32, u32), Option<Arc<RenderImage>>>);
+
+impl Global for MarkRasters {}
+
+/// The mark drawn at exactly `size` device pixels, built once per size.
+/// GPUI draws an SVG image at twice the SVG's own size and the GPU shrinks
+/// it to the element, which for a logo of 1700 px drawn 100 px tall leaves
+/// the edges jagged and drops its thin lines. `None` if it cannot be drawn.
+fn mark_raster(mark: &Image, size: (u32, u32), cx: &mut App) -> Option<Arc<RenderImage>> {
+    let key = (mark.id, size.0, size.1);
+    if let Some(found) = cx.default_global::<MarkRasters>().0.get(&key) {
+        return found.clone();
+    }
+    let renderer = cx.svg_renderer();
+    let exact = gpui::size(
+        DevicePixels(i32::try_from(size.0).unwrap_or(i32::MAX)),
+        DevicePixels(i32::try_from(size.1).unwrap_or(i32::MAX)),
+    );
+    let raster = match renderer
+        .parse_svg(&mark.bytes)
+        .and_then(|svg| renderer.render_parsed(&svg, SvgSize::ExactSize(exact)))
+    {
+        Ok(raster) => Some(raster),
+        Err(error) => {
+            tracing::warn!("cannot draw the logo at {}x{} px: {error}", size.0, size.1);
+            None
+        }
+    };
+    cx.default_global::<MarkRasters>()
+        .0
+        .insert(key, raster.clone());
+    raster
+}
+
 /// The backlight made for this height, at `scale` or else at 1 x.
 pub fn pick_backlight(
     images: &[BacklightImage],
@@ -157,17 +203,21 @@ pub fn demo_badge(branding: &Branding, cx: &App) -> Option<AnyElement> {
 struct BrandMark {
     logo: Option<Logo>,
     height: f32,
+    /// 1 or 2, for the backlight.
     scale: u32,
+    scale_factor: f32,
 }
 
 /// The mark `height` tall: the logo over its backlight (from 48 px up), or the
 /// "eq" tile without a logo. `window` tells the pixel scale.
 pub fn brand_mark(branding: &Branding, height: Pixels, window: &Window) -> AnyElement {
-    let scale = if window.scale_factor() > 1.0 { 2 } else { 1 };
+    let scale_factor = window.scale_factor();
+    let scale = if scale_factor > 1.0 { 2 } else { 1 };
     BrandMark {
         logo: branding.logo.clone(),
         height: f32::from(height),
         scale,
+        scale_factor,
     }
     .into_any_element()
 }
@@ -192,8 +242,16 @@ impl RenderOnce for BrandMark {
                 .child("eq")
                 .into_any_element();
         };
-        let w = mark_width(h, logo.aspect);
-        let mut root = div().relative().flex_none().w(px(w)).h(px(h));
+        // The mark is sized in whole device pixels, so that its raster lies
+        // on the screen's pixels one to one.
+        let sf = self.scale_factor;
+        let device = device_size(mark_width(h, logo.aspect), h, sf);
+        let w = device.0 as f32 / sf;
+        let mut root = div()
+            .relative()
+            .flex_none()
+            .w(px(w))
+            .h(px(device.1 as f32 / sf));
         if h >= BACKLIGHT_MIN_HEIGHT {
             let (side, center_y) = backlight_box(h);
             let picked = pick_backlight(&logo.backlight, h.round() as u32, self.scale);
@@ -208,7 +266,11 @@ impl RenderOnce for BrandMark {
                 );
             }
         }
-        root.child(img(logo.mark).size_full().absolute().top_0().left_0())
+        let mark = match mark_raster(&logo.mark, device, cx) {
+            Some(raster) => img(raster),
+            None => img(logo.mark),
+        };
+        root.child(mark.size_full().absolute().top_0().left_0())
             .into_any_element()
     }
 }
@@ -281,6 +343,36 @@ mod tests {
             assert!(Logo::new(b"<svg/>".to_vec(), aspect, Vec::new()).is_err());
         }
         assert!(BacklightImage::new(100, 1, b"nope".to_vec()).is_err());
+    }
+
+    #[test]
+    fn the_mark_is_drawn_in_whole_device_pixels() {
+        let w = mark_width(100.0, DEMO_ASPECT);
+        assert_eq!(device_size(w, 100.0, 1.0), (95, 100));
+        assert_eq!(device_size(w, 100.0, 2.0), (190, 200));
+        assert_eq!(device_size(w, 100.0, 1.25), (119, 125));
+        assert_eq!(device_size(0.1, 0.1, 1.0), (1, 1));
+    }
+
+    const SQUARE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="white"/></svg>"#;
+
+    #[gpui::test]
+    fn the_mark_is_rasterised_once_at_its_device_size(cx: &mut gpui::TestAppContext) {
+        let logo = Logo::new(SQUARE.to_vec(), 1.0, Vec::new()).unwrap();
+        cx.update(|cx| {
+            let a = mark_raster(&logo.mark, (95, 100), cx).unwrap();
+            assert_eq!(a.size(0), gpui::size(DevicePixels(95), DevicePixels(100)));
+            let again = mark_raster(&logo.mark, (95, 100), cx).unwrap();
+            assert!(Arc::ptr_eq(&a, &again));
+            let b = mark_raster(&logo.mark, (190, 200), cx).unwrap();
+            assert_eq!(b.size(0), gpui::size(DevicePixels(190), DevicePixels(200)));
+        });
+    }
+
+    #[gpui::test]
+    fn a_mark_that_cannot_be_drawn_has_no_raster(cx: &mut gpui::TestAppContext) {
+        let logo = Logo::new(b"not an svg".to_vec(), 1.0, Vec::new()).unwrap();
+        cx.update(|cx| assert!(mark_raster(&logo.mark, (10, 10), cx).is_none()));
     }
 
     #[test]
