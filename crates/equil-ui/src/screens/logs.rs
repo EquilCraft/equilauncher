@@ -4,7 +4,9 @@
 //!
 //! The lines of a tab live in a [`LineCache`] that a task per tab keeps up to
 //! date from the game's [`GameLog`]. The view follows the end of the log unless
-//! the player selected text or scrolled up.
+//! the player selected text or scrolled up. Lines are never wrapped: the view
+//! is as wide as the widest line and scrolls both ways, with scrollbars and
+//! with a selection dragged past its edges.
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -14,13 +16,14 @@ use equil_core::game::{GameEvent, GameOutputLine, OutputStream};
 use equil_core::game_log::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, GameLog};
 use equil_core::games::{GameEnd, GameKey, GameView};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
-    UniformListScrollHandle, Window, black, div, prelude::FluentBuilder as _, px, uniform_list,
+    AnyElement, App, Canvas, ClickEvent, Context, Div, Entity, Hitbox, Hsla,
+    InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, Window, black,
+    div, point, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::app::{CopySource, LauncherModel, Route, close_handler};
-use crate::components::{Button, ButtonKind, HeadSource, head};
+use crate::components::{Button, ButtonKind, HeadSource, Scrollbars, head, scrollbars};
 use crate::console::line_text;
 use crate::frame::title_bar;
 use crate::i18n::t;
@@ -139,6 +142,10 @@ pub fn time_len(event_text: &str) -> usize {
 /// game's log, caught up from time to time.
 pub struct LineCache {
     lines: VecDeque<GameOutputLine>,
+    /// The length in chars of each line, beside it.
+    widths: VecDeque<usize>,
+    /// The line with the most chars: the list is as wide as it.
+    widest: usize,
     bytes: usize,
     /// The number of lines of the log taken in so far.
     seen: u64,
@@ -159,6 +166,8 @@ impl LineCache {
     pub fn with_limits(max_lines: usize, max_bytes: usize) -> Self {
         Self {
             lines: VecDeque::new(),
+            widths: VecDeque::new(),
+            widest: 0,
             bytes: 0,
             seen: 0,
             pinned: false,
@@ -183,6 +192,13 @@ impl LineCache {
         self.lines.iter()
     }
 
+    /// The index of the line with the most chars, the first of equals. In a
+    /// monospaced font that is the widest line, unless a line holds chars of
+    /// another width, such as CJK ones from a fallback font.
+    pub fn widest(&self) -> usize {
+        self.widest
+    }
+
     /// Takes in what `log` printed since the last call. While `hold` is set the
     /// oldest lines stay (up to twice the log's limits), so the lines on screen
     /// do not shift under a selection or a reader.
@@ -198,6 +214,7 @@ impl LineCache {
             // is older than the log's oldest line.
             let keep = usize::from(self.pinned);
             self.lines.truncate(keep);
+            self.widths.truncate(keep);
             self.bytes = self.lines.iter().map(|l| l.line.len()).sum();
         }
         if self.seen == 0 && self.lines.is_empty() {
@@ -207,6 +224,7 @@ impl LineCache {
         }
         for line in new {
             self.bytes += line.line.len();
+            self.widths.push_back(line.line.chars().count());
             self.lines.push_back(line);
         }
         self.seen = total;
@@ -219,8 +237,16 @@ impl LineCache {
             let Some(old) = self.lines.remove(pin) else {
                 break;
             };
+            self.widths.remove(pin);
             self.bytes -= old.line.len();
         }
+        self.widest = self
+            .widths
+            .iter()
+            .enumerate()
+            .rev()
+            .max_by_key(|(_, width)| **width)
+            .map_or(0, |(index, _)| index);
     }
 }
 
@@ -244,6 +270,7 @@ pub struct LogsState {
     /// Selection of the lines of the tab shown.
     area: Option<Entity<SelectionArea>>,
     scroll: UniformListScrollHandle,
+    bars: Scrollbars,
     live: HashMap<GameKey, Live>,
     next_id: u64,
     /// The tab the view has switched to.
@@ -280,12 +307,14 @@ impl LauncherModel {
         if self.logs.area.is_none() {
             let area = SelectionArea::new(cx);
             let model = cx.weak_entity();
+            let viewport = self.logs.scroll.0.borrow().base_handle.clone();
             area.update(cx, |area, _| {
                 area.set_source(Some(Rc::new(move |cx: &App| {
                     model
                         .read_with(cx, |model, cx| model.logs_segments(cx))
                         .unwrap_or_default()
                 })));
+                area.set_viewport(Some(viewport));
             });
             self.logs.area = Some(area);
         }
@@ -310,6 +339,11 @@ impl LauncherModel {
             self.logs.copy_reset = None;
             if let Some(area) = self.logs.area.clone() {
                 area.update(cx, |area, cx| area.clear(cx));
+            }
+            {
+                let scroll = self.logs.scroll.0.borrow();
+                let y = scroll.base_handle.offset().y;
+                scroll.base_handle.set_offset(point(px(0.0), y));
             }
             self.logs.scroll.scroll_to_bottom();
         }
@@ -359,6 +393,10 @@ impl LauncherModel {
         if self.logs.shown.as_ref() == Some(key) {
             if follow {
                 self.logs.scroll.scroll_to_bottom();
+            }
+            // A selection held past the end scrolls on to the new lines.
+            if let Some(area) = self.logs.area.clone() {
+                area.update(cx, |area, cx| area.resume_autoscroll(cx));
             }
             cx.notify();
         }
@@ -422,6 +460,8 @@ impl LauncherModel {
         self.logs.shown = None;
         self.logs.copied = false;
         self.logs.copy_reset = None;
+        // A bar hovered on the way out must not hold the bars on return.
+        self.logs.bars = Scrollbars::default();
         self.set_route(Route::Main, cx);
     }
 
@@ -490,13 +530,17 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
     model.update(cx, |model, cx| model.logs_sync(cx));
     let t = *theme(cx);
 
-    let (games, shown, area, scroll, copied, count) = {
+    let (games, shown, area, scroll, bars, copied, lines) = {
         let m = model.read(cx);
         let shown = m.logs.shown.clone();
-        let count = shown
+        let lines = shown
             .as_ref()
             .and_then(|key| m.logs.lines_of(key))
-            .map_or(0, LineCache::len);
+            .map(|cache| Lines {
+                count: cache.len(),
+                widest: cache.widest(),
+            })
+            .unwrap_or_default();
         let games: Vec<(GameView, bool)> = m
             .games
             .iter()
@@ -514,8 +558,9 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
             shown,
             m.logs.area.clone(),
             m.logs.scroll.clone(),
+            m.logs.bars.clone(),
             m.logs.copied,
-            count,
+            lines,
         )
     };
     let tabs: Vec<TabView> = games
@@ -538,6 +583,11 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
         })
         .collect();
 
+    // The bars stay while a selection is dragged, which may scroll the view.
+    let keep = area
+        .as_ref()
+        .is_some_and(|area| area.read(cx).is_dragging());
+    let bars = scrollbars(&scroll.0.borrow().base_handle, &bars, keep, &t);
     let bar = header(model, copied, window, cx);
     let tabs_row = div()
         .flex()
@@ -563,7 +613,7 @@ pub fn render(model: &Entity<LauncherModel>, window: &mut Window, cx: &mut App) 
         .bg(t.bg)
         .child(bar)
         .child(tabs_row)
-        .child(log_pane(model, shown, area, &scroll, count, &t))
+        .child(log_pane(model, shown, area, &scroll, bars, lines, &t))
         .into_any_element()
 }
 
@@ -717,13 +767,21 @@ fn tab_element(
         .children(close)
 }
 
-/// The lines on black, in mono 12/18.
+/// How many lines the tab shown has, and which one is the widest.
+#[derive(Clone, Copy, Default)]
+struct Lines {
+    count: usize,
+    widest: usize,
+}
+
+/// The lines on black, in mono 12/18, with the scrollbars in the padding.
 fn log_pane(
     model: &Entity<LauncherModel>,
     shown: Option<GameKey>,
     area: Option<Entity<SelectionArea>>,
     scroll: &UniformListScrollHandle,
-    count: usize,
+    bars: Canvas<Hitbox>,
+    lines: Lines,
     t_: &Theme,
 ) -> Div {
     let pane = div()
@@ -741,7 +799,7 @@ fn log_pane(
         return pane;
     };
     let (model, t_) = (model.clone(), *t_);
-    let list = uniform_list("logs-lines", count, move |range, _, cx| {
+    let list = uniform_list("logs-lines", lines.count, move |range, _, cx| {
         let offset = model.read(cx).config.utc_offset_secs;
         let lines: Vec<(usize, GameOutputLine)> = {
             let Some(cache) = model.read(cx).logs.lines_of(&key) else {
@@ -759,12 +817,16 @@ fn log_pane(
             })
             .collect::<Vec<_>>()
     })
+    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+    .with_width_from_item(Some(lines.widest))
     .track_scroll(scroll)
     .flex_1();
-    pane.child(list)
+    // The bars first: a press on them must be taken before the lines see it.
+    pane.child(bars).child(list)
 }
 
-/// One line: one row of 18 px, never wrapped, so the rows stay uniform.
+/// One line: one row of 18 px, never wrapped, so the rows stay uniform, and
+/// as wide as its text, so the widest row gives the width of the view.
 fn line_row(
     area: &Entity<SelectionArea>,
     index: usize,
@@ -788,9 +850,7 @@ fn line_row(
     }
     div()
         .h(px(18.0))
-        .w_full()
         .flex_none()
-        .overflow_hidden()
         .whitespace_nowrap()
         .text_color(color)
         .child(text_el)
@@ -845,6 +905,63 @@ mod tests {
             stream: OutputStream::Stdout,
             line: text.to_owned(),
         }
+    }
+
+    /// The logs view in a window, on one running game whose log holds
+    /// `lines`.
+    fn logs_window(
+        cx: &mut gpui::TestAppContext,
+        lines: &[String],
+    ) -> (
+        tempfile::TempDir,
+        Entity<LauncherModel>,
+        gpui::WindowHandle<crate::app::Root>,
+    ) {
+        let (dir, model) = crate::app::test_support::model(cx, Vec::new());
+        let game = view(key("a", 1), true, None);
+        if let Some(log) = &game.log {
+            for line in lines {
+                log.push(out(line));
+            }
+        }
+        model.update(cx, |model, cx| {
+            model.games.push(game);
+            model.set_route(Route::Logs, cx);
+        });
+        let window = cx.add_window(|window, cx| crate::app::Root::new(model.clone(), window, cx));
+        cx.run_until_parked();
+        (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn a_press_on_a_scrollbar_of_the_log_keeps_the_selection(cx: &mut gpui::TestAppContext) {
+        let lines = vec!["0123456789".repeat(30); 200];
+        let (_dir, model, window) = logs_window(cx, &lines);
+        let (area, scroll) = model.read_with(cx, |model, _| {
+            (model.logs.area(), model.logs.scroll.clone())
+        });
+        let area = area.expect("the logs view drew");
+        let handle = scroll.0.borrow().base_handle.clone();
+        assert!(
+            handle.max_offset().x > px(0.0),
+            "long lines scroll sideways"
+        );
+        assert!(handle.max_offset().y > px(0.0));
+        area.update(cx, |area, cx| area.select_all(cx));
+
+        // The vertical track: the padding right of the lines.
+        let view_bounds = handle.bounds();
+        let track = gpui::point(
+            view_bounds.right() + size::CONTENT_PAD / 2.0,
+            view_bounds.center().y,
+        );
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(track, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(track, gpui::MouseButton::Left, none);
+
+        assert!(area.read_with(&cx, |area, _| area.has_selection()));
+        assert!(handle.offset().y < px(0.0), "the press scrolled the log");
     }
 
     #[test]
@@ -1068,6 +1185,42 @@ mod tests {
         }
         cache.catch_up(&log, false);
         assert_eq!(texts(&cache), ["e", "f", "g"]);
+    }
+
+    #[test]
+    fn the_widest_line_is_the_one_with_the_most_chars() {
+        let mut cache = LineCache::with_limits(10, 100);
+        assert_eq!(cache.widest(), 0);
+        // Chars, not bytes: "ййй" is 6 bytes but 3 chars.
+        cache.catch_up(
+            &log_of(&["ab", "ййй", "abcd", "abc", "abcd"], 10, 100),
+            false,
+        );
+        assert_eq!(cache.widest(), 2);
+    }
+
+    #[test]
+    fn the_widest_line_follows_the_trimming() {
+        let log = log_of(&[], 3, 100);
+        let mut cache = LineCache::with_limits(3, 100);
+        for line in ["a", "abcdef", "ab", "abc"] {
+            log.push(out(line));
+            cache.catch_up(&log, false);
+        }
+        assert_eq!(texts(&cache), ["abcdef", "ab", "abc"]);
+        assert_eq!(cache.widest(), 0);
+        log.push(out("a"));
+        cache.catch_up(&log, false);
+        // "abcdef" is gone: "abc" is the widest now.
+        assert_eq!(texts(&cache), ["ab", "abc", "a"]);
+        assert_eq!(cache.widest(), 1);
+        // Lines the cache never saw replace it.
+        for line in ["abcd", "a", "a", "a"] {
+            log.push(out(line));
+        }
+        cache.catch_up(&log, false);
+        assert_eq!(texts(&cache), ["a", "a", "a"]);
+        assert_eq!(cache.widest(), 0);
     }
 
     #[test]

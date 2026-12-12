@@ -6,8 +6,10 @@
 //!
 //! A view owns one [`SelectionArea`]; each text in it is a [`selectable`]
 //! with its reading-order index. The range logic lives in `model`, the
-//! mouse hit-testing in `hit` and the highlight merging in `highlight`.
+//! mouse hit-testing in `hit`, the highlight merging in `highlight` and a
+//! drag past the edge of a scrolled view in `edge`.
 
+mod edge;
 mod highlight;
 mod hit;
 mod model;
@@ -15,12 +17,14 @@ mod model;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element,
     ElementId, Entity, EntityId, Global, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, WeakEntity, Window, actions,
+    MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StyledText, Task, TextLayout,
+    WeakEntity, Window, actions,
 };
 
 use self::hit::{Hit, Slot};
@@ -159,10 +163,25 @@ pub struct SelectionArea {
     last_drag: Option<Point<Pixels>>,
     source: Option<Source>,
     frames: BTreeMap<usize, Frame>,
+    /// The scrolled view the texts are in, if the area scrolls with a drag.
+    viewport: Option<ScrollHandle>,
+    /// Scrolls the viewport while a drag stays past its edge.
+    autoscroll: Option<Task<()>>,
+    /// Texts were painted since the last step of the autoscroll, so their
+    /// bounds show where it scrolled to.
+    fresh: bool,
+    /// Steps of the autoscroll in a row that waited for a paint.
+    stale_steps: u32,
 }
 
 /// More frames than this are pruned of dead ones on registration.
 const PRUNE_ABOVE: usize = 512;
+/// How often the autoscroll steps: once a frame at 60 Hz.
+const AUTOSCROLL_TICK: Duration = Duration::from_millis(16);
+/// The autoscroll stops after this many steps without a paint, about half a
+/// second: a window that stopped drawing, such as a minimised one, is not
+/// polled. The next move of the pointer starts it again.
+const MAX_STALE_STEPS: u32 = 30;
 
 impl SelectionArea {
     pub fn new(cx: &mut App) -> Entity<Self> {
@@ -173,7 +192,30 @@ impl SelectionArea {
             last_drag: None,
             source: None,
             frames: BTreeMap::new(),
+            viewport: None,
+            autoscroll: None,
+            fresh: false,
+            stale_steps: 0,
         })
+    }
+
+    /// The scrolled view the texts are painted in. A drag then selects only
+    /// what is on screen, and past an edge of the view it scrolls the view
+    /// that way, faster the further past, until the button goes up.
+    pub fn set_viewport(&mut self, viewport: Option<ScrollHandle>) {
+        self.viewport = viewport;
+    }
+
+    /// Whether the mouse is making a selection: a press on a text, until the
+    /// button goes up.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// The texts of the viewport changed, as when a log grew: a drag held
+    /// past an edge scrolls on, though the pointer does not move.
+    pub fn resume_autoscroll(&mut self, cx: &mut Context<Self>) {
+        self.start_autoscroll(cx);
     }
 
     /// All segments of a virtualized view: Ctrl+A and Ctrl+C then cover the
@@ -243,6 +285,7 @@ impl SelectionArea {
         self.dragging = false;
         self.grain = Grain::Char;
         self.last_drag = None;
+        self.autoscroll = None;
     }
 
     /// Index and text of every segment: the source's, else the painted ones.
@@ -318,6 +361,7 @@ impl SelectionArea {
             self.frames.retain(|_, f| f.alive.strong_count() > 0);
         }
         self.frames.insert(index, frame);
+        self.fresh = true;
     }
 
     /// A left press on a text at `at`, the `clicks`-th in a row. One click
@@ -353,12 +397,85 @@ impl SelectionArea {
         refresh(cx);
     }
 
-    /// The pointer moved with the button down: move the head.
+    /// The pointer moved with the button down: move the head, and past an
+    /// edge of the viewport start scrolling it.
     fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if !self.dragging || self.last_drag == Some(position) {
             return;
         }
         self.last_drag = Some(position);
+        self.select_to(position, cx);
+        self.start_autoscroll(cx);
+    }
+
+    /// Starts the autoscroll if a drag is past an edge of the viewport and it
+    /// does not run yet.
+    fn start_autoscroll(&mut self, cx: &mut Context<Self>) {
+        let (Some(viewport), Some(pointer)) = (&self.viewport, self.last_drag) else {
+            return;
+        };
+        let past_edge = edge::step(pointer, viewport.bounds()) != Point::default();
+        if !self.dragging || !past_edge || self.autoscroll.is_some() {
+            return;
+        }
+        self.stale_steps = 0;
+        self.autoscroll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSCROLL_TICK).await;
+                match this.update(cx, |area, cx| area.autoscroll_step(cx)) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    /// One step of the autoscroll: the head goes to the text now under the
+    /// pointer, then the viewport moves on. `false` once it is over: the
+    /// drag ended, the pointer came back inside or the view is at its end.
+    fn autoscroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(viewport), Some(pointer)) = (self.viewport.clone(), self.last_drag) else {
+            self.autoscroll = None;
+            return false;
+        };
+        if !self.dragging {
+            self.autoscroll = None;
+            return false;
+        }
+        if !self.fresh {
+            // The texts are not painted where the last step scrolled to yet.
+            self.stale_steps += 1;
+            if self.stale_steps > MAX_STALE_STEPS {
+                self.autoscroll = None;
+                return false;
+            }
+            return true;
+        }
+        self.stale_steps = 0;
+        self.select_to(pointer, cx);
+        let offset = viewport.offset();
+        let next = edge::scrolled(
+            offset,
+            viewport.max_offset(),
+            edge::step(pointer, viewport.bounds()),
+        );
+        if next == offset {
+            self.autoscroll = None;
+            return false;
+        }
+        viewport.set_offset(next);
+        self.fresh = false;
+        refresh(cx);
+        true
+    }
+
+    /// Moves the head to the text at `position`, or inside the viewport to
+    /// the text at its nearest point.
+    fn select_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let position = match &self.viewport {
+            Some(viewport) => edge::clamp_into(position, viewport.bounds()),
+            None => position,
+        };
         self.frames.retain(|_, f| f.alive.strong_count() > 0);
         let slots: Vec<Slot> = self
             .frames
@@ -648,7 +765,8 @@ impl SelectableText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::test_support::{click, clicks};
+    use crate::text::test_support::{click, clicks, digits};
+    use gpui::{point, px};
 
     fn pressed() -> SelectionArea {
         SelectionArea {
@@ -658,6 +776,10 @@ mod tests {
             last_drag: None,
             source: None,
             frames: BTreeMap::new(),
+            viewport: None,
+            autoscroll: None,
+            fresh: false,
+            stale_steps: 0,
         }
     }
 
@@ -854,6 +976,188 @@ mod tests {
 
         area.update(cx, |area, cx| area.select_all(cx));
         assert_eq!(primary(cx).as_deref(), Some("hello world\nnext"));
+    }
+
+    /// Runs the autoscroll for `steps` of its ticks.
+    fn tick(cx: &mut gpui::VisualTestContext, steps: u32) {
+        for _ in 0..steps {
+            cx.executor().advance_clock(AUTOSCROLL_TICK);
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_past_the_right_edge_scrolls_right_and_selects_on(cx: &mut gpui::TestAppContext) {
+        use crate::text::test_support::ScrolledLines;
+        let (view, cx) = ScrolledLines::open(cx, digits(3, 300));
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        let bounds = view.read_with(cx, |view, _| view.view_bounds());
+        let start = over(&area, cx, 0, 0);
+        let none = gpui::Modifiers::none();
+        let past = point(bounds.right() + px(40.0), start.y);
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(past, MouseButton::Left, none);
+        // Up to the edge: what is on screen, not the text hidden past it.
+        let first = selected(&area, cx).expect("a selection").len();
+        let on_screen = area.read_with(cx, |area, _| {
+            let layout = &area.frames[&0].layout;
+            layout
+                .index_for_position(point(bounds.right(), start.y))
+                .unwrap_or_else(|nearest| nearest)
+        });
+        assert_eq!(first, on_screen);
+
+        tick(cx, 10);
+        let offset = view.read_with(cx, |view, _| view.offset());
+        assert!(offset.x < px(0.0), "scrolled right: {offset:?}");
+        assert_eq!(offset.y, px(0.0));
+        let second = selected(&area, cx).expect("a selection").len();
+        assert!(second > first, "{second} grows past {first}");
+
+        // Held there, it runs to the end of the line.
+        tick(cx, 400);
+        let max = view.read_with(cx, |view, _| view.max_offset());
+        assert_eq!(view.read_with(cx, |view, _| view.offset()).x, -max.x);
+        assert_eq!(selected(&area, cx).map(|text| text.len()), Some(300));
+
+        cx.simulate_mouse_up(past, MouseButton::Left, none);
+        assert!(area.read_with(cx, |area, _| area.autoscroll.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_drag_below_the_view_scrolls_down_until_the_button_goes_up(cx: &mut gpui::TestAppContext) {
+        use crate::text::test_support::ScrolledLines;
+        let (view, cx) = ScrolledLines::open(cx, digits(100, 5));
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        let bounds = view.read_with(cx, |view, _| view.view_bounds());
+        let start = over(&area, cx, 0, 0);
+        let none = gpui::Modifiers::none();
+        let below = point(start.x, bounds.bottom() + px(20.0));
+
+        // The view has no source of all its lines: only the head tells how
+        // far the selection reaches.
+        let head = |cx: &mut gpui::VisualTestContext| {
+            area.read_with(cx, |area, _| area.selection.map(|s| s.head.segment))
+        };
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(below, MouseButton::Left, none);
+        let first = head(cx).expect("a selection");
+        tick(cx, 10);
+        let scrolled = view.read_with(cx, |view, _| view.offset());
+        assert!(scrolled.y < px(0.0), "scrolled down: {scrolled:?}");
+        let second = head(cx).expect("a selection");
+        assert!(second > first, "line {second} is past line {first}");
+
+        cx.simulate_mouse_up(below, MouseButton::Left, none);
+        tick(cx, 10);
+        assert_eq!(view.read_with(cx, |view, _| view.offset()), scrolled);
+    }
+
+    #[gpui::test]
+    fn back_inside_the_view_the_autoscroll_stops(cx: &mut gpui::TestAppContext) {
+        use crate::text::test_support::ScrolledLines;
+        let (view, cx) = ScrolledLines::open(cx, digits(100, 5));
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        let bounds = view.read_with(cx, |view, _| view.view_bounds());
+        let start = over(&area, cx, 0, 0);
+        let none = gpui::Modifiers::none();
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(
+            point(start.x, bounds.bottom() + px(20.0)),
+            MouseButton::Left,
+            none,
+        );
+        tick(cx, 5);
+        cx.simulate_mouse_move(
+            point(start.x, bounds.bottom() - px(20.0)),
+            MouseButton::Left,
+            none,
+        );
+        tick(cx, 1);
+        let stopped = view.read_with(cx, |view, _| view.offset());
+        tick(cx, 10);
+        assert_eq!(view.read_with(cx, |view, _| view.offset()), stopped);
+        assert!(area.read_with(cx, |area, _| area.autoscroll.is_none()));
+        assert!(area.read_with(cx, |area, _| area.is_dragging()));
+    }
+
+    #[gpui::test]
+    fn a_drag_held_past_the_end_scrolls_on_when_the_log_grows(cx: &mut gpui::TestAppContext) {
+        use crate::text::test_support::ScrolledLines;
+        let (view, cx) = ScrolledLines::open(cx, digits(30, 5));
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        let bounds = view.read_with(cx, |view, _| view.view_bounds());
+        let start = over(&area, cx, 0, 0);
+        let none = gpui::Modifiers::none();
+        let below = point(start.x, bounds.bottom() + px(20.0));
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(below, MouseButton::Left, none);
+        tick(cx, 200);
+        let end = view.read_with(cx, |view, _| view.offset());
+        assert_eq!(end.y, -view.read_with(cx, |view, _| view.max_offset()).y);
+        assert!(area.read_with(cx, |area, _| area.autoscroll.is_none()));
+
+        view.update(cx, |view, cx| {
+            view.set_lines(digits(60, 5));
+            cx.notify();
+        });
+        area.update(cx, |area, cx| area.resume_autoscroll(cx));
+        tick(cx, 200);
+
+        let grown = view.read_with(cx, |view, _| view.offset());
+        assert!(grown.y < end.y, "{grown:?} scrolled past {end:?}");
+        let head = area.read_with(cx, |area, _| area.selection.map(|s| s.head.segment));
+        assert_eq!(head, Some(59));
+    }
+
+    #[gpui::test]
+    fn the_autoscroll_stops_when_nothing_is_painted(cx: &mut gpui::TestAppContext) {
+        use crate::text::test_support::ScrolledLines;
+        let (view, cx) = ScrolledLines::open(cx, digits(100, 5));
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        let bounds = view.read_with(cx, |view, _| view.view_bounds());
+        let start = over(&area, cx, 0, 0);
+        let none = gpui::Modifiers::none();
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(
+            point(start.x, bounds.bottom() + px(20.0)),
+            MouseButton::Left,
+            none,
+        );
+        // In one update no frame is drawn, as in a window that stopped drawing.
+        area.update(cx, |area, cx| {
+            area.fresh = false;
+            for _ in 0..MAX_STALE_STEPS {
+                assert!(area.autoscroll_step(cx));
+            }
+            assert!(!area.autoscroll_step(cx));
+            assert!(area.autoscroll.is_none());
+        });
+
+        // The next move starts it again.
+        cx.simulate_mouse_move(
+            point(start.x, bounds.bottom() + px(30.0)),
+            MouseButton::Left,
+            none,
+        );
+        assert!(area.read_with(cx, |area, _| area.autoscroll.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_drag_without_a_viewport_never_scrolls(cx: &mut gpui::TestAppContext) {
+        let (area, cx) = texts(cx, vec![("hello world", false)]);
+        let start = over(&area, cx, 0, 0);
+        let none = gpui::Modifiers::none();
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(point(px(5000.0), start.y), MouseButton::Left, none);
+
+        assert_eq!(selected(&area, cx).as_deref(), Some("hello world"));
+        assert!(area.read_with(cx, |area, _| area.autoscroll.is_none()));
     }
 
     #[gpui::test]

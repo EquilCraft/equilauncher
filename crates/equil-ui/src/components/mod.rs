@@ -1,5 +1,5 @@
-//! Shared widgets: buttons, notes, banners, cards, dialogs, switches, heads
-//! and the brand mark. Every one draws with the tokens of `theme`.
+//! Shared widgets: buttons, notes, banners, cards, dialogs, switches, heads,
+//! scrollbars and the brand mark. Every one draws with the tokens of `theme`.
 
 pub mod brand;
 pub mod button;
@@ -11,6 +11,7 @@ pub mod error_dialog;
 pub mod head;
 pub mod note;
 pub mod overlay;
+pub mod scrollbar;
 pub mod spinner;
 pub mod switch;
 pub mod tag;
@@ -29,6 +30,7 @@ pub use error_dialog::{ButtonHandler, DialogContent, error_dialog};
 pub use head::{HeadSource, head};
 pub use note::{NoteKind, banner, note};
 pub use overlay::modal_overlay;
+pub use scrollbar::{Scrollbars, scrollbars};
 pub use spinner::spinner;
 pub use switch::switch;
 pub use tag::{TagKind, tag};
