@@ -164,10 +164,14 @@ pub fn run_window(look: Look, lang: Lang, link: UiLink) -> Result<(), UiError> {
         &title,
         options,
         Box::new(move |cc| {
+            let mut look = look;
             draw::install_fonts(&cc.egui_ctx, look.ui_font.as_ref());
+            let mark = load_mark(&cc.egui_ctx, look.mark_png);
+            look.mark = mark.as_ref().map(egui::TextureHandle::id);
             link.attach(cc.egui_ctx.clone());
             Ok(Box::new(App {
                 look,
+                _mark: mark,
                 lang,
                 link,
                 sent_close: false,
@@ -179,6 +183,8 @@ pub fn run_window(look: Look, lang: Lang, link: UiLink) -> Result<(), UiError> {
 
 struct App {
     look: Look,
+    /// Keeps the texture of `look.mark` alive.
+    _mark: Option<egui::TextureHandle>,
     lang: Lang,
     link: UiLink,
     /// `Choice::Close` went out already.
@@ -231,6 +237,23 @@ fn window_icon(png: Option<&[u8]>) -> Option<egui::IconData> {
         .ok()
 }
 
+/// The texture of the logo `png`. The window shows it smaller than the PNG,
+/// so it has mipmaps, which keep its edges smooth. A PNG that does not decode
+/// gives none, with a warning, and the window draws the "eq" tile.
+fn load_mark(ctx: &egui::Context, png: Option<&[u8]>) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(png?)
+        .map_err(|error| tracing::warn!("cannot decode the logo: {error}"))
+        .ok()?;
+    // The decoder gives `width * height * 4` bytes, which fit in `usize`.
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    let options = egui::TextureOptions {
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+        ..egui::TextureOptions::LINEAR
+    };
+    Some(ctx.load_texture("mark", image, options))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +272,23 @@ mod tests {
         assert_eq!(window_icon(Some(&png)), Some(icon));
         assert_eq!(window_icon(Some(b"not a png")), None);
         assert_eq!(window_icon(None), None);
+    }
+
+    #[test]
+    fn the_mark_is_loaded_with_mipmaps_at_its_size() {
+        let icon = egui::IconData {
+            rgba: [[1, 2, 3, 255]; 6].concat(),
+            width: 3,
+            height: 2,
+        };
+        let png = icon.to_png_bytes().unwrap();
+        let ctx = egui::Context::default();
+        let mark = load_mark(&ctx, Some(&png)).unwrap();
+        assert_eq!(mark.size(), [3, 2]);
+        let options = ctx.tex_manager().read().meta(mark.id()).unwrap().options;
+        assert!(options.mipmap_mode.is_some());
+        assert!(load_mark(&ctx, Some(b"not a png")).is_none());
+        assert!(load_mark(&ctx, None).is_none());
     }
 
     #[test]

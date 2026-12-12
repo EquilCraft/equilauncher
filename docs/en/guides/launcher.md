@@ -120,6 +120,7 @@ Where the icon shows:
 - Windows: the build puts it into both `.exe` files, so it shows in the taskbar, in Alt+Tab, in Explorer and on shortcuts. Only an MSVC build does this, and the template builds Windows with MSVC. A GNU build for Windows warns and has no icon.
 - Linux on X11: the icon of both windows, for the taskbar and the window switcher. Under Wayland the desktop takes the icon from the application's `.desktop` file, which the launcher cannot set.
 - macOS: the icon of the prestarter in the Dock. The launcher on macOS has the system's default icon.
+- The prestarter's window: the icon is the mark above the name, 48 px tall, in place of the "eq" tile.
 
 ### Backlight
 

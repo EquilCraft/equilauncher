@@ -5,7 +5,7 @@
 
 use eframe::egui::{
     Align2, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect,
-    Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Response, Sense, Stroke, StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
 };
 
 use equil_format::project::{EmbeddedFont, EmbeddedFontFile};
@@ -34,6 +34,8 @@ const RED: Color32 = Color32::from_rgb(0xff, 0x64, 0x67);
 
 const MARGIN: f32 = 24.0;
 const MARK_TOP: f32 = 28.0;
+/// The side of the mark. The logo is drawn on a square, so it fits the same
+/// box as the tile.
 const MARK_SIZE: f32 = 48.0;
 const NAME_GAP: f32 = 10.0;
 const NAME_LINE: f32 = 22.0;
@@ -53,6 +55,10 @@ pub struct Look {
     pub ui_font: Option<EmbeddedFont>,
     /// The app icon, a PNG; none keeps eframe's own.
     pub icon_png: Option<&'static [u8]>,
+    /// The logo, a PNG; none draws the "eq" tile.
+    pub mark_png: Option<&'static [u8]>,
+    /// The texture of `mark_png`, once the window loaded it.
+    pub mark: Option<TextureId>,
     gold: Color32,
     gold_text: Color32,
     gold_fill: Color32,
@@ -75,6 +81,8 @@ impl Look {
                 .unwrap_or_else(|| project_name.to_owned()),
             ui_font: branding.ui_font,
             icon_png: branding.icon_png,
+            mark_png: branding.mark_png,
+            mark: None,
             gold: Color32::from_rgb(r, g, b),
             gold_text: Color32::from_rgb(towards_white(r), towards_white(g), towards_white(b)),
             gold_fill: Color32::from_rgba_unmultiplied(r, g, b, GOLD_FILL_ALPHA),
@@ -184,7 +192,7 @@ pub struct Drawn {
 pub fn draw(ui: &mut Ui, look: &Look, lang: Lang, screen: Screen) -> Drawn {
     let area = ui.max_rect();
     ui.painter().rect_filled(area, 0, BG);
-    draw_brand(ui, area, &look.name);
+    draw_brand(ui, area, look);
     match screen {
         Screen::Progress(p) => {
             draw_progress(ui, area, look, lang, &p);
@@ -194,25 +202,30 @@ pub fn draw(ui: &mut Ui, look: &Look, lang: Lang, screen: Screen) -> Drawn {
     }
 }
 
-/// The neutral "eq" mark and the window's name.
-fn draw_brand(ui: &Ui, area: Rect, name: &str) {
+/// The logo, or the neutral "eq" tile without one, and the window's name.
+fn draw_brand(ui: &Ui, area: Rect, look: &Look) {
     let painter = ui.painter();
     let mark = Rect::from_center_size(
         pos2(area.center().x, area.top() + MARK_TOP + MARK_SIZE / 2.0),
         Vec2::splat(MARK_SIZE),
     );
-    painter.rect_filled(mark, CornerRadius::same(10), RAISED);
-    painter.text(
-        mark.center(),
-        Align2::CENTER_CENTER,
-        "eq",
-        font(20.0, SEMIBOLD),
-        IVORY,
-    );
+    if let Some(texture) = look.mark {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.image(texture, mark, uv, Color32::WHITE);
+    } else {
+        painter.rect_filled(mark, CornerRadius::same(10), RAISED);
+        painter.text(
+            mark.center(),
+            Align2::CENTER_CENTER,
+            "eq",
+            font(20.0, SEMIBOLD),
+            IVORY,
+        );
+    }
     painter.text(
         pos2(area.center().x, mark.bottom() + NAME_GAP + NAME_LINE / 2.0),
         Align2::CENTER_CENTER,
-        name,
+        &look.name,
         font(17.0, LIGHT),
         TEXT,
     );
@@ -359,7 +372,7 @@ fn button(ui: &mut Ui, look: &Look, rect: Rect, label: &str, primary: bool) -> R
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Shape, TextureId};
 
     use super::*;
 
@@ -573,6 +586,40 @@ mod tests {
         }
     }
 
+    /// The rectangles painted with `texture` in a frame of `look`.
+    fn painted_with(look: &Look, texture: TextureId) -> Vec<Rect> {
+        let ctx = Context::default();
+        install_fonts(&ctx, None);
+        let screen = Screen::Progress(Progress::default());
+        let mut output = ctx.run_ui(input(Vec::new()), |ui| {
+            draw(ui, look, Lang::En, screen);
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(Rect::from_points(
+                    &mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_logo_takes_the_place_of_the_tile() {
+        let texture = TextureId::User(7);
+        let mut look = look();
+        assert!(painted_with(&look, texture).is_empty());
+        look.mark = Some(texture);
+        let mark = Rect::from_min_size(
+            pos2((WINDOW_SIZE[0] - MARK_SIZE) / 2.0, MARK_TOP),
+            Vec2::splat(MARK_SIZE),
+        );
+        assert_eq!(painted_with(&look, texture), [mark]);
+    }
+
     #[test]
     fn the_look_takes_the_name_the_gold_and_the_icon() {
         let plain = look();
@@ -586,9 +633,14 @@ mod tests {
                 gold: Some([0x10, 0x20, 0x30]),
                 ui_font: None,
                 icon_png: Some(b"icon"),
+                mark_png: Some(b"mark"),
             },
         );
         assert!(plain.icon_png.is_none());
+        assert!(plain.mark_png.is_none() && plain.mark.is_none());
+        assert_eq!(branded.mark_png, Some(b"mark".as_slice()));
+        // The texture comes only with the window.
+        assert!(branded.mark.is_none());
         assert_eq!(branded.icon_png, Some(b"icon".as_slice()));
         assert_eq!(branded.name, "Demo");
         assert_eq!(branded.gold, Color32::from_rgb(0x10, 0x20, 0x30));

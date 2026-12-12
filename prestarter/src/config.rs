@@ -21,6 +21,9 @@ pub struct Branding {
     pub ui_font: Option<EmbeddedFont>,
     /// The app icon, a PNG, for the window.
     pub icon_png: Option<&'static [u8]>,
+    /// The mark the window shows, a PNG: the app icon when it is the logo.
+    /// None without `branding.logo`, and the window draws the "eq" tile.
+    pub mark_png: Option<&'static [u8]>,
 }
 
 /// What the build of this project fixed at compile time.
@@ -46,6 +49,8 @@ impl Config {
                 gold: toml.branding.gold,
                 ui_font: project.ui_font,
                 icon_png: project.icon_png,
+                // The icon is the logo drawn whole on a transparent square.
+                mark_png: toml.branding.logo.as_ref().and(project.icon_png),
             },
             project_name: toml.project_name,
             backend_url: toml.backend_url,
@@ -91,6 +96,7 @@ mod tests {
         assert_eq!(c.branding.gold, None);
         assert!(c.branding.ui_font.is_none());
         assert!(c.branding.icon_png.is_none());
+        assert!(c.branding.mark_png.is_none());
     }
 
     #[test]
@@ -104,7 +110,8 @@ mod tests {
              language = \"ru\"\n\
              [branding]\n\
              name = \"Demo Craft\"\n\
-             gold = \"#102030\"\n"
+             gold = \"#102030\"\n\
+             logo = \"branding/logo.svg\"\n"
         ));
         static FILES: [EmbeddedFontFile; 1] = [EmbeddedFontFile {
             weight: 400,
@@ -127,6 +134,18 @@ mod tests {
         assert_eq!(font.family, "Demo Sans");
         assert_eq!(font.files.len(), 1);
         assert_eq!(c.branding.icon_png, Some(b"icon".as_slice()));
+        assert_eq!(c.branding.mark_png, Some(b"icon".as_slice()));
+    }
+
+    #[test]
+    fn without_a_logo_the_icon_is_not_the_mark() {
+        // The icon of a project without a logo is the built-in "eq" tile,
+        // which the window draws itself.
+        let mut project = embedded(MINIMAL);
+        project.icon_png = Some(b"icon");
+        let c = Config::from_embedded(&project).unwrap();
+        assert_eq!(c.branding.icon_png, Some(b"icon".as_slice()));
+        assert!(c.branding.mark_png.is_none());
     }
 
     #[test]
