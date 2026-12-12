@@ -6,7 +6,7 @@ Minecraft launcher for server projects (GravitLauncher replacement), GPL-3.0. Pr
 - Each project's own backend implements our HTTP+JSON spec. Files are served from static storage.
 - A CI publisher hashes, signs and uploads client builds. A prestarter installs and updates the launcher.
 
-Work order: `ROADMAP.md`, then the approved plan of the current milestone. Spec: `docs/`. Dependencies: `.agents/deps.md`.
+Work order: `ROADMAP.md`, then the approved plan of the current milestone. Spec: `docs/`. Dependencies: `.agents/deps.md`. Deploy to players: `.agents/deploy.md`.
 
 ## Ask first
 
