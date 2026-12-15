@@ -146,7 +146,10 @@ impl LauncherModel {
         self.account_task = Some(cx.spawn(async move |this, cx| {
             let result = joined(task.await);
             this.update(cx, |model, cx| match result {
-                Ok((account, profiles)) => model.apply_account(account, profiles, cx),
+                Ok((account, profiles)) => {
+                    model.reload_accounts(cx);
+                    model.apply_account(account, profiles, cx);
+                }
                 Err(AccountsError::SessionExpired) => model.session_ended(uuid, cx),
                 Err(error) => model.account_failed(&error, cx),
             })

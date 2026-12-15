@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use equil_api::Secret;
 use equil_api::client::{ApiClient, ClientError};
 use equil_api::wire::Tokens;
+use url::Url;
 use uuid::Uuid;
 
 pub use login::{LoginFlow, LoginProgress};
@@ -113,12 +114,35 @@ impl Shared {
         store::load(&self.accounts_path())
     }
 
+    async fn save_skin_url(
+        &self,
+        info: &mut AccountInfo,
+        skin_url: Option<Url>,
+    ) -> Result<(), AccountsError> {
+        let _lock = self.lock().await?;
+        let mut accounts = self.list()?;
+        let saved = accounts
+            .iter_mut()
+            .find(|row| row.uuid == info.uuid)
+            .ok_or(AccountsError::UnknownAccount(info.uuid))?;
+        // A login or another activation may have saved a newer URL.
+        let changed = saved.skin_url == info.skin_url;
+        if changed {
+            saved.skin_url = skin_url;
+        }
+        info.skin_url.clone_from(&saved.skin_url);
+        if changed {
+            store::save(&self.accounts_path(), &accounts)?;
+        }
+        Ok(())
+    }
+
     /// A handle for `info`, with an access token already in hand or not.
     fn active(self: &Arc<Self>, info: AccountInfo, tokens: Option<&Tokens>) -> ActiveAccount {
         ActiveAccount {
+            info,
             inner: Arc::new(ActiveInner {
                 shared: Arc::clone(self),
-                info,
                 cached: tokio::sync::Mutex::new(tokens.map(Cached::new)),
             }),
         }
@@ -176,6 +200,7 @@ impl Accounts {
 
     /// Makes `uuid` the account to use: refreshes its tokens now, so an
     /// expired session shows up here as [`AccountsError::SessionExpired`].
+    /// Also updates the saved skin URL when the backend returns it.
     /// Handles given out earlier are not affected.
     pub async fn activate(&self, uuid: Uuid) -> Result<ActiveAccount, AccountsError> {
         let info = self
@@ -184,8 +209,20 @@ impl Accounts {
             .into_iter()
             .find(|a| a.uuid == uuid)
             .ok_or(AccountsError::UnknownAccount(uuid))?;
-        let account = self.shared.active(info, None);
-        account.access_token().await?;
+        let mut account = self.shared.active(info, None);
+        let token = account.access_token().await?;
+        match self.shared.api.account(&token).await {
+            Ok(fresh) if fresh.uuid == uuid => {
+                if fresh.skin_url != account.info.skin_url {
+                    self.shared
+                        .save_skin_url(&mut account.info, fresh.skin_url)
+                        .await?;
+                }
+            }
+            Ok(_) => tracing::warn!("the backend returned a different account for {uuid}"),
+            // A failed lookup leaves the saved skin available.
+            Err(_) => tracing::debug!("cannot refresh the skin URL of {uuid}"),
+        }
         Ok(account)
     }
 
@@ -234,28 +271,28 @@ impl Cached {
 
 struct ActiveInner {
     shared: Arc<Shared>,
-    info: AccountInfo,
     cached: tokio::sync::Mutex<Option<Cached>>,
 }
 
 /// A signed-in account. Cloning shares the cached access token.
 #[derive(Clone)]
 pub struct ActiveAccount {
+    info: AccountInfo,
     inner: Arc<ActiveInner>,
 }
 
 impl fmt::Debug for ActiveAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ActiveAccount")
-            .field("uuid", &self.inner.info.uuid)
-            .field("username", &self.inner.info.username)
+            .field("uuid", &self.info.uuid)
+            .field("username", &self.info.username)
             .finish_non_exhaustive()
     }
 }
 
 impl ActiveAccount {
     pub fn info(&self) -> &AccountInfo {
-        &self.inner.info
+        &self.info
     }
 
     /// The cached access token, or a refreshed one when it expires within 30
@@ -296,7 +333,7 @@ impl ActiveAccount {
     /// token (another process may have rotated it), then stores the new one.
     async fn refresh(&self, cached: &mut Option<Cached>) -> Result<Secret, AccountsError> {
         let shared = &self.inner.shared;
-        let key = refresh_key(self.inner.info.uuid);
+        let key = refresh_key(self.info.uuid);
         let _lock = shared.lock().await?;
         let current = shared
             .secret_get(&key)
@@ -326,7 +363,7 @@ impl ActiveAccount {
         };
         let shared = &self.inner.shared;
         let refresh = shared
-            .secret_get(&refresh_key(self.inner.info.uuid))
+            .secret_get(&refresh_key(self.info.uuid))
             .await?
             .ok_or(AccountsError::SessionExpired)?;
         shared.logout_quietly(&access, &refresh).await;

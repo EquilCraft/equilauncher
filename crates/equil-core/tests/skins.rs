@@ -100,6 +100,23 @@ async fn the_first_fetch_caches_and_a_second_call_does_not_fetch() {
 }
 
 #[tokio::test]
+async fn a_changed_url_fetches_the_new_skin_once_in_the_same_run() {
+    let first = serve(png(10)).await;
+    let second = serve(png(20)).await;
+    let (_dir, layout) = data();
+    let skins = Skins::new(&layout).unwrap();
+    let uuid = Uuid::new_v4();
+    let old = first.base.join("skin.png").unwrap();
+    let new = second.base.join("skin.png").unwrap();
+
+    assert_eq!(skins.skin(uuid, Some(&old)).await, Some(png(10)));
+    let (left, right) = tokio::join!(skins.skin(uuid, Some(&new)), skins.skin(uuid, Some(&new)));
+    assert_eq!(left, Some(png(20)));
+    assert_eq!(right, Some(png(20)));
+    assert_eq!(second.hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_stopped_server_gives_the_cache() {
     let server = serve(png(20)).await;
     let (_dir, layout) = data();

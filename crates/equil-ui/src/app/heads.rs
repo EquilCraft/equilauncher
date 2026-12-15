@@ -15,7 +15,7 @@ use crate::images::{self, ImageCache, ImageKey};
 /// The state of one head that has no picture: an account at one pixel size.
 #[derive(Clone, Copy)]
 enum Slot {
-    Loading,
+    Loading(u64),
     /// The account has no usable skin; it keeps its letter.
     Missing,
 }
@@ -25,22 +25,14 @@ enum Slot {
 #[derive(Default)]
 pub(super) struct HeadCache {
     slots: HashMap<(Uuid, u32), Slot>,
+    request: u64,
 }
 
 impl HeadCache {
-    /// Forgets every head of the accounts that `keep` refuses.
-    pub(super) fn retain_accounts(&mut self, keep: impl Fn(Uuid) -> bool, cx: &mut gpui::App) {
-        let gone: Vec<Uuid> = self
-            .slots
-            .keys()
-            .map(|(uuid, _)| *uuid)
-            .filter(|uuid| !keep(*uuid))
-            .collect();
-        self.slots.retain(|(uuid, _), _| !gone.contains(uuid));
-        let images = cx.default_global::<ImageCache>();
-        for uuid in gone {
-            images.remove_id(&image_id(uuid));
-        }
+    /// Forgets pending and rendered heads when an account or its skin changes.
+    pub(super) fn forget(&mut self, uuid: Uuid, cx: &mut gpui::App) {
+        self.slots.retain(|(account, _), _| *account != uuid);
+        cx.default_global::<ImageCache>().remove_id(&image_id(uuid));
     }
 }
 
@@ -90,7 +82,9 @@ impl LauncherModel {
         };
         let skins = Arc::clone(&core.skins);
         let url = account.info.skin_url.clone();
-        self.heads.slots.insert(key, Slot::Loading);
+        self.heads.request = self.heads.request.wrapping_add(1);
+        let request = self.heads.request;
+        self.heads.slots.insert(key, Slot::Loading(request));
         let made = Tokio::spawn(cx, async move {
             let skin = skins.skin(uuid, url.as_ref()).await?;
             match head_png(&skin, px) {
@@ -104,9 +98,9 @@ impl LauncherModel {
         cx.spawn(async move |this, cx| {
             let png = made.await.ok().flatten();
             this.update(cx, |model, cx| {
-                // The account may have been removed meanwhile: build nothing.
-                if !model.accounts.iter().any(|row| row.info.uuid == uuid) {
-                    model.heads.slots.remove(&key);
+                // A reload may have dropped this slot or started a new head.
+                if !matches!(model.heads.slots.get(&key), Some(Slot::Loading(id)) if *id == request)
+                {
                     return;
                 }
                 let built = match png {

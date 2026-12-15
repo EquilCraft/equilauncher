@@ -592,7 +592,7 @@ impl LauncherModel {
                 return;
             }
         };
-        self.accounts = infos
+        let accounts: Vec<_> = infos
             .into_iter()
             .map(|info| {
                 let needs_login = self
@@ -602,9 +602,15 @@ impl LauncherModel {
                 AccountRow { info, needs_login }
             })
             .collect();
-        let accounts = &self.accounts;
-        self.heads
-            .retain_accounts(|uuid| accounts.iter().any(|row| row.info.uuid == uuid), cx);
+        for row in &self.accounts {
+            if !accounts
+                .iter()
+                .any(|new| new.info.uuid == row.info.uuid && new.info.skin_url == row.info.skin_url)
+            {
+                self.heads.forget(row.info.uuid, cx);
+            }
+        }
+        self.accounts = accounts;
         cx.notify();
     }
 

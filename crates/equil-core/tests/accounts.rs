@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::StatusCode;
-use axum::routing::post;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use equil_api::Secret;
 use equil_api::client::{ApiClient, ClientError};
@@ -107,6 +107,67 @@ async fn login_persists_across_a_fresh_accounts() {
     let token = again.access_token().await.unwrap();
     let account = env.api.account(&token).await.unwrap();
     assert_eq!(account.uuid, active.info().uuid);
+}
+
+#[tokio::test]
+async fn activation_refreshes_the_saved_skin_without_a_new_login() {
+    let data = tempfile::tempdir().unwrap();
+    let uuid = Uuid::new_v4();
+    let path = data.path().join("accounts.json");
+    std::fs::write(
+        &path,
+        json!({"accounts": [{"uuid": uuid, "username": "Steve"}]}).to_string(),
+    )
+    .unwrap();
+    let replies = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let skin = base.join("skin.png").unwrap();
+    let new_skin = base.join("new-skin.png").unwrap();
+    let app = Router::new()
+        .route(
+            "/auth/refresh",
+            post(|| async {
+                Json(json!({"access_token": "access", "refresh_token": "refresh", "expires_in": 600}))
+            }),
+        )
+        .route(
+            "/account",
+            get({
+                let (skin, new_skin) = (skin.clone(), new_skin.clone());
+                move |headers: HeaderMap| {
+                    let reply = replies.fetch_add(1, Ordering::SeqCst);
+                    let (skin, new_skin) = (skin.clone(), new_skin.clone());
+                    async move {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer access");
+                        match reply {
+                            0 => (StatusCode::OK, Json(json!({"uuid": uuid, "username": "Steve", "skin_url": skin}))),
+                            1 => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+                            2 => (StatusCode::OK, Json(json!({"uuid": uuid, "username": "Steve", "skin_url": new_skin}))),
+                            _ => (StatusCode::OK, Json(json!({"uuid": uuid, "username": "Steve"}))),
+                        }
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let secrets = Arc::new(MemoryStore::new());
+    secrets
+        .set(&format!("refresh:{uuid}"), &Secret::new("refresh"))
+        .unwrap();
+    let accounts = Accounts::new(
+        ApiClient::new(base).unwrap(),
+        data.path().to_owned(),
+        secrets,
+        3,
+    );
+
+    for expected in [Some(skin.clone()), Some(skin), Some(new_skin), None] {
+        let activated = accounts.activate(uuid).await.unwrap();
+        assert_eq!(activated.info().skin_url, expected);
+        assert_eq!(accounts.list().unwrap()[0].skin_url, expected);
+    }
 }
 
 #[tokio::test]

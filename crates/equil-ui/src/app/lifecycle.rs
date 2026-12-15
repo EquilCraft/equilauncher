@@ -583,11 +583,12 @@ impl LauncherModel {
         self.core = None;
         self.layout = layout;
         self.current = None;
-        self.accounts.clear();
+        for row in self.accounts.drain(..) {
+            self.heads.forget(row.info.uuid, cx);
+        }
         self.profiles.clear();
         self.selected = None;
         self.games.clear();
-        self.heads.retain_accounts(|_| false, cx);
         self.load_settings();
         self.overlay = None;
         self.route = Route::Starting;

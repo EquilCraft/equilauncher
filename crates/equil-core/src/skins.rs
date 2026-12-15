@@ -1,13 +1,14 @@
 //! Account skins: fetched from the URL the backend gives, cached on disk and
 //! cut down to the face for the account list.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
@@ -45,8 +46,8 @@ pub enum SkinError {
 pub struct Skins {
     dir: PathBuf,
     http: reqwest::Client,
-    /// Accounts whose skin was already requested in this run.
-    fetched: Mutex<HashSet<Uuid>>,
+    /// The last URL attempted, with downloads serialized per account.
+    fetched: Mutex<HashMap<Uuid, Arc<Mutex<Option<Url>>>>>,
 }
 
 impl Skins {
@@ -65,7 +66,7 @@ impl Skins {
         Ok(Self {
             dir,
             http,
-            fetched: Mutex::new(HashSet::new()),
+            fetched: Mutex::new(HashMap::new()),
         })
     }
 
@@ -77,21 +78,24 @@ impl Skins {
         self.dir.join(format!("{uuid}.url"))
     }
 
-    /// The skin PNG of `uuid`. With `url` it is fetched, at most once per run
-    /// per account, and cached; if that fails the cached file is returned.
+    /// The skin PNG of `uuid`. The first URL and any change are fetched and
+    /// cached; if that fails the cached file is returned.
     /// Without `url` the account has no skin: the cache is removed.
     pub async fn skin(&self, uuid: Uuid, url: Option<&Url>) -> Option<Vec<u8>> {
+        let request = {
+            let mut fetched = self.fetched.lock().await;
+            Arc::clone(fetched.entry(uuid).or_default())
+        };
+        let mut fetched = request.lock().await;
         let Some(url) = url else {
+            *fetched = None;
             self.forget(uuid).await;
             return None;
         };
-        let first = self
-            .fetched
-            .lock()
-            .map(|mut set| set.insert(uuid))
-            .unwrap_or(false);
-        if first {
-            match self.fetch(url).await {
+        if fetched.as_ref() != Some(url) {
+            let result = self.fetch(url).await;
+            *fetched = Some(url.clone());
+            match result {
                 Ok(bytes) => {
                     self.store(uuid, url, &bytes).await;
                     return Some(bytes);
@@ -106,9 +110,6 @@ impl Skins {
     }
 
     async fn forget(&self, uuid: Uuid) {
-        if let Ok(mut set) = self.fetched.lock() {
-            set.remove(&uuid);
-        }
         for path in [self.png_path(uuid), self.url_path(uuid)] {
             if let Err(e) = tokio::fs::remove_file(&path).await
                 && e.kind() != std::io::ErrorKind::NotFound
