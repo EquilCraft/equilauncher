@@ -86,6 +86,8 @@ pub struct Step {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The inputs of a `form`. Empty for `external`, and for a `form` with a
+    /// `poll_interval` that the player completes outside the launcher only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
     /// The URL to open in the browser; for `external`.
@@ -446,6 +448,19 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_form_step_may_have_no_fields() {
+        let step: Step = round_trip(json!({
+            "type": "form",
+            "title": "Двухфакторная проверка",
+            "message": "Нажмите «Да, это я» в сообщении бота.",
+            "poll_interval": 2.0
+        }));
+        assert_eq!(step.kind, StepKind::Form);
+        assert!(step.fields.is_empty());
+        assert_eq!(step.poll_interval, Some(2.0));
     }
 
     #[test]

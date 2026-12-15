@@ -130,12 +130,12 @@ There are two types of steps. The launcher renders each of them generically.
 
 | Step `type` | What the launcher shows | What it sends back |
 | --- | --- | --- |
-| `form` | The `title`, the `message` and one input for every entry of `fields`. | `values` with one entry for every field, keyed by the field `id`. With `poll_interval`, also empty `values` every `poll_interval` seconds while the step is on screen. |
+| `form` | The `title`, the `message` and one input for every entry of `fields`. | `values` with one entry for every field, keyed by the field `id`. With `poll_interval`, also empty `values` every `poll_interval` seconds while the step is on screen; with `poll_interval` and no `fields`, only those. |
 | `external` | A request to continue in the browser. The launcher opens `url` in the system browser. | Empty `values`, repeated every `poll_interval` seconds, until the backend answers `done` or another step. |
 
 While an `external` step is pending, the backend answers the poll with the same step again. The `flow` stays the same.
 
-A `form` step can carry `poll_interval` when the player can also complete it outside the launcher, for example by approving the login with a button in a chat message that carries the code too. While such a step is on screen, the launcher polls it as it polls an `external` step, except while the values the player sent are on their way. The backend answers a poll in one of three ways:
+A `form` step can carry `poll_interval` when the player can also complete it outside the launcher, for example by approving the login with a button in a chat message. While such a step is on screen, the launcher polls it as it polls an `external` step, except while the values the player sent are on their way. The backend answers a poll in one of three ways:
 
 - `done`, once the step is completed elsewhere;
 - the step it answered last, unchanged and `message` included, while nothing has happened;
@@ -143,7 +143,9 @@ A `form` step can carry `poll_interval` when the player can also complete it out
 
 The launcher does not draw an unchanged step again, so what the player is typing stays. After a `403` it shows the message, and the login is over. The values that the player sends meanwhile are answered as for any `form` step.
 
-The launcher polls nothing while its window is hidden in the tray, and polls again once the window is shown.
+A `form` step with `poll_interval` and no `fields` is completed outside the launcher only, for example with the button in the chat message alone. The launcher shows its `title` and `message` and waits: it has nothing to send, so it only polls.
+
+The launcher polls nothing while its window is hidden in the tray, and polls again once the window is shown. It takes `poll_interval` as at least 1 and at most 60 seconds, and polls every 2 seconds when the number is not positive. A poll that gets no answer or a server error (`5xx`) does not end the login: the launcher polls again, and after each such poll in a row it waits twice as long, up to 30 seconds or `poll_interval` when that is longer.
 
 A field has a `type` that tells the launcher what kind of input to draw. The `password` fields are hidden while the player types, and the `code` fields are short codes such as the one from an authenticator app.
 
@@ -174,9 +176,9 @@ The answer has a `status` key that tells the two kinds apart.
 | `step.type` | string | required | One of `form` and `external`. |
 | `step.title` | string | none | The heading of the step. |
 | `step.message` | string | none | Text shown with the step. |
-| `step.fields` | array of fields | empty | The fields to fill in. Empty or missing for `external`. |
+| `step.fields` | array of fields | empty | The fields to fill in. Empty or missing for `external`, and for a `form` step with `poll_interval` that the player completes outside the launcher only. |
 | `step.url` | string | none | The URL to open in the browser. For `external`. |
-| `step.poll_interval` | number | none | Seconds between polls. For `external`, and for a `form` step that the player can also complete outside the launcher. |
+| `step.poll_interval` | number | none | Seconds between polls, from 1 to 60. For `external`, and for a `form` step that the player can also complete outside the launcher. |
 
 | Key of a `done` answer | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -241,7 +243,7 @@ A `form` step that the player can also approve in a chat message carries `poll_i
   "step": {
     "type": "form",
     "title": "Two-factor authentication",
-    "message": "Approve the login in the chat message, or enter the code from it.",
+    "message": "Press Yes in the bot's message, or enter the code from your authenticator app.",
     "fields": [
       {
         "id": "code",
@@ -249,6 +251,21 @@ A `form` step that the player can also approve in a chat message carries `poll_i
         "label": "Code"
       }
     ],
+    "poll_interval": 2
+  }
+}
+```
+
+A `form` step that the player can only approve in a chat message has `poll_interval` and no `fields`. The launcher shows it with no input and no button to send, and polls it every 2 seconds.
+
+```json login-response
+{
+  "status": "step",
+  "flow": "f-81b2",
+  "step": {
+    "type": "form",
+    "title": "Two-factor authentication",
+    "message": "Press Yes in the bot's message to log in.",
     "poll_interval": 2
   }
 }

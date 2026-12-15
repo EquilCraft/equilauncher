@@ -48,9 +48,17 @@ info:
        `message` included, while nothing has happened, and with `forbidden`
        when the login was refused elsewhere or is over. The launcher does not
        draw an unchanged step again, so what the player is typing stays.
+    6. A `form` step with `poll_interval` and no `fields` is completed
+       outside the launcher only. The launcher shows its `title` and
+       `message`, sends nothing and only polls.
 
     The launcher polls nothing while its window is hidden in the tray, and
-    polls again once the window is shown.
+    polls again once the window is shown. It takes `poll_interval` as at
+    least 1 and at most 60 seconds, and polls every 2 seconds when the number
+    is not positive. A poll that gets no answer or a server error (`5xx`)
+    does not end the login: the launcher polls again, and after each such
+    poll in a row it waits twice as long, up to 30 seconds or
+    `poll_interval` when that is longer.
 
     ## Tokens
 
@@ -207,12 +215,22 @@ paths:
                       type: form
                       title: Two-factor authentication
                       message: >-
-                        Approve the login in the chat message, or enter the
-                        code from it.
+                        Press Yes in the bot's message, or enter the code
+                        from your authenticator app.
                       fields:
                         - id: code
                           type: code
                           label: Code
+                      poll_interval: 2
+                approval:
+                  summary: An approval elsewhere only, no field
+                  value:
+                    status: step
+                    flow: f-81b2
+                    step:
+                      type: form
+                      title: Two-factor authentication
+                      message: Press Yes in the bot's message to log in.
                       poll_interval: 2
                 external:
                   summary: Continue in the browser
@@ -908,7 +926,9 @@ components:
 
         - `form`: show `fields`. With `poll_interval`, also repeat the login
           call with empty `values` every `poll_interval` seconds while the
-          step is on screen.
+          step is on screen. With `poll_interval` and no `fields`, the player
+          completes the step outside the launcher only: there is nothing to
+          send, and the launcher only polls.
         - `external`: open `url` in the system browser, then repeat the login
           call with empty `values` every `poll_interval` seconds.
       required: [type]
@@ -925,7 +945,10 @@ components:
           description: Text shown with the step.
         fields:
           type: array
-          description: Fields to fill in. Empty or absent for `external`.
+          description: |
+            Fields to fill in. Empty or absent for `external`, and for a
+            `form` step with `poll_interval` that the player completes outside
+            the launcher only.
           items:
             $ref: "#/components/schemas/Field"
         url:
@@ -936,7 +959,8 @@ components:
           type: number
           description: |
             Seconds between polls. For `external`, and for a `form` step that
-            the player can also complete outside the launcher.
+            the player can also complete outside the launcher. The launcher
+            keeps it between 1 and 60 seconds.
     Field:
       type: object
       description: One input of a form.

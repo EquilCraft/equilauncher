@@ -4,14 +4,15 @@
 use std::cell::Cell;
 
 use equil_api::wire::{Step, StepKind};
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, BoxShadow, Entity, Focusable as _, FontWeight, IntoElement, ParentElement,
     SharedString, Styled, Window, black, div, point, px,
 };
 
 use super::Host;
-use super::rules::{card_can_cancel, card_locks, shows_external_waiting, shows_start_over};
+use super::rules::{
+    card_can_cancel, card_locks, completes_elsewhere, shows_start_over, shows_waiting,
+};
 use crate::app::{LauncherModel, LoginReason, Overlay, Route};
 use crate::components::{Button, ButtonKind, NoteKind, card, note, spinner};
 use crate::i18n::{t, t_args};
@@ -271,33 +272,27 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
             .child(input.clone())
     });
 
+    // A form completed elsewhere waits as an external step does, without
+    // the browser.
+    let elsewhere = completes_elsewhere(step);
+    let waits = step.kind == StepKind::External || elsewhere;
     let external = (step.kind == StepKind::External).then(|| {
+        note(
+            NoteKind::Info,
+            IconName::ExternalLink,
+            selectable(area, order.next(), t(cx, "login-external-opened")),
+        )
+    });
+    let waiting = (waits && shows_waiting(snap.ended)).then(|| {
         div()
             .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(note(
-                NoteKind::Info,
-                IconName::ExternalLink,
-                selectable(area, order.next(), t(cx, "login-external-opened")),
-            ))
-            .when(shows_external_waiting(snap.ended), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_body()
-                        .text_color(th.muted)
-                        .child(spinner(size::ICON, th.gold))
-                        .child(selectable(
-                            area,
-                            order.next(),
-                            t(cx, "login-external-waiting"),
-                        )),
-                )
-            })
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .text_body()
+            .text_color(th.muted)
+            .child(spinner(size::ICON, th.gold))
+            .child(selectable(area, order.next(), t(cx, "login-waiting")))
     });
 
     let refusal = snap.message.clone().map(|text| {
@@ -308,30 +303,36 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
         )
     });
 
+    // A form completed elsewhere has nothing to send.
     let main_button = match step.kind {
+        StepKind::Form if elsewhere => None,
         StepKind::Form => {
             let model = model.clone();
-            Button::new(
-                "login-continue",
-                t(cx, "login-continue"),
-                ButtonKind::Primary,
+            Some(
+                Button::new(
+                    "login-continue",
+                    t(cx, "login-continue"),
+                    ButtonKind::Primary,
+                )
+                .loading(snap.busy)
+                .disabled(card_locks(snap.busy, snap.ended).main_disabled)
+                .on_click(move |_, _, cx| {
+                    model.update(cx, |model, cx| model.login_submit(cx));
+                }),
             )
-            .loading(snap.busy)
-            .disabled(card_locks(snap.busy, snap.ended).main_disabled)
-            .on_click(move |_, _, cx| {
-                model.update(cx, |model, cx| model.login_submit(cx));
-            })
         }
         StepKind::External => {
             let model = model.clone();
-            Button::new(
-                "login-reopen",
-                t(cx, "login-external-reopen"),
-                ButtonKind::Secondary,
+            Some(
+                Button::new(
+                    "login-reopen",
+                    t(cx, "login-external-reopen"),
+                    ButtonKind::Secondary,
+                )
+                .icon(IconName::ExternalLink)
+                .disabled(card_locks(snap.busy, snap.ended).main_disabled)
+                .on_click(move |_, _, cx| model.update(cx, |model, _| model.login_reopen())),
             )
-            .icon(IconName::ExternalLink)
-            .disabled(card_locks(snap.busy, snap.ended).main_disabled)
-            .on_click(move |_, _, cx| model.update(cx, |model, _| model.login_reopen()))
         }
     };
     let buttons = match layout {
@@ -344,12 +345,16 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
                         model.update(cx, |model, cx| model.set_route(Route::Main, cx));
                     })
             });
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(main_button.full_width())
-                .children(back)
+            // With nothing to send and no account to go back to, only
+            // "Начать заново" is left below.
+            (main_button.is_some() || back.is_some()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(main_button.map(Button::full_width))
+                    .children(back)
+            })
         }
         Layout::Modal => {
             let cancel = {
@@ -360,13 +365,15 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
                     },
                 )
             };
-            div()
-                .flex()
-                .flex_row()
-                .justify_end()
-                .gap(px(8.0))
-                .child(cancel)
-                .child(main_button)
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(cancel)
+                    .children(main_button),
+            )
         }
     };
     let start_over = snap.start_over.then(|| {
@@ -393,8 +400,9 @@ fn body(model: &Entity<LauncherModel>, snap: Snapshot, layout: Layout, cx: &mut 
         .child(header)
         .children(fields)
         .children(external)
+        .children(waiting)
         .children(refusal)
-        .child(buttons)
+        .children(buttons)
         .children(start_over)
         .into_any_element()
 }

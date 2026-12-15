@@ -440,6 +440,135 @@ async fn a_form_step_with_a_poll_interval_is_polled_until_approved() {
     assert!(stub.values(2).is_empty() && stub.values(3).is_empty());
 }
 
+/// The code step of an account without TOTP: no field, only «Да» in the
+/// chat message completes it.
+fn approval(flow: &str) -> (u16, serde_json::Value) {
+    let step = json!({
+        "type": "form",
+        "title": "Двухфакторная проверка",
+        "message": "Нажмите «Да, это я» в сообщении бота.",
+        "poll_interval": 2
+    });
+    (200, json!({"status": "step", "flow": flow, "step": step}))
+}
+
+fn refused(message: &str) -> (u16, serde_json::Value) {
+    (
+        403,
+        json!({"error": {"code": "forbidden", "message": message}}),
+    )
+}
+
+#[tokio::test]
+async fn a_form_step_without_fields_is_completed_by_its_polls() {
+    let stub = LoginStub::new(|n, request| match (n, &request.flow) {
+        (_, None) => credentials("f0"),
+        // The credentials and the first poll get the step; «Да» is pressed
+        // before the second poll.
+        (1 | 2, Some(_)) => approval("f0"),
+        (_, Some(_)) => done("Steve"),
+    })
+    .await;
+    let accounts = stub.accounts();
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+    let LoginProgress::Step(step) = flow.submit(steve()).await.unwrap() else {
+        panic!("expected the approval step");
+    };
+    assert_eq!(step.kind, StepKind::Form);
+    assert!(step.fields.is_empty());
+    assert_eq!(step.poll_interval, Some(2.0));
+
+    let LoginProgress::Step(same) = flow.poll().await.unwrap() else {
+        panic!("expected the same step");
+    };
+    assert_eq!(same, step);
+    let LoginProgress::Done(active) = flow.poll().await.unwrap() else {
+        panic!("expected done");
+    };
+    assert_eq!(active.info().username, "Steve");
+    assert!(stub.values(2).is_empty() && stub.values(3).is_empty());
+    assert_eq!(accounts.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_poll_is_the_refusal_and_starts_nothing_again() {
+    let denied = "Вход отклонён кнопкой «Нет» в сообщении бота. Начните вход заново.";
+    let stub = LoginStub::new(move |n, request| match (n, &request.flow) {
+        (_, None) => credentials("f0"),
+        (1, Some(_)) => approval("f0"),
+        (_, Some(_)) => refused(denied),
+    })
+    .await;
+    let accounts = stub.accounts();
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+    flow.submit(steve()).await.unwrap();
+
+    let error = flow.poll().await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            AccountsError::Api(ClientError::Api { status: 403, message, .. }) if message == denied
+        ),
+        "{error:?}"
+    );
+    assert_eq!(stub.flows().len(), 3);
+    assert!(accounts.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_poll_and_a_code_on_one_flow_log_in_once() {
+    // «Да» was pressed while the player sends the code: the first call on
+    // the code step takes the factor, the backend refuses any later one.
+    let taken = Arc::new(AtomicBool::new(false));
+    let stub = LoginStub::new(move |_, request| {
+        match (&request.flow, request.values.contains_key("login")) {
+            (None, _) => credentials("f0"),
+            (Some(_), true) => form("f0", &[("code", "code")], Some(2.0)),
+            (Some(_), false) if !taken.swap(true, Ordering::SeqCst) => done("Steve"),
+            (Some(_), false) => refused("Код истёк или попытки закончились. Начните вход заново."),
+        }
+    })
+    .await;
+    let accounts = stub.accounts();
+    let mut flow = accounts.begin_login();
+    flow.start().await.unwrap();
+    flow.submit(steve()).await.unwrap();
+
+    // The UI sends every call of a flow through one lock, as here.
+    let flow = Arc::new(tokio::sync::Mutex::new(flow));
+    let poll = {
+        let flow = Arc::clone(&flow);
+        tokio::spawn(async move { flow.lock().await.poll().await })
+    };
+    let code = {
+        let flow = Arc::clone(&flow);
+        tokio::spawn(async move {
+            flow.lock()
+                .await
+                .submit(values(&[("code", "123456")]))
+                .await
+        })
+    };
+    let answers = [poll.await.unwrap(), code.await.unwrap()];
+
+    let done = answers
+        .iter()
+        .filter(|answer| matches!(answer, Ok(LoginProgress::Done(_))))
+        .count();
+    assert_eq!(done, 1, "{answers:?}");
+    // The other call found the flow used up and never reached the backend.
+    assert!(
+        answers
+            .iter()
+            .any(|answer| matches!(answer, Err(AccountsError::NotStarted))),
+        "{answers:?}"
+    );
+    assert_eq!(stub.flows().len(), 3);
+    assert_eq!(accounts.list().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn serve_memory_still_refuses_a_blank_username_and_the_flow_goes_on() {
     let env = Env::new(|_| {}).await;

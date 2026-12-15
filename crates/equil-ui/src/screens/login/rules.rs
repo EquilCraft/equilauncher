@@ -14,6 +14,16 @@ use super::Host;
 /// How often a step is polled when the backend names no usable interval.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(2);
 
+/// The shortest interval between two polls, whatever the backend names.
+pub const MIN_POLL: Duration = Duration::from_secs(1);
+
+/// The longest interval between two polls, whatever the backend names, so a
+/// step completed elsewhere is noticed within a minute.
+pub const MAX_POLL: Duration = Duration::from_secs(60);
+
+/// The longest wait after failed polls, unless the interval is longer.
+pub const MAX_POLL_BACKOFF: Duration = Duration::from_secs(30);
+
 /// The values to submit: the entered text by field id.
 pub fn field_values<'a>(
     fields: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -40,20 +50,43 @@ pub fn focus_target(kinds: &[FieldKind], after_refusal: bool) -> usize {
 }
 
 /// The time between two polls of a step: the backend's interval in seconds,
-/// else [`DEFAULT_POLL`]. An interval that is not a positive finite number
-/// would spin or panic, so it counts as absent.
+/// kept between [`MIN_POLL`] and [`MAX_POLL`], else [`DEFAULT_POLL`]. An
+/// interval that is not a positive finite number would spin or panic, so it
+/// counts as absent.
 pub fn poll_interval(seconds: Option<f64>) -> Duration {
     seconds
-        .filter(|s| *s > 0.0)
-        .and_then(|s| Duration::try_from_secs_f64(s).ok())
-        .unwrap_or(DEFAULT_POLL)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .and_then(|s| Duration::try_from_secs_f64(s.min(MAX_POLL.as_secs_f64())).ok())
+        .map_or(DEFAULT_POLL, |interval| interval.clamp(MIN_POLL, MAX_POLL))
+}
+
+/// The wait before the next poll: `interval`, doubled for every poll in a row
+/// that failed in a way that may pass (see [`poll_failures_after`]), up to
+/// [`MAX_POLL_BACKOFF`] or `interval` when that is longer. A backend that is
+/// down or a network that is gone is not asked every interval.
+pub fn poll_delay(interval: Duration, failures: u32) -> Duration {
+    let cap = interval.max(MAX_POLL_BACKOFF);
+    interval
+        .saturating_mul(2u32.saturating_pow(failures))
+        .min(cap)
+}
+
+/// The failed polls in a row once a poll's answer is in: one more when the
+/// poll failed in a way that may pass, else none. Only the polls count: a
+/// failed submit tells the player by itself.
+pub fn poll_failures_after<T>(failures: u32, answer: &Result<T, AccountsError>) -> u32 {
+    match answer {
+        Err(error) if !Failure::of(error).ends_flow(true) => failures.saturating_add(1),
+        _ => 0,
+    }
 }
 
 /// How often the step on screen is polled, or `None` when it is not. An
 /// `external` step is polled until it is left. A `form` step is polled only
-/// when it names a `poll_interval`: a code step whose code also went to a
-/// chat message that the player can approve with a button. Nothing is polled
-/// once the flow has ended, nor while the window is hidden in the tray.
+/// when it names a `poll_interval`: a step that the player can also complete
+/// outside the launcher, such as with a button in a chat message, or only
+/// there when it has no fields. Nothing is polled once the flow has ended,
+/// nor while the window is hidden in the tray.
 pub fn poll_every(step: Option<&Step>, ended: bool, window_shown: bool) -> Option<Duration> {
     let step = step.filter(|_| !ended && window_shown)?;
     let polled = match step.kind {
@@ -63,13 +96,20 @@ pub fn poll_every(step: Option<&Step>, ended: bool, window_shown: bool) -> Optio
     polled.then(|| poll_interval(step.poll_interval))
 }
 
-/// Whether the polls of a step of `kind` speak on the card: tell a failure
-/// that may pass, and take it back once a poll gets through. An `external`
-/// step has nothing else to tell how the wait goes. On a `form` the message
-/// answers what the player sent, so a poll leaves it alone. A poll that ends
-/// the flow always tells why.
-pub fn polls_speak(kind: StepKind) -> bool {
-    kind == StepKind::External
+/// Whether the player completes `step` outside the launcher only: a polled
+/// `form` with no fields. The card waits on it: nothing to type, nothing to
+/// send, so no "Продолжить".
+pub fn completes_elsewhere(step: &Step) -> bool {
+    step.kind == StepKind::Form && step.fields.is_empty() && step.poll_interval.is_some()
+}
+
+/// Whether the polls of `step` speak on the card: tell a failure that may
+/// pass, and take it back once a poll gets through. An `external` step and a
+/// form completed elsewhere have nothing else to tell how the wait goes. On a
+/// form with fields the message answers what the player sent, so a poll
+/// leaves it alone. A poll that ends the flow always tells why.
+pub fn polls_speak(step: &Step) -> bool {
+    step.kind == StepKind::External || completes_elsewhere(step)
 }
 
 /// Whether "Начать заново" shows: from the second step on, whenever the flow
@@ -79,9 +119,10 @@ pub fn shows_start_over(step_number: usize, ended: bool, has_message: bool) -> b
     step_number >= 2 || ended || has_message
 }
 
-/// Whether an `external` step still shows the spinner and "waiting": not once
-/// the flow has ended, when nothing is polled any more.
-pub fn shows_external_waiting(ended: bool) -> bool {
+/// Whether a step that waits for something outside the launcher (an
+/// `external` step, a form completed elsewhere) still shows the spinner and
+/// "waiting": not once the flow has ended, when nothing is polled any more.
+pub fn shows_waiting(ended: bool) -> bool {
     !ended
 }
 
@@ -144,8 +185,11 @@ pub fn is_still_waiting(current: Option<&Step>, next: &Step) -> bool {
 /// What a failed login call means to the player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// The backend refused; its message is shown verbatim.
-    Backend(String),
+    /// The backend answered an error; its message is shown verbatim.
+    Backend {
+        message: String,
+        status: u16,
+    },
     /// The account was accepted but the list is full.
     TooManyAccounts(usize),
     NoConnection,
@@ -158,7 +202,12 @@ pub enum Failure {
 impl Failure {
     pub fn of(error: &AccountsError) -> Self {
         match error {
-            AccountsError::Api(ClientError::Api { message, .. }) => Self::Backend(message.clone()),
+            AccountsError::Api(ClientError::Api {
+                message, status, ..
+            }) => Self::Backend {
+                message: message.clone(),
+                status: *status,
+            },
             AccountsError::Api(ClientError::Network(_)) => Self::NoConnection,
             AccountsError::Api(_) => Self::Server,
             AccountsError::TooManyAccounts { max } => Self::TooManyAccounts(*max),
@@ -166,8 +215,8 @@ impl Failure {
         }
     }
 
-    /// A failure that may pass by itself: nothing is cleared, the player or the
-    /// poll tries again.
+    /// A failure that may pass by itself and comes with no message of the
+    /// backend: nothing is cleared, the player or the poll tries again.
     pub fn is_transient(&self) -> bool {
         matches!(self, Self::NoConnection | Self::Server)
     }
@@ -179,14 +228,20 @@ impl Failure {
 
     /// Whether the flow cannot go on after this failure. A refused form can be
     /// answered again; a refused poll, a full account list and a storage
-    /// failure end it.
+    /// failure end it. A poll that the backend could not answer for now, with
+    /// a `5xx`, `408` or `429`, is no refusal: the next poll may get through.
     pub fn ends_flow(&self, polling: bool) -> bool {
         match self {
             Self::TooManyAccounts(_) | Self::Local(_) => true,
-            Self::Backend(_) => polling,
+            Self::Backend { status, .. } => polling && !answers_later(*status),
             Self::NoConnection | Self::Server => false,
         }
     }
+}
+
+/// An HTTP status that asks to try again later rather than refuses.
+fn answers_later(status: u16) -> bool {
+    status >= 500 || status == 408 || status == 429
 }
 
 #[cfg(test)]
@@ -241,15 +296,86 @@ mod tests {
     #[test]
     fn the_poll_interval_defaults_to_two_seconds() {
         assert_eq!(poll_interval(None), Duration::from_secs(2));
-        assert_eq!(poll_interval(Some(0.5)), Duration::from_millis(500));
+        assert_eq!(poll_interval(Some(2.0)), Duration::from_secs(2));
+        assert_eq!(poll_interval(Some(2.5)), Duration::from_millis(2500));
         assert_eq!(poll_interval(Some(5.0)), Duration::from_secs(5));
     }
 
     #[test]
     fn an_unusable_poll_interval_counts_as_absent() {
-        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e30] {
+        for bad in [
+            0.0,
+            -0.0,
+            -1.0,
+            -1e30,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
             assert_eq!(poll_interval(Some(bad)), DEFAULT_POLL, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_poll_interval_is_kept_between_one_second_and_a_minute() {
+        for tiny in [f64::MIN_POSITIVE, 1e-9, 0.001, 0.5, 0.999] {
+            assert_eq!(poll_interval(Some(tiny)), MIN_POLL, "{tiny}");
+        }
+        assert_eq!(poll_interval(Some(1.0)), MIN_POLL);
+        assert_eq!(poll_interval(Some(60.0)), MAX_POLL);
+        for huge in [60.5, 3600.0, 1e9, 1e30, f64::MAX] {
+            assert_eq!(poll_interval(Some(huge)), MAX_POLL, "{huge}");
+        }
+    }
+
+    #[test]
+    fn failed_polls_in_a_row_double_the_wait_up_to_half_a_minute() {
+        let two = Duration::from_secs(2);
+        let waits: Vec<_> = (0..7).map(|failures| poll_delay(two, failures)).collect();
+        assert_eq!(
+            waits,
+            [2, 4, 8, 16, 30, 30, 30].map(Duration::from_secs),
+            "the cap holds"
+        );
+        assert_eq!(poll_delay(two, u32::MAX), MAX_POLL_BACKOFF);
+        // A longer interval than the cap is kept, never shortened.
+        assert_eq!(poll_delay(MAX_POLL, 0), MAX_POLL);
+        assert_eq!(poll_delay(MAX_POLL, 3), MAX_POLL);
+        assert_eq!(poll_delay(Duration::from_secs(20), 1), MAX_POLL_BACKOFF);
+    }
+
+    #[test]
+    fn only_a_poll_failure_that_may_pass_counts() {
+        let waiting: Result<(), AccountsError> = Ok(());
+        assert_eq!(poll_failures_after(3, &waiting), 0);
+        let may_pass = [
+            AccountsError::Api(ClientError::Status { status: 502 }),
+            AccountsError::Api(ClientError::Decode("x".to_owned())),
+            AccountsError::Api(ClientError::Api {
+                status: 500,
+                code: "internal".to_owned(),
+                message: "Ошибка на сервере. Попробуйте позже.".to_owned(),
+            }),
+        ];
+        for error in may_pass {
+            assert_eq!(poll_failures_after(0, &Err::<(), _>(error)), 1);
+        }
+        assert_eq!(
+            poll_failures_after(u32::MAX, &Err::<(), _>(server_error(503))),
+            u32::MAX
+        );
+        // A refusal ends the flow, so nothing is left to wait for.
+        assert_eq!(poll_failures_after(2, &Err::<(), _>(api("Нет."))), 0);
+        let gone = AccountsError::NotStarted;
+        assert_eq!(poll_failures_after(2, &Err::<(), _>(gone)), 0);
+    }
+
+    fn server_error(status: u16) -> AccountsError {
+        AccountsError::Api(ClientError::Api {
+            status,
+            code: "internal".to_owned(),
+            message: "Ошибка на сервере. Попробуйте позже.".to_owned(),
+        })
     }
 
     fn code_step(poll_interval: Option<f64>) -> Step {
@@ -293,10 +419,44 @@ mod tests {
         }
     }
 
+    /// A form with no fields: completed outside the launcher only when polled.
+    fn approval_step(poll_interval: Option<f64>) -> Step {
+        Step {
+            fields: Vec::new(),
+            ..code_step(poll_interval)
+        }
+    }
+
     #[test]
-    fn only_the_polls_of_an_external_step_speak() {
-        assert!(polls_speak(StepKind::External));
-        assert!(!polls_speak(StepKind::Form));
+    fn only_a_polled_form_without_fields_is_completed_elsewhere() {
+        assert!(completes_elsewhere(&approval_step(Some(2.0))));
+        // An interval that cannot be used still means the form is polled.
+        assert!(completes_elsewhere(&approval_step(Some(0.0))));
+        assert!(!completes_elsewhere(&approval_step(None)));
+        assert!(!completes_elsewhere(&code_step(Some(2.0))));
+        assert!(!completes_elsewhere(&code_step(None)));
+        assert!(!completes_elsewhere(&step("https://example.org/login")));
+    }
+
+    #[test]
+    fn a_polled_form_without_fields_is_polled() {
+        assert_eq!(
+            poll_every(Some(&approval_step(Some(2.0))), false, true),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            poll_every(Some(&approval_step(Some(2.0))), true, true),
+            None
+        );
+        assert_eq!(poll_every(Some(&approval_step(None)), false, true), None);
+    }
+
+    #[test]
+    fn only_the_polls_of_a_step_with_nothing_to_type_speak() {
+        assert!(polls_speak(&step("https://example.org/login")));
+        assert!(polls_speak(&approval_step(Some(2.0))));
+        assert!(!polls_speak(&code_step(Some(2.0))));
+        assert!(!polls_speak(&code_step(None)));
     }
 
     #[test]
@@ -318,8 +478,8 @@ mod tests {
 
     #[test]
     fn an_ended_external_step_stops_saying_it_waits() {
-        assert!(shows_external_waiting(false));
-        assert!(!shows_external_waiting(true));
+        assert!(shows_waiting(false));
+        assert!(!shows_waiting(true));
     }
 
     #[test]
@@ -375,7 +535,10 @@ mod tests {
     fn the_backend_message_is_kept_verbatim() {
         assert_eq!(
             Failure::of(&api("Неверный логин или пароль.")),
-            Failure::Backend("Неверный логин или пароль.".to_owned())
+            Failure::Backend {
+                message: "Неверный логин или пароль.".to_owned(),
+                status: 403,
+            }
         );
     }
 
@@ -411,10 +574,33 @@ mod tests {
 
     #[test]
     fn a_refusal_clears_secrets_and_ends_only_a_poll() {
-        let refusal = Failure::Backend("no".to_owned());
-        assert!(refusal.clears_secrets());
-        assert!(!refusal.ends_flow(false));
-        assert!(refusal.ends_flow(true));
+        for status in [400, 401, 403, 404, 410] {
+            let refusal = Failure::Backend {
+                message: "no".to_owned(),
+                status,
+            };
+            assert!(refusal.clears_secrets());
+            assert!(!refusal.ends_flow(false));
+            assert!(refusal.ends_flow(true), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_server_error_with_a_message_keeps_the_poll_going() {
+        for status in [408, 429, 500, 502, 503] {
+            let later = Failure::of(&server_error(status));
+            assert_eq!(
+                later,
+                Failure::Backend {
+                    message: "Ошибка на сервере. Попробуйте позже.".to_owned(),
+                    status,
+                }
+            );
+            assert!(!later.ends_flow(true), "{status}");
+            assert!(!later.ends_flow(false), "{status}");
+            // A submit is told as before.
+            assert!(later.clears_secrets());
+        }
     }
 
     #[test]

@@ -14,7 +14,9 @@ use super::{AccountInfo, AccountsError, ActiveAccount, Shared, refresh_key, stor
 pub enum LoginProgress {
     /// Show this step, then call [`LoginFlow::submit`]. While it is on screen,
     /// also call [`LoginFlow::poll`] every `poll_interval` when it is an
-    /// `external` step or a `form` step that carries one.
+    /// `external` step or a `form` step that carries one. A `form` with a
+    /// `poll_interval` and no fields has nothing to submit: only its polls
+    /// answer it.
     Step(Box<Step>),
     Done(ActiveAccount),
 }

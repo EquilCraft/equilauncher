@@ -50,6 +50,9 @@ pub struct LoginState {
     busy: bool,
     /// A poll is in flight; the next one waits for its answer.
     polling: bool,
+    /// Polls in a row that failed in a way that may pass, such as without a
+    /// connection; the next poll waits longer for each.
+    poll_failures: u32,
     /// The flow cannot go on by itself: only "Начать заново" is left.
     ended: bool,
     /// The backend's refusal, or what else went wrong, above the button.
@@ -88,7 +91,7 @@ mod tests {
         "login-start-over",
         "login-connecting",
         "login-external-opened",
-        "login-external-waiting",
+        "login-waiting",
         "login-external-reopen",
         "login-too-many",
         "login-no-connection",
